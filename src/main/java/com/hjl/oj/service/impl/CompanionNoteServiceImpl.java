@@ -5,6 +5,7 @@ import com.hjl.oj.companion.note.NoteChanges;
 import com.hjl.oj.companion.note.NoteProposal;
 import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.model.dto.companion.CompanionNoteApplyRequest;
+import com.hjl.oj.model.dto.companion.CompanionNoteRejectRequest;
 import com.hjl.oj.model.dto.note.NoteAddRequest;
 import com.hjl.oj.model.dto.note.NoteUpdateRequest;
 import com.hjl.oj.model.entity.CompanionMessage;
@@ -67,7 +68,7 @@ public class CompanionNoteServiceImpl implements CompanionNoteService {
         List<NoteProposal> proposals = new ArrayList<>(requireProposals(loginUser, request.getMessageId()));
         NoteProposal proposal = proposals.get(requireIndex(proposals, request.getIndex()));
         if (proposal.isApplied()) {
-            // 重复点「应用」：不再写一遍，直接给那篇笔记
+            // 重复点「接受」：不再写一遍，直接给那篇笔记
             return result(noteService.getNote(proposal.getNoteId(), loginUser), proposal, 0);
         }
 
@@ -104,8 +105,24 @@ public class CompanionNoteServiceImpl implements CompanionNoteService {
             skipped = resolution.skipped();
         }
         proposal.setApplied(true);
+        proposal.setRejected(false);
         companionMessageService.updateNoteEdits(request.getMessageId(), proposals);
         return result(note, proposal, skipped);
+    }
+
+    @Override
+    public NoteProposal reject(User loginUser, CompanionNoteRejectRequest request) {
+        if (request == null || request.getMessageId() == null || request.getIndex() == null) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR);
+        }
+        List<NoteProposal> proposals = new ArrayList<>(requireProposals(loginUser, request.getMessageId()));
+        NoteProposal proposal = proposals.get(requireIndex(proposals, request.getIndex()));
+        if (proposal.isApplied() || proposal.isRejected()) {
+            return proposal;
+        }
+        proposal.setRejected(true);
+        companionMessageService.updateNoteEdits(request.getMessageId(), proposals);
+        return proposal;
     }
 
     /**

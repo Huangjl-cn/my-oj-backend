@@ -15,7 +15,7 @@ public class CodeRewriteTools {
         this.editSession = editSession;
     }
 
-    @Tool("用新代码整体替换用户编辑器里的代码，用户会先预览再决定是否应用")
+    @Tool("用新代码整体替换用户编辑器里的代码，用户会先预览，再点「接受」或「拒绝」")
     public String rewriteCode(@P("完整的新代码") String newCode, @P("一句话说明改了什么") String reason) {
         return editSession.rewrite(newCode, reason);
     }

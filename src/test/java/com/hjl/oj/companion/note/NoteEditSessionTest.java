@@ -1,6 +1,8 @@
 package com.hjl.oj.companion.note;
 
 import com.hjl.oj.common.ErrorCode;
+import com.hjl.oj.companion.diff.DiffLine;
+import com.hjl.oj.companion.diff.LineDiff;
 import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.vo.NoteVO;
@@ -64,6 +66,19 @@ class NoteEditSessionTest {
         assertEquals("换成更快的做法；补上踩过的坑", proposal.getReason());
         // 同一篇只读一次
         verify(noteService, times(1)).getNote(eq(9L), any());
+        // 加减行数和原来的笔记比：暴力 → 哈希表，再追加三行
+        assertEquals(4, proposal.getDiff().added());
+        assertEquals(1, proposal.getDiff().removed());
+    }
+
+    @Test
+    void aNewNoteIsAllAddedLines() {
+        session.create("", "## 思路\n先排序", true, "");
+
+        LineDiff diff = session.proposals().get(0).getDiff();
+        assertEquals(2, diff.added());
+        assertEquals(0, diff.removed());
+        assertEquals(new DiffLine(DiffLine.ADD, null, 1, "## 思路"), diff.lines().get(0));
     }
 
     @Test

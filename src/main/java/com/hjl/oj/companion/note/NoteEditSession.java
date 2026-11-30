@@ -1,5 +1,6 @@
 package com.hjl.oj.companion.note;
 
+import com.hjl.oj.companion.diff.LineDiff;
 import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.vo.NoteVO;
@@ -13,7 +14,7 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * 一次请求内鸭鸭对笔记的提议：新建、修改都只记在这里，不写进笔记。用户预览后点「应用」才写入。
+ * 一次请求内鸭鸭对笔记的提议：新建、修改都只记在这里，不写进笔记。用户预览后点「接受」才写入。
  *
  * <p>同一篇笔记的多处修改合成一条提议，在工作副本上依次应用；返回给模型的都是可读的结果说明，失败时模型可以据此调整后重试。
  */
@@ -41,6 +42,11 @@ public class NoteEditSession {
      * 按提出的先后排；修改的 key 是笔记 id，新建的 key 是负数序号
      */
     private final Map<Long, NoteProposal> proposals = new LinkedHashMap<>();
+
+    /**
+     * 每条提议开始时笔记的正文（新建的是空），用来算加减了哪些行；key 同 proposals
+     */
+    private final Map<Long, String> originals = new LinkedHashMap<>();
 
     private int changeCount;
 
@@ -86,9 +92,11 @@ public class NoteEditSession {
         }
         proposal.setContent(body + "\n");
         proposal.setReason(reason(reason));
-        proposals.put(-(++createSeq), proposal);
+        long key = -(++createSeq);
+        proposals.put(key, proposal);
+        originals.put(key, "");
         changeCount++;
-        return "已记录新建笔记「" + cleanTitle + "」的提议，用户预览后决定是否应用";
+        return "已记录新建笔记「" + cleanTitle + "」的提议，用户预览后点「接受」或「拒绝」";
     }
 
     public synchronized String replace(String noteId, String oldText, String newText, String reason) {
@@ -106,6 +114,8 @@ public class NoteEditSession {
     }
 
     public synchronized List<NoteProposal> proposals() {
+        proposals.forEach((key, proposal) ->
+                proposal.setDiff(LineDiff.between(originals.get(key), proposal.getContent(), 1)));
         return List.copyOf(proposals.values());
     }
 
@@ -160,9 +170,11 @@ public class NoteEditSession {
         proposal.setContent(outcome.content());
         proposal.getChanges().add(change);
         proposal.setReason(joinReasons(proposal.getChanges()));
-        proposals.putIfAbsent(proposal.getNoteId(), proposal);
+        if (proposals.putIfAbsent(proposal.getNoteId(), proposal) == null) {
+            originals.put(proposal.getNoteId(), before);
+        }
         changeCount++;
-        return "已记录对笔记「" + title + "」的修改，用户预览后决定是否应用";
+        return "已记录对笔记「" + title + "」的修改，用户预览后点「接受」或「拒绝」";
     }
 
     /**

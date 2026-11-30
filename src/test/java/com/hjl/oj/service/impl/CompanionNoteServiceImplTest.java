@@ -5,6 +5,7 @@ import com.hjl.oj.companion.note.NoteChange;
 import com.hjl.oj.companion.note.NoteProposal;
 import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.model.dto.companion.CompanionNoteApplyRequest;
+import com.hjl.oj.model.dto.companion.CompanionNoteRejectRequest;
 import com.hjl.oj.model.dto.note.NoteAddRequest;
 import com.hjl.oj.model.dto.note.NoteUpdateRequest;
 import com.hjl.oj.model.entity.CompanionMessage;
@@ -22,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -145,6 +147,33 @@ class CompanionNoteServiceImplTest {
         assertEquals(ErrorCode.NOT_FOUND_ERROR.getCode(),
                 assertThrows(BusinessException.class, () -> service.preview(me, MESSAGE_ID, 3)).getCode());
         verify(messageService, never()).updateNoteEdits(anyLong(), anyList());
+    }
+
+    @Test
+    void rejectingMarksTheProposalAndApplyingLaterClearsIt() {
+        proposals.add(create());
+
+        NoteProposal rejected = service.reject(me, reject(0));
+
+        assertTrue(rejected.isRejected());
+        verify(messageService).updateNoteEdits(eq(MESSAGE_ID), anyList());
+
+        // 改主意了：照样能应用，拒绝的标记清掉
+        when(noteService.addNote(any(), any())).thenReturn(note(30L, "正文", 0));
+        CompanionNoteApplyVO vo = service.apply(me, request(0, false));
+        assertTrue(vo.getProposal().isApplied());
+        assertFalse(vo.getProposal().isRejected());
+
+        // 应用过的再拒绝不变
+        assertFalse(service.reject(me, reject(0)).isRejected());
+        assertThrows(BusinessException.class, () -> service.reject(me, reject(2)));
+    }
+
+    private static CompanionNoteRejectRequest reject(int index) {
+        CompanionNoteRejectRequest request = new CompanionNoteRejectRequest();
+        request.setMessageId(MESSAGE_ID);
+        request.setIndex(index);
+        return request;
     }
 
     private static CompanionNoteApplyRequest request(int index, boolean overwrite) {

@@ -1,5 +1,6 @@
 package com.hjl.oj.companion.note;
 
+import com.hjl.oj.companion.diff.LineDiff;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 import lombok.ToString;
@@ -10,7 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 鸭鸭提议的一篇笔记：新建一篇，或修改用户已有的一篇。只是提议，用户预览后点「应用」才写进笔记。
+ * 鸭鸭提议的一篇笔记：新建一篇，或修改用户已有的一篇。只是提议，用户预览后点「接受」才写进笔记。
  */
 @Data
 @Schema(description = "鸭鸭提议的一篇笔记：新建一篇，或修改已有的一篇")
@@ -54,6 +55,13 @@ public class NoteProposal implements Serializable {
     @Schema(description = "一句话说明，展示给用户")
     private String reason;
 
-    @Schema(description = "用户已经点过「应用」")
+    @Schema(description = "提议前后的正文按行比较：加减行数和逐行改动（新建的全是加上的行）；旧消息里没有")
+    @ToString.Exclude
+    private LineDiff diff;
+
+    @Schema(description = "用户已经点过「接受」")
     private boolean applied;
+
+    @Schema(description = "用户点过「拒绝」；之后再接受会清掉")
+    private boolean rejected;
 }

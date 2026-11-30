@@ -1,6 +1,8 @@
 package com.hjl.oj.service;
 
+import com.hjl.oj.companion.note.NoteProposal;
 import com.hjl.oj.model.dto.companion.CompanionNoteApplyRequest;
+import com.hjl.oj.model.dto.companion.CompanionNoteRejectRequest;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.vo.CompanionNoteApplyVO;
 import com.hjl.oj.model.vo.CompanionNotePreviewVO;
@@ -19,4 +21,9 @@ public interface CompanionNoteService {
      * 写进笔记并把提议标记为已应用；已经应用过的直接返回那篇笔记
      */
     CompanionNoteApplyVO apply(User loginUser, CompanionNoteApplyRequest request);
+
+    /**
+     * 把提议标记为已拒绝，返回改完的提议；已经接受过的不变
+     */
+    NoteProposal reject(User loginUser, CompanionNoteRejectRequest request);
 }

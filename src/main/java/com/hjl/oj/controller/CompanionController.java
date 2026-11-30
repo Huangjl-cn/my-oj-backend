@@ -2,13 +2,17 @@ package com.hjl.oj.controller;
 
 import com.hjl.oj.common.BaseResponse;
 import com.hjl.oj.common.ResultUtils;
+import com.hjl.oj.companion.edit.CodeEditProposal;
+import com.hjl.oj.companion.note.NoteProposal;
 import com.hjl.oj.model.dto.companion.CompanionChatRequest;
+import com.hjl.oj.model.dto.companion.CompanionCodeEditDecideRequest;
 import com.hjl.oj.model.dto.companion.CompanionCompactRequest;
 import com.hjl.oj.model.dto.companion.CompanionDeleteConversationRequest;
 import com.hjl.oj.model.dto.companion.CompanionHintRequest;
 import com.hjl.oj.model.dto.companion.CompanionLevelRequest;
 import com.hjl.oj.model.dto.companion.CompanionNewConversationRequest;
 import com.hjl.oj.model.dto.companion.CompanionNoteApplyRequest;
+import com.hjl.oj.model.dto.companion.CompanionNoteRejectRequest;
 import com.hjl.oj.model.dto.companion.CompanionReactRequest;
 import com.hjl.oj.model.dto.companion.CompanionSolutionRequest;
 import com.hjl.oj.model.dto.companion.CompanionSwitchConversationRequest;
@@ -22,6 +26,7 @@ import com.hjl.oj.model.vo.CompanionNotePreviewVO;
 import com.hjl.oj.model.vo.CompanionReactionVO;
 import com.hjl.oj.model.vo.CompanionSessionVO;
 import com.hjl.oj.model.vo.CompanionTraceVO;
+import com.hjl.oj.service.CompanionCodeEditService;
 import com.hjl.oj.service.CompanionNoteService;
 import com.hjl.oj.service.CompanionService;
 import com.hjl.oj.service.CompanionTraceService;
@@ -53,6 +58,9 @@ public class CompanionController {
 
     @Resource
     private CompanionNoteService companionNoteService;
+
+    @Resource
+    private CompanionCodeEditService companionCodeEditService;
 
     @Resource
     private CompanionTraceService companionTraceService;
@@ -153,6 +161,20 @@ public class CompanionController {
     public BaseResponse<CompanionNoteApplyVO> applyNoteEdit(@RequestBody CompanionNoteApplyRequest applyRequest,
                                                             HttpServletRequest request) {
         return ResultUtils.success(companionNoteService.apply(userService.getLoginUser(request), applyRequest));
+    }
+
+    @Operation(summary = "拒绝鸭鸭的一条笔记提议")
+    @PostMapping("/note/reject")
+    public BaseResponse<NoteProposal> rejectNoteEdit(@RequestBody CompanionNoteRejectRequest rejectRequest,
+                                                     HttpServletRequest request) {
+        return ResultUtils.success(companionNoteService.reject(userService.getLoginUser(request), rejectRequest));
+    }
+
+    @Operation(summary = "记下对一条代码修改建议的决定：接受或拒绝（代码由前端写进编辑器）")
+    @PostMapping("/code-edit/decide")
+    public BaseResponse<CodeEditProposal> decideCodeEdit(@RequestBody CompanionCodeEditDecideRequest decideRequest,
+                                                         HttpServletRequest request) {
+        return ResultUtils.success(companionCodeEditService.decide(userService.getLoginUser(request), decideRequest));
     }
 
     @Operation(summary = "手动整理记忆")

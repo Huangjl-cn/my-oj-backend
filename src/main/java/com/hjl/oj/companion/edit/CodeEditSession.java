@@ -1,5 +1,6 @@
 package com.hjl.oj.companion.edit;
 
+import com.hjl.oj.companion.diff.LineDiff;
 import com.hjl.oj.companion.hint.EditPermission;
 
 import java.nio.charset.StandardCharsets;
@@ -81,9 +82,10 @@ public class CodeEditSession {
         }
         int index = workingCode.indexOf(target);
         int startLine = lineNumberAt(workingCode, index);
+        LineDiff diff = replaceDiff(workingCode, index, target.length(), replacement);
         workingCode = workingCode.substring(0, index) + replacement + workingCode.substring(index + target.length());
-        edits.add(new CodeEdit(CodeEdit.KIND_REPLACE, target, replacement, startLine, reason));
-        return "已记录修改（第 " + startLine + " 行起），用户预览后决定是否应用";
+        edits.add(new CodeEdit(CodeEdit.KIND_REPLACE, target, replacement, startLine, reason, diff));
+        return "已记录修改（第 " + startLine + " 行起），用户预览后点「接受」或「拒绝」";
     }
 
     public synchronized String rewrite(String newCode, String reason) {
@@ -93,16 +95,49 @@ public class CodeEditSession {
         if (newCode == null || newCode.isBlank()) {
             return "修改失败：新代码不能为空";
         }
+        String before = workingCode;
         workingCode = normalize(newCode);
-        edits.add(new CodeEdit(CodeEdit.KIND_REWRITE, null, workingCode, 1, reason));
-        return "已记录整体替换，用户预览后决定是否应用";
+        edits.add(new CodeEdit(CodeEdit.KIND_REWRITE, null, workingCode, 1, reason,
+                LineDiff.between(before, workingCode, 1)));
+        return "已记录整体替换，用户预览后点「接受」或「拒绝」";
     }
 
     public synchronized Optional<CodeEditProposal> proposal() {
         if (edits.isEmpty()) {
             return Optional.empty();
         }
-        return Optional.of(new CodeEditProposal(baseHash, List.copyOf(edits), workingCode));
+        return Optional.of(new CodeEditProposal(baseHash, List.copyOf(edits), workingCode, CodeEditProposal.PENDING));
+    }
+
+    /**
+     * 一处局部替换按整行比较：取被替换原文所在的整行，前后再各带几行上下文
+     */
+    static LineDiff replaceDiff(String code, int index, int length, String replacement) {
+        int end = index + length;
+        int from = lineStart(code, index);
+        for (int i = 0; i < LineDiff.CONTEXT && from > 0; i++) {
+            from = lineStart(code, from - 1);
+        }
+        // 原文以换行结尾时已经停在下一行开头，否则补到所在行的末尾
+        int to = length > 0 && code.charAt(end - 1) == '\n' ? end : nextLineStart(code, end);
+        for (int i = 0; i < LineDiff.CONTEXT && to < code.length(); i++) {
+            to = nextLineStart(code, to);
+        }
+        String before = code.substring(from, to);
+        String after = code.substring(from, index) + replacement + code.substring(end, to);
+        return LineDiff.between(before, after, lineNumberAt(code, from));
+    }
+
+    private static int lineStart(String text, int index) {
+        return text.lastIndexOf('\n', index - 1) + 1;
+    }
+
+    /**
+     * index 所在那一行的下一行开头（包含行尾的换行）；已经是最后一行时返回文本长度
+     */
+    private static int nextLineStart(String text, int index) {
+        int newline = text.indexOf('\n', index);
+        return newline < 0 ? text.length() : newline + 1;
     }
 
     static String normalize(String text) {
