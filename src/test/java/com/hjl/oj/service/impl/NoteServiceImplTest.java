@@ -56,7 +56,7 @@ class NoteServiceImplTest {
 
     @Test
     void notesOnAQuestionAreNamedAfterIt() {
-        when(questionService.getById(5L)).thenReturn(question(5L, "两数之和"));
+        when(questionService.getVisibleQuestion(5L, me)).thenReturn(question(5L, "两数之和"));
         ArgumentCaptor<Note> saved = captureSave();
         NoteAddRequest request = new NoteAddRequest();
         request.setQuestionId(5L);
@@ -85,7 +85,8 @@ class NoteServiceImplTest {
 
     @Test
     void notesOnMissingQuestionsAreRejected() {
-        when(questionService.getById(5L)).thenReturn(null);
+        when(questionService.getVisibleQuestion(5L, me))
+                .thenThrow(new BusinessException(ErrorCode.NOT_FOUND_ERROR, "题目不存在"));
         NoteAddRequest request = new NoteAddRequest();
         request.setQuestionId(5L);
 

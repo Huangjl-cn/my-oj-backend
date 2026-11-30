@@ -49,6 +49,13 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 4. **学习统计** `progress/stats`（`getMyLearningStats`）：各标签的题目数 / 已通过 / 做过没通过（`QuestionStats.buildTagProgress`，难度标签不算）、各语言的提交次数和通过题数、最近第一次通过的 10 道题、一次通过的题数和最近 6 道、最近一年一天里各小时的提交次数（`selectUserHourCounts`）、判完的提交按结果分的次数（`selectUserVerdictCounts` 按「状态 + 消息第一行」分组，再用 `VerdictClassifier` 归类，中英文写法都认）、最常卡住的标签（`QuestionStats.buildTagAttempts`：已通过的题平均第几次才过，通过不到 2 道的标签不算）。「第一次通过是第几次提交」用两层 `ROW_NUMBER` 在 `selectUserFirstAccepted` 里一次算出；题目（id、title、tags）只查一次。按难度的进度（`progress/my`）和做题日历（`progress/calendar`）是另外的接口，不重复返回。
 5. **SQL 前提**：`judgeInfo` 列永远是合法 JSON（WAITING 行写 `"{}"`，见 `doQuestionSubmit`），以上 SQL 的 `JSON_EXTRACT` 依赖这一点；自定义 SQL 的列名直接用 camelCase（因为 `map-underscore-to-camel-case: false`）；窗口函数要求 MySQL 8.0+。
 
+### 题目审核（`QuestionServiceImpl`，接口 `/question/review`）
+
+- `question.reviewStatus`：0 待审核 / 1 已通过 / 2 未通过（`QuestionReviewStatusEnum`），`reviewMessage` 是驳回理由，`reviewerId` / `reviewTime` 记谁什么时候审的。管理员发的题直接通过（`initReview`），其他人发的待审核。
+- **可见范围**：已通过的所有人可见，其余只有作者和管理员可见（`isVisibleTo`）。按 id 取题凡是面向用户的（题目详情、题解、初始代码、提交、鸭鸭、加进题单、挂笔记）都走 `getVisibleQuestion`，看不到的当作不存在（NOT_FOUND）。列表和统计在查询里只取已通过的：题库列表、标签、做题进度、学习统计、公开提交（`list/page` 的 `notInSql`、`group/page` 的 JOIN）；题单的 `selectActiveItems` 带 `viewerId`，别人没通过的题不显示。
+- **改题**（`reviewAfterEdit`）：作者改已通过的题，改了标题、题面、答案、判题配置、用例或初始代码就回到待审核（只改标签不用）；待审核、没通过的改了就（重新）提交。管理员改不影响。
+- **审核**：`POST /question/review`（管理员）通过或驳回（驳回要理由，200 字以内；已通过的也能驳回，相当于下架），用 `UpdateWrapper` 写，不改 `updateTime`；`GET /question/review/count` 是待审核数。前端对接见 `docs/frontend/question-review.md`。
+
 ### 题单和收藏（`QuestionListServiceImpl`，接口 `/question_list/*`）
 
 - 表 `question_list`（type：favorite 我的收藏 / custom 自建 / official 官方）和 `question_list_item`（同一题单里题目唯一，按 `sortOrder` 排，删题直接删行）。

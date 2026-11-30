@@ -144,7 +144,7 @@ class QuestionListServiceImplTest {
     @Test
     void officialListsAreReadableByEveryoneButEditableOnlyByAdmins() {
         doReturn(list(30L, OTHER, "official")).when(service).getById(30L);
-        when(itemMapper.selectActiveItems(any())).thenReturn(List.of());
+        when(itemMapper.selectActiveItems(any(), anyLong())).thenReturn(List.of());
         when(userService.isAdmin(me)).thenReturn(false);
 
         QuestionListDetailVO detail = service.getDetail(30L, me);
@@ -222,7 +222,7 @@ class QuestionListServiceImplTest {
     @Test
     void addingAQuestionAppendsItToTheEnd() {
         doReturn(list(40L, ME, "custom")).when(service).getById(40L);
-        when(questionService.getById(5L)).thenReturn(question(5L));
+        when(questionService.getVisibleQuestion(5L, me)).thenReturn(question(5L));
         when(itemMapper.selectCount(any(Wrapper.class))).thenReturn(0L);
         when(itemMapper.selectList(any(Wrapper.class))).thenReturn(List.of(item(1L, 3), item(2L, 7)));
 
@@ -238,7 +238,7 @@ class QuestionListServiceImplTest {
     @Test
     void addingTheSameQuestionTwiceDoesNothing() {
         doReturn(list(40L, ME, "custom")).when(service).getById(40L);
-        when(questionService.getById(5L)).thenReturn(question(5L));
+        when(questionService.getVisibleQuestion(5L, me)).thenReturn(question(5L));
         when(itemMapper.selectCount(any(Wrapper.class))).thenReturn(1L);
 
         assertTrue(service.addQuestion(40L, 5L, me));
@@ -248,7 +248,8 @@ class QuestionListServiceImplTest {
     @Test
     void deletedQuestionsCannotBeAdded() {
         doReturn(list(40L, ME, "custom")).when(service).getById(40L);
-        when(questionService.getById(5L)).thenReturn(null);
+        when(questionService.getVisibleQuestion(5L, me))
+                .thenThrow(new BusinessException(ErrorCode.NOT_FOUND_ERROR, "题目不存在"));
 
         assertEquals(ErrorCode.NOT_FOUND_ERROR.getCode(),
                 assertThrows(BusinessException.class, () -> service.addQuestion(40L, 5L, me)).getCode());
@@ -257,7 +258,7 @@ class QuestionListServiceImplTest {
     @Test
     void aListHoldsAtMost500Questions() {
         doReturn(list(40L, ME, "custom")).when(service).getById(40L);
-        when(questionService.getById(5L)).thenReturn(question(5L));
+        when(questionService.getVisibleQuestion(5L, me)).thenReturn(question(5L));
         when(itemMapper.selectCount(any(Wrapper.class))).thenReturn(0L);
         List<QuestionListItem> full = new ArrayList<>();
         for (int i = 0; i < 500; i++) {
@@ -273,7 +274,7 @@ class QuestionListServiceImplTest {
     void sortingNeedsExactlyTheQuestionsInTheList() {
         doReturn(list(40L, ME, "custom")).when(service).getById(40L);
         when(itemMapper.selectList(any(Wrapper.class))).thenReturn(List.of(item(1L, 0), item(2L, 1), item(3L, 2)));
-        when(itemMapper.selectActiveItems(any())).thenReturn(List.of(item(1L, 0), item(2L, 1), item(3L, 2)));
+        when(itemMapper.selectActiveItems(any(), anyLong())).thenReturn(List.of(item(1L, 0), item(2L, 1), item(3L, 2)));
 
         for (List<Long> wrong : List.of(List.of(1L, 2L), List.of(1L, 2L, 9L), List.of(1L, 1L, 2L))) {
             assertEquals(ErrorCode.PARAMS_ERROR.getCode(),
@@ -293,7 +294,7 @@ class QuestionListServiceImplTest {
         doReturn(list(11L, ME, "favorite")).when(service).getOne(any(Wrapper.class));
         doReturn(List.of(custom)).when(service).list(any(Wrapper.class));
         // selectActiveItems 已经去掉了删除的题
-        when(itemMapper.selectActiveItems(any())).thenReturn(List.of(
+        when(itemMapper.selectActiveItems(any(), anyLong())).thenReturn(List.of(
                 listItem(11L, 1L), listItem(40L, 1L), listItem(40L, 2L), listItem(40L, 3L)));
         when(questionSubmitService.listSolvedQuestionIds(ME)).thenReturn(List.of(1L, 3L));
 

@@ -73,8 +73,8 @@ public class NoteServiceImpl extends ServiceImpl<NoteMapper, Note> implements No
                 "最多 " + MAX_NOTES_PER_USER + " 篇笔记");
         Question question = null;
         if (request.getQuestionId() != null) {
-            question = questionService.getById(request.getQuestionId());
-            ThrowUtils.throwIf(question == null, ErrorCode.NOT_FOUND_ERROR, "题目不存在");
+            // 别人没通过审核的题挂不上
+            question = questionService.getVisibleQuestion(request.getQuestionId(), loginUser);
         }
         Note note = new Note();
         note.setUserId(loginUser.getId());

@@ -103,7 +103,8 @@ public class QuestionListServiceImpl extends ServiceImpl<QuestionListMapper, Que
     @Override
     public QuestionListDetailVO getDetail(long listId, User loginUser) {
         QuestionList list = getReadable(listId, loginUser);
-        List<QuestionListItem> items = questionListItemMapper.selectActiveItems(List.of(list.getId()));
+        List<QuestionListItem> items = questionListItemMapper.selectActiveItems(List.of(list.getId()),
+                loginUser.getId());
         Map<Long, Question> questionById = loadQuestions(items.stream().map(QuestionListItem::getQuestionId).toList());
         List<QuestionListItemVO> questions = new ArrayList<>();
         for (QuestionListItem item : items) {
@@ -132,7 +133,7 @@ public class QuestionListServiceImpl extends ServiceImpl<QuestionListMapper, Que
         if (favorite == null) {
             return List.of();
         }
-        return questionListItemMapper.selectActiveItems(List.of(favorite.getId())).stream()
+        return questionListItemMapper.selectActiveItems(List.of(favorite.getId()), loginUser.getId()).stream()
                 .map(QuestionListItem::getQuestionId)
                 .toList();
     }
@@ -203,7 +204,7 @@ public class QuestionListServiceImpl extends ServiceImpl<QuestionListMapper, Que
 
     @Override
     public boolean addQuestion(long listId, long questionId, User loginUser) {
-        return addTo(getEditable(listId, loginUser), questionId);
+        return addTo(getEditable(listId, loginUser), questionId, loginUser);
     }
 
     @Override
@@ -231,7 +232,7 @@ public class QuestionListServiceImpl extends ServiceImpl<QuestionListMapper, Que
         Set<Long> given = new HashSet<>(questionIds);
         ThrowUtils.throwIf(given.size() != questionIds.size() || !itemByQuestion.keySet().containsAll(given),
                 ErrorCode.PARAMS_ERROR, "题目和题单里的对不上，请刷新后再试");
-        Set<Long> active = questionListItemMapper.selectActiveItems(List.of(list.getId())).stream()
+        Set<Long> active = questionListItemMapper.selectActiveItems(List.of(list.getId()), loginUser.getId()).stream()
                 .map(QuestionListItem::getQuestionId).collect(Collectors.toSet());
         ThrowUtils.throwIf(!given.equals(active), ErrorCode.PARAMS_ERROR, "题目和题单里的对不上，请刷新后再试");
         List<Long> order = new ArrayList<>(questionIds);
@@ -256,7 +257,7 @@ public class QuestionListServiceImpl extends ServiceImpl<QuestionListMapper, Que
     public boolean setFavorite(long questionId, boolean favorite, User loginUser) {
         QuestionList list = getOrCreateFavorite(loginUser.getId());
         if (favorite) {
-            return addTo(list, questionId);
+            return addTo(list, questionId, loginUser);
         }
         questionListItemMapper.delete(new QueryWrapper<QuestionListItem>()
                 .eq("listId", list.getId())
@@ -268,9 +269,9 @@ public class QuestionListServiceImpl extends ServiceImpl<QuestionListMapper, Que
 
     // region 内部
 
-    private boolean addTo(QuestionList list, long questionId) {
-        Question question = questionService.getById(questionId);
-        ThrowUtils.throwIf(question == null, ErrorCode.NOT_FOUND_ERROR, "题目不存在");
+    private boolean addTo(QuestionList list, long questionId, User loginUser) {
+        // 别人没通过审核的题加不进来
+        questionService.getVisibleQuestion(questionId, loginUser);
         boolean exists = questionListItemMapper.selectCount(new QueryWrapper<QuestionListItem>()
                 .eq("listId", list.getId())
                 .eq("questionId", questionId)) > 0;
@@ -406,7 +407,7 @@ public class QuestionListServiceImpl extends ServiceImpl<QuestionListMapper, Que
         }
         Map<Long, List<Long>> questionsByList = new LinkedHashMap<>();
         for (QuestionListItem item : questionListItemMapper.selectActiveItems(
-                lists.stream().map(QuestionList::getId).toList())) {
+                lists.stream().map(QuestionList::getId).toList(), loginUser.getId())) {
             questionsByList.computeIfAbsent(item.getListId(), key -> new ArrayList<>()).add(item.getQuestionId());
         }
         Set<Long> solved = new HashSet<>(questionSubmitService.listSolvedQuestionIds(loginUser.getId()));

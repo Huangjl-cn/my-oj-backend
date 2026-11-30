@@ -46,6 +46,11 @@ public class QuestionQueryRequest extends PageRequest implements Serializable {
      * 只看当前用户还没通过的题（需要登录）
      */
     private Boolean unsolvedOnly;
+
+    /**
+     * 审核状态：0 待审核 / 1 已通过 / 2 未通过。题库列表固定只看已通过的，管理员列表和「我的题目」可以按它筛
+     */
+    private Integer reviewStatus;
     /**
      * 题目答案
      */

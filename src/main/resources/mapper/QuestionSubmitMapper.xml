@@ -4,7 +4,7 @@
         "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.hjl.oj.mapper.QuestionSubmitMapper">
 
-    <!-- judgeResultSql / orderSql 由服务端根据枚举白名单生成，禁止拼接客户端输入 -->
+    <!-- judgeResultSql / orderSql 由服务端根据枚举白名单生成，禁止拼接客户端输入；只算已通过审核（reviewStatus = 1）的题 -->
     <select id="selectQuestionGroupPage" resultType="com.hjl.oj.model.dto.questionsubmit.QuestionSubmitGroupRow">
         SELECT t.questionId,
                q.title       AS questionTitle,
@@ -39,7 +39,7 @@
                      <foreach collection="userIds" item="submitterId" open="(" separator="," close=")">#{submitterId}</foreach>
                  </if>
              ) t
-                 JOIN question q ON q.id = t.questionId AND q.isDelete = 0
+                 JOIN question q ON q.id = t.questionId AND q.isDelete = 0 AND q.reviewStatus = 1
         WHERE t.rn = 1
         ${orderSql}
     </select>
@@ -47,7 +47,7 @@
     <select id="countQuestionGroup" resultType="java.lang.Long">
         SELECT COUNT(DISTINCT s.questionId)
         FROM question_submit s
-                 JOIN question q ON q.id = s.questionId AND q.isDelete = 0
+                 JOIN question q ON q.id = s.questionId AND q.isDelete = 0 AND q.reviewStatus = 1
         WHERE s.isDelete = 0${judgeResultSql}
         <if test="language != null and language != ''">AND s.language = #{language}</if>
         <if test="userId != null">AND s.userId = #{userId}</if>
