@@ -36,6 +36,8 @@ public class NoteEditSession {
 
     private final String userCode;
 
+    private final String language;
+
     private final NoteService noteService;
 
     /**
@@ -55,14 +57,16 @@ public class NoteEditSession {
     /**
      * @param level    当前生效的提示档位，用来约束写进笔记的代码
      * @param userCode 用户编辑器里的代码：照抄进笔记的不算鸭鸭新写的
+     * @param language 用户代码的语言：笔记代码块没写语言时按它判断
      */
     public NoteEditSession(User user, Long questionId, String questionTitle, int level, String userCode,
-                           NoteService noteService) {
+                           String language, NoteService noteService) {
         this.user = user;
         this.questionId = questionId;
         this.questionTitle = questionTitle;
         this.level = level;
         this.userCode = StringUtils.defaultString(userCode);
+        this.language = language;
         this.noteService = noteService;
     }
 
@@ -79,7 +83,7 @@ public class NoteEditSession {
         if (cleanTitle.isEmpty()) {
             cleanTitle = linkToQuestion && questionTitle != null ? questionTitle + " 笔记" : "未命名笔记";
         }
-        Optional<String> invalid = checkSize(cleanTitle, body).or(() -> NoteContentPolicy.check(body, level, userCode));
+        Optional<String> invalid = checkSize(cleanTitle, body).or(() -> NoteContentPolicy.check(body, level, language, userCode));
         if (invalid.isPresent()) {
             return "提议被拒绝：" + invalid.get();
         }
@@ -161,7 +165,7 @@ public class NoteEditSession {
         // 整篇改写时整篇都算新写的，但原文里已有的行照抄不算
         String added = NoteChange.KIND_REWRITE.equals(change.getKind()) ? outcome.content() : change.getNewText();
         Optional<String> invalid = checkSize(title, outcome.content())
-                .or(() -> NoteContentPolicy.check(added, level, userCode, before));
+                .or(() -> NoteContentPolicy.check(added, level, language, userCode, before));
         if (invalid.isPresent()) {
             return "修改被拒绝：" + invalid.get();
         }

@@ -42,6 +42,9 @@ public class CompanionMessageVO implements Serializable {
 
     private String content;
 
+    @Schema(description = "鸭鸭这条回答的思考过程，没开思考时为 null")
+    private String thinking;
+
     @Schema(description = "用户提问时引用的代码，没有为 null")
     private CodeQuote quote;
 

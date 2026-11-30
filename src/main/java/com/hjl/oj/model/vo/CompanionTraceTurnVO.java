@@ -12,7 +12,7 @@ import java.util.Date;
 import java.util.List;
 
 /**
- * 轨迹里的一轮：一次聊天、提示、看答案、提交后反应或整理记忆
+ * 轨迹里的一轮：一次聊天、提示、看答案、提交后反应或压缩上下文
  */
 @Data
 public class CompanionTraceTurnVO implements Serializable {
@@ -22,7 +22,7 @@ public class CompanionTraceTurnVO implements Serializable {
 
     private Long id;
 
-    @Schema(description = "chat 聊天 / hint 提示 / solution 看答案 / reaction 提交后反应 / compaction 整理记忆")
+    @Schema(description = "chat 聊天 / hint 提示 / solution 看答案 / reaction 提交后反应 / compaction 压缩上下文")
     private String type;
 
     @Schema(description = "running 进行中 / ok 完成 / error 出错 / fallback 用了兜底话术")

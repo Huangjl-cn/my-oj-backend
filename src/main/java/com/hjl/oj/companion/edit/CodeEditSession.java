@@ -2,6 +2,8 @@ package com.hjl.oj.companion.edit;
 
 import com.hjl.oj.companion.diff.LineDiff;
 import com.hjl.oj.companion.hint.EditPermission;
+import com.hjl.oj.companion.hint.HintLadder;
+import com.hjl.oj.companion.hint.LevelSuggestion;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -15,7 +17,7 @@ import java.util.regex.Pattern;
 /**
  * 一次请求内的代码修改会话：针对请求带上来的代码快照记录修改，不直接改用户的编辑器。
  *
- * <p>每处修改要求原文在当前工作副本中唯一匹配，并按改代码权限校验；返回给模型的都是可读的结果说明，
+ * <p>每处修改要求原文在当前工作副本中唯一匹配，并按改代码权限校验（按内容判断改的是什么，见 CodeEditPolicy）；返回给模型的都是可读的结果说明，
  * 失败时模型可以据此调整后重试。
  */
 public class CodeEditSession {
@@ -29,6 +31,11 @@ public class CodeEditSession {
 
     private final String baseHash;
 
+    /**
+     * 请求带上来的用户代码：原样挪动其中的行不算新写
+     */
+    private final String original;
+
     private final String language;
 
     private final EditPermission permission;
@@ -37,10 +44,29 @@ public class CodeEditSession {
 
     private String workingCode;
 
+    /**
+     * 被档位拦下的修改里，要求最高的那一次
+     */
+    private CodeEditPolicy.Rejection strongestRejection;
+
+    /**
+     * 被档位拦下时当场记一笔调档建议，回答结束时交给前端出「调到这一档」的按钮；不需要时为空
+     */
+    private final LevelSuggestion suggestion;
+
     public CodeEditSession(String code, String language, EditPermission permission) {
+        this(code, language, permission, null);
+    }
+
+    /**
+     * @param suggestion 修改被档位拦下时记调档建议，可为空
+     */
+    public CodeEditSession(String code, String language, EditPermission permission, LevelSuggestion suggestion) {
+        this.suggestion = suggestion;
         String original = code == null ? "" : code;
         this.baseHash = sha256(original);
-        this.workingCode = normalize(original);
+        this.original = normalize(original);
+        this.workingCode = this.original;
         this.language = language;
         this.permission = permission;
     }
@@ -76,21 +102,26 @@ public class CodeEditSession {
         if (target.equals(replacement)) {
             return "修改失败：新内容和原文一样";
         }
-        Optional<String> rejection = CodeEditPolicy.check(target, replacement, permission, language);
-        if (rejection.isPresent()) {
-            return "修改被拒绝：" + rejection.get();
-        }
         int index = workingCode.indexOf(target);
+        String after = workingCode.substring(0, index) + replacement + workingCode.substring(index + target.length());
+        Optional<CodeEditPolicy.Rejection> rejection = CodeEditPolicy.check(target, replacement, permission, language,
+                original, after);
+        if (rejection.isPresent()) {
+            remember(rejection.get());
+            return "修改被拒绝：" + rejection.get().reason() + "。界面上已经给用户放了调档按钮，用一句话告诉他，不要换个写法重试";
+        }
         int startLine = lineNumberAt(workingCode, index);
         LineDiff diff = replaceDiff(workingCode, index, target.length(), replacement);
-        workingCode = workingCode.substring(0, index) + replacement + workingCode.substring(index + target.length());
+        workingCode = after;
         edits.add(new CodeEdit(CodeEdit.KIND_REPLACE, target, replacement, startLine, reason, diff));
         return "已记录修改（第 " + startLine + " 行起），用户预览后点「接受」或「拒绝」";
     }
 
     public synchronized String rewrite(String newCode, String reason) {
         if (permission != EditPermission.UNRESTRICTED) {
-            return "修改被拒绝：当前等级不能整体替换代码";
+            String title = HintLadder.title(HintLadder.SOLUTION_LEVEL);
+            remember(new CodeEditPolicy.Rejection("整体替换要到「" + title + "」", HintLadder.SOLUTION_LEVEL, "整体替换代码"));
+            return "修改被拒绝：整体替换要到「" + title + "」";
         }
         if (newCode == null || newCode.isBlank()) {
             return "修改失败：新代码不能为空";
@@ -100,6 +131,22 @@ public class CodeEditSession {
         edits.add(new CodeEdit(CodeEdit.KIND_REWRITE, null, workingCode, 1, reason,
                 LineDiff.between(before, workingCode, 1)));
         return "已记录整体替换，用户预览后点「接受」或「拒绝」";
+    }
+
+    /**
+     * 被档位拦下的修改里要求最高的那一次，没有为空
+     */
+    public synchronized Optional<CodeEditPolicy.Rejection> rejection() {
+        return Optional.ofNullable(strongestRejection);
+    }
+
+    private void remember(CodeEditPolicy.Rejection rejection) {
+        if (strongestRejection == null || rejection.requiredLevel() > strongestRejection.requiredLevel()) {
+            strongestRejection = rejection;
+        }
+        if (suggestion != null) {
+            suggestion.offer(rejection.requiredLevel(), rejection.need());
+        }
     }
 
     public synchronized Optional<CodeEditProposal> proposal() {

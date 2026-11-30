@@ -33,7 +33,7 @@ class NoteEditSessionTest {
     @BeforeEach
     void setUp() {
         me.setId(1L);
-        session = new NoteEditSession(me, 7L, "两数之和", 2, "int a = 1;", noteService);
+        session = new NoteEditSession(me, 7L, "两数之和", 2, "int a = 1;", "java", noteService);
         when(noteService.getNote(eq(9L), any())).thenReturn(note(9L, "思路\n暴力\n"));
         when(noteService.getNote(eq(10L), any())).thenThrow(new BusinessException(ErrorCode.NOT_FOUND_ERROR, "笔记不存在"));
     }

@@ -40,6 +40,9 @@ public class CompanionMessage implements Serializable {
      */
     private String type;
 
+    /**
+     * 提示、解法按哪一档给的，0-3（见 HintLadder）
+     */
     private Integer hintLevel;
 
     private String hintTrack;
@@ -54,6 +57,11 @@ public class CompanionMessage implements Serializable {
     private Long submissionId;
 
     private String content;
+
+    /**
+     * 鸭鸭这条回答的思考过程，没开思考时为空
+     */
+    private String thinking;
 
     /**
      * 用户提问时引用的代码（CodeQuote 的 JSON）

@@ -5,7 +5,7 @@ import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 
 /**
- * 整体替换用户代码的工具，只在不限制改代码的等级（第 5 级 / 有问必答）时提供给模型。
+ * 整体替换用户代码的工具，只在看答案、有问必答时提供给模型。
  */
 public class CodeRewriteTools {
 

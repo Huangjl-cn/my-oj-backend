@@ -18,11 +18,14 @@ public class CompanionStreamDoneVO implements Serializable {
     @Schema(description = "陪练这条回答的消息 id")
     private Long messageId;
 
-    @Schema(description = "回答后的提示档位（看答案后为 5）")
+    @Schema(description = "回答后的提示档位（看答案后为 3）")
     private Integer hintLevel;
 
     private ContextUsageVO contextUsage;
 
     @Schema(description = "本轮回答前是否自动整理过记忆")
     private Boolean compacted;
+
+    @Schema(description = "用户要的超出了当前档位：建议调到哪一档，没有为 null")
+    private LevelSuggestionVO levelSuggestion;
 }

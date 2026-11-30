@@ -30,4 +30,9 @@ public class AiSettingSaveRequest implements Serializable {
      * 提示模式：guided 循序渐进 / direct 有问必答
      */
     private String hintMode;
+
+    /**
+     * 思考强度：none 不思考 / low / high / max
+     */
+    private String thinkingEffort;
 }

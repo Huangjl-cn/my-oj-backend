@@ -1,5 +1,6 @@
 package com.hjl.oj.service.impl;
 
+import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.hjl.oj.ai.call.AiCallGuard;
 import com.hjl.oj.ai.call.AiErrorTranslator;
@@ -20,6 +21,7 @@ import com.hjl.oj.companion.edit.CodeEditSession;
 import com.hjl.oj.companion.hint.EditPermission;
 import com.hjl.oj.companion.hint.HintLadder;
 import com.hjl.oj.companion.hint.HintState;
+import com.hjl.oj.companion.hint.LevelSuggestion;
 import com.hjl.oj.companion.memory.ConversationMemoryId;
 import com.hjl.oj.companion.memory.MemoryCompactor;
 import com.hjl.oj.companion.memory.MemoryTranscript;
@@ -31,6 +33,7 @@ import com.hjl.oj.companion.reaction.FallbackReactions;
 import com.hjl.oj.companion.stream.CompanionSse;
 import com.hjl.oj.companion.tool.CodeEditTools;
 import com.hjl.oj.companion.tool.CodeRewriteTools;
+import com.hjl.oj.companion.tool.LevelTools;
 import com.hjl.oj.companion.tool.NoteTools;
 import com.hjl.oj.companion.trace.TraceRecorder;
 import com.hjl.oj.companion.tool.SubmissionHistoryTools;
@@ -82,6 +85,7 @@ import dev.langchain4j.exception.LangChain4jException;
 import dev.langchain4j.memory.ChatMemory;
 import dev.langchain4j.model.chat.response.ChatResponse;
 import dev.langchain4j.model.output.TokenUsage;
+import dev.langchain4j.service.Result;
 import dev.langchain4j.service.TokenStream;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
@@ -138,9 +142,14 @@ public class CompanionServiceImpl implements CompanionService {
     private static final DateTimeFormatter EVENT_TIME_FORMAT =
             DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.of("Asia/Shanghai"));
 
-    private static final String HINT_MEMORY_NOTE = "【场景】用户点了「给点提示」，当时的档位是第 %d 级。";
+    private static final String HINT_MEMORY_NOTE = "【场景】用户点了「提示」，当时的档位是「%s」。";
 
     private static final String SOLUTION_USER_TEXT = "我想看答案";
+
+    /**
+     * 轨迹里记提示附带的、没采用的修改
+     */
+    private static final String HINT_EDIT_STEP = "提示附带的修改";
 
     private final QuestionService questionService;
 
@@ -278,8 +287,9 @@ public class CompanionServiceImpl implements CompanionService {
         vo.setHintLevel(state.unlockedLevel());
         vo.setEffectiveLevel(state.effectiveLevel());
         vo.setHintMode(state.mode().getValue());
+        vo.setThinkingEffort(aiSettingService.getThinkingEffort(userId).getValue());
         vo.setHintSteps(HintLadder.steps().stream()
-                .map(step -> new HintStepVO(step.level(), step.title(), step.description()))
+                .map(step -> new HintStepVO(step.level(), step.title(), step.description(), step.codeScope()))
                 .toList());
         vo.setCanCallModel(aiSettingService.canCallModel(userId));
         vo.setMockMode(aiProperties.getMode() == AiMode.MOCK);
@@ -422,17 +432,26 @@ public class CompanionServiceImpl implements CompanionService {
             String systemPrompt = companionPrompts.systemMessage(target.question());
             boolean compacted = compactIfNeeded(target, credential, systemPrompt);
 
-            CodeEditSession editSession = new CodeEditSession(snapshot.getCode(), snapshot.getLanguage(), state.editPermission());
+            LevelSuggestion suggestion = new LevelSuggestion(state.effectiveLevel());
+            CodeEditSession editSession = new CodeEditSession(snapshot.getCode(), snapshot.getLanguage(),
+                    state.editPermission(), suggestion);
             List<Object> tools = new ArrayList<>();
             tools.add(new SubmissionHistoryTools(userId, target.questionId(), questionSubmitService,
                     aiProperties.getCompanion().getRecentSubmissionCount(),
                     aiProperties.getCompanion().getMaxToolResultChars()));
-            tools.add(new CodeEditTools(editSession));
+            // 按档给工具：不插手不给改代码工具，看答案才能整体替换，还没到看答案时可以请用户调档
+            if (state.editPermission() != EditPermission.NONE) {
+                tools.add(new CodeEditTools(editSession));
+            }
             if (state.editPermission() == EditPermission.UNRESTRICTED) {
                 tools.add(new CodeRewriteTools(editSession));
             }
+            if (state.effectiveLevel() < HintLadder.SOLUTION_LEVEL) {
+                tools.add(new LevelTools(suggestion));
+            }
             NoteEditSession noteSession = new NoteEditSession(loginUser, target.questionId(),
-                    target.question().getTitle(), state.effectiveLevel(), snapshot.getCode(), noteService);
+                    target.question().getTitle(), state.effectiveLevel(), snapshot.getCode(), snapshot.getLanguage(),
+                    noteService);
             tools.add(new NoteTools(loginUser, target.questionId(), noteService, noteSession,
                     aiProperties.getCompanion().getMaxToolResultChars()));
             String userText = request.getMessage().strip();
@@ -444,7 +463,7 @@ public class CompanionServiceImpl implements CompanionService {
             TokenStream stream = assistantFactory
                     .chatAssistant(credential, assistantFactory.conversationMemory(target.memoryId()), tools, trace)
                     .chat(systemPrompt, userPrompt);
-            return streamAnswer(stream, permit, target, state, editSession, noteSession, trace,
+            return streamAnswer(stream, permit, target, state, editSession, noteSession, suggestion, trace,
                     CompanionMessageTypeEnum.CHAT, compacted, Function.identity());
         } catch (RuntimeException e) {
             permit.close();
@@ -495,14 +514,22 @@ public class CompanionServiceImpl implements CompanionService {
             String recentEvents = recentEvents(target);
             String transcript = MemoryTranscript.render(chatMemoryStore.getMessages(target.memoryId()), TRANSCRIPT_CHARS);
             trace = startTrace(target, CompanionMessageTypeEnum.HINT,
-                    "要一条提示（" + HintLadder.step(state.effectiveLevel()).title() + "）");
-            HintAnswer answer = assistantFactory.hintAssistant(credential, trace)
-                    .hint(systemPrompt, companionPrompts.hintMessage(state, snapshot, recentEvents, transcript))
-                    .content();
+                    "要一条提示（" + HintLadder.title(state.effectiveLevel()) + "）");
+            // 这段对话里这一档给过几条：第几步由这里定，不让模型自己数
+            int given = Math.toIntExact(companionMessageService.count(new QueryWrapper<CompanionMessage>()
+                    .eq("conversationId", target.conversation().getId())
+                    .eq("type", CompanionMessageTypeEnum.HINT.getValue())
+                    .eq("hintLevel", state.effectiveLevel())));
+            Result<HintAnswer> result = assistantFactory.hintAssistant(credential, trace)
+                    .hint(systemPrompt, companionPrompts.hintMessage(state, snapshot, recentEvents, transcript, given));
+            HintAnswer answer = result.content();
+            String thinking = thinkingOf(result);
 
             HintTrackEnum track = answer.getTrack() == null ? state.track() : answer.getTrack();
             HintState answered = new HintState(track, state.unlockedLevel(), state.mode());
-            CodeEditProposal proposal = applyHintEdits(answer.getEdits(), snapshot, answered.editPermission());
+            LevelSuggestion suggestion = new LevelSuggestion(answered.effectiveLevel());
+            CodeEditProposal proposal = applyHintEdits(answer.getEdits(), snapshot, answered.editPermission(),
+                    suggestion, trace);
             if (track != state.track()) {
                 companionSessionService.updateHintTrack(session.getId(), track);
             }
@@ -510,23 +537,31 @@ public class CompanionServiceImpl implements CompanionService {
             // 提示不挂记忆，这里把这一轮补进对话记忆，之后聊天时陪练知道自己给过什么提示
             int level = answered.effectiveLevel();
             ChatMemory memory = assistantFactory.conversationMemory(target.memoryId());
-            memory.add(UserMessage.from(String.format(HINT_MEMORY_NOTE, level)
+            memory.add(UserMessage.from(String.format(HINT_MEMORY_NOTE, HintLadder.title(level))
                     + (recentEvents.isEmpty() ? "" : "\n\n" + recentEvents)));
-            memory.add(AiMessage.from(answer.getMessage()));
+            memory.add(AiMessage.builder().text(answer.getMessage()).thinking(thinking).build());
 
             CompanionMessage message = assistantMessage(target, CompanionMessageTypeEnum.HINT, track);
             message.setHintLevel(level);
             message.setContent(answer.getMessage());
+            message.setThinking(thinking);
             companionMessageService.saveMessage(message, proposal);
             trace.finish(message.getId());
 
             CompanionHintVO vo = new CompanionHintVO();
             vo.setMessageId(message.getId());
             vo.setHintLevel(level);
-            vo.setStepTitle(HintLadder.step(level).title());
+            vo.setStepTitle(HintLadder.title(level));
             vo.setMessage(answer.getMessage());
+            vo.setThinking(thinking);
             vo.setCodeEdits(proposal);
             vo.setContextUsage(contextUsage(userId, target.conversation().getContextTokens(), false));
+            // 这一档给过一条以后再要：说到头了，建议调到下一档
+            if (given >= 1) {
+                suggestion.offer(level + 1, "多说一点");
+            }
+            suggestion.offerFromText(answer.getMessage());
+            vo.setLevelSuggestion(suggestion.toVO().orElse(null));
             return vo;
         } catch (RuntimeException e) {
             if (trace != null) {
@@ -537,17 +572,19 @@ public class CompanionServiceImpl implements CompanionService {
     }
 
     /**
-     * 提示里附带的修改同样走修改会话：唯一匹配和权限校验不通过的直接丢弃
+     * 提示里附带的修改同样走修改会话：唯一匹配和权限校验不通过的不采用，记进轨迹；被档位拦下的记调档建议
      */
-    private CodeEditProposal applyHintEdits(List<HintEditAnswer> edits, CodeSnapshot snapshot, EditPermission permission) {
+    private CodeEditProposal applyHintEdits(List<HintEditAnswer> edits, CodeSnapshot snapshot, EditPermission permission,
+                                           LevelSuggestion suggestion, TraceRecorder trace) {
         if (edits == null || edits.isEmpty()) {
             return null;
         }
-        CodeEditSession editSession = new CodeEditSession(snapshot.getCode(), snapshot.getLanguage(), permission);
+        CodeEditSession editSession = new CodeEditSession(snapshot.getCode(), snapshot.getLanguage(), permission,
+                suggestion);
         for (HintEditAnswer edit : edits) {
             String result = editSession.replace(edit.getOldText(), edit.getNewText(), edit.getReason());
             if (!result.startsWith("已记录")) {
-                log.info("提示附带的修改未采用: {}", result);
+                trace.recordCheck(HINT_EDIT_STEP, JSONUtil.toJsonStr(edit), result);
             }
         }
         return editSession.proposal().orElse(null);
@@ -595,7 +632,7 @@ public class CompanionServiceImpl implements CompanionService {
                 }
                 return answer;
             };
-            return streamAnswer(stream, permit, target, state, editSession, null, trace,
+            return streamAnswer(stream, permit, target, state, editSession, null, null, trace,
                     CompanionMessageTypeEnum.SOLUTION, compacted, extractCode);
         } catch (RuntimeException e) {
             permit.close();
@@ -615,7 +652,7 @@ public class CompanionServiceImpl implements CompanionService {
         if (request == null || request.getQuestionId() == null || request.getLevel() == null
                 || request.getLevel() < HintLadder.MIN_LEVEL || request.getLevel() > HintLadder.MAX_HINT_LEVEL) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR,
-                    "档位只能设为 0 到 " + HintLadder.MAX_HINT_LEVEL + "，看答案请用参考解法");
+                    "档位只能设为 0 到 " + HintLadder.MAX_HINT_LEVEL + "，看答案请点「看答案」");
         }
         long userId = loginUser.getId();
         requireQuestion(request.getQuestionId(), loginUser);
@@ -640,7 +677,7 @@ public class CompanionServiceImpl implements CompanionService {
         AiCredential credential = aiSettingService.requireCredential(userId);
         try (AiCallGuard.Permit ignored = aiCallGuard.acquire(userId)) {
             Optional<CompanionMessage> note = runCompaction(target, credential,
-                    companionPrompts.systemMessage(target.question()), "手动整理记忆");
+                    companionPrompts.systemMessage(target.question()), "手动压缩上下文");
             CompanionCompactionVO vo = new CompanionCompactionVO();
             vo.setCompacted(note.isPresent());
             note.ifPresent(message -> {
@@ -664,7 +701,7 @@ public class CompanionServiceImpl implements CompanionService {
         if (used < window * aiProperties.getCompanion().getCompactRatio()) {
             return false;
         }
-        return runCompaction(target, credential, systemPrompt, "上下文快满了，自动整理记忆").isPresent();
+        return runCompaction(target, credential, systemPrompt, "上下文快满了，自动压缩").isPresent();
     }
 
     /**
@@ -705,23 +742,29 @@ public class CompanionServiceImpl implements CompanionService {
      * 把 TokenStream 接到 SSE：正文和思考逐段推送，结束时落库、推送修改建议、笔记提议和 done，并更新上下文占用。
      *
      * @param noteSession  这一轮的笔记提议，没有笔记工具时为空
+     * @param suggestion   这一轮的调档建议（模型调用 suggestLevel、改代码被档位拦下），看答案时为空
      * @param trace        这一轮的轨迹记录器：工具执行完交给它，结束时标记完成或出错
      * @param finishAnswer 结束时对完整回答的处理（参考解法用它提取代码），返回要保存的正文
      */
     private SseEmitter streamAnswer(TokenStream stream, AiCallGuard.Permit permit, Target target,
                                     HintState state, CodeEditSession editSession, NoteEditSession noteSession,
-                                    TraceRecorder trace, CompanionMessageTypeEnum type, boolean compacted,
+                                    LevelSuggestion suggestion, TraceRecorder trace, CompanionMessageTypeEnum type,
+                                    boolean compacted,
                                     Function<String, String> finishAnswer) {
         CompanionSse sse = new CompanionSse(STREAM_TIMEOUT_MILLIS);
         sse.onFinish(permit::close);
         StringBuilder answer = new StringBuilder();
+        StringBuilder thinking = new StringBuilder();
         AtomicInteger intermediateInput = new AtomicInteger();
         AtomicInteger intermediateOutput = new AtomicInteger();
         stream.onPartialResponse(text -> {
                     answer.append(text);
                     sse.send(CompanionSse.EVENT_DELTA, Map.of("text", text));
                 })
-                .onPartialThinking(thinking -> sse.send(CompanionSse.EVENT_THINKING, Map.of("text", thinking.text())))
+                .onPartialThinking(part -> {
+                    thinking.append(part.text());
+                    sse.send(CompanionSse.EVENT_THINKING, Map.of("text", part.text()));
+                })
                 .onToolExecuted(trace::recordTool)
                 .onIntermediateResponse(response -> {
                     TokenUsage usage = response.tokenUsage();
@@ -738,6 +781,7 @@ public class CompanionServiceImpl implements CompanionService {
                         CompanionMessage message = assistantMessage(target, type, state.track());
                         message.setHintLevel(type == CompanionMessageTypeEnum.SOLUTION ? HintLadder.SOLUTION_LEVEL : null);
                         message.setContent(StringUtils.defaultIfBlank(content, "（没有回答内容）"));
+                        message.setThinking(StringUtils.trimToNull(thinking.toString()));
                         companionMessageService.saveMessage(message, proposal, notes);
                         trace.finish(message.getId());
 
@@ -754,6 +798,10 @@ public class CompanionServiceImpl implements CompanionService {
                         done.setHintLevel(state.unlockedLevel());
                         done.setContextUsage(contextUsage(target.userId(), contextTokens, false));
                         done.setCompacted(compacted);
+                        if (suggestion != null) {
+                            suggestion.offerFromText(content);
+                            done.setLevelSuggestion(suggestion.toVO().orElse(null));
+                        }
                         sse.send(CompanionSse.EVENT_DONE, done);
                     } catch (RuntimeException e) {
                         log.error("陪练回答收尾失败 conversationId={}", target.conversation().getId(), e);
@@ -775,6 +823,15 @@ public class CompanionServiceImpl implements CompanionService {
                 })
                 .start();
         return sse.emitter();
+    }
+
+    /**
+     * 结构化输出（提示）的思考过程：开了思考时在最后一次模型回复里
+     */
+    private static String thinkingOf(Result<?> result) {
+        ChatResponse response = result.finalResponse();
+        return response == null || response.aiMessage() == null ? null
+                : StringUtils.trimToNull(response.aiMessage().thinking());
     }
 
     /**
@@ -825,7 +882,7 @@ public class CompanionServiceImpl implements CompanionService {
     }
 
     private static HintState hintState(CompanionSession session, HintModeEnum mode) {
-        int level = session.getHintLevel() == null ? 0 : session.getHintLevel();
+        int level = session.getHintLevel() == null ? HintLadder.DEFAULT_LEVEL : session.getHintLevel();
         return new HintState(HintTrackEnum.getEnumByValue(session.getHintTrack()), level, mode);
     }
 

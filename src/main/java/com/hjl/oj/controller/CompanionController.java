@@ -177,7 +177,7 @@ public class CompanionController {
         return ResultUtils.success(companionCodeEditService.decide(userService.getLoginUser(request), decideRequest));
     }
 
-    @Operation(summary = "手动整理记忆")
+    @Operation(summary = "手动压缩上下文")
     @PostMapping("/compact")
     public BaseResponse<CompanionCompactionVO> compact(@RequestBody CompanionCompactRequest compactRequest,
                                                        HttpServletRequest request) {

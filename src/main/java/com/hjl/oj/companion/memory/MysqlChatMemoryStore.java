@@ -4,7 +4,6 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.hjl.oj.mapper.CompanionConversationMapper;
 import com.hjl.oj.model.entity.CompanionConversation;
-import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.ChatMessageDeserializer;
 import dev.langchain4j.data.message.ChatMessageSerializer;
@@ -18,7 +17,7 @@ import java.util.List;
 /**
  * 对话记忆存进 companion_conversation.memory（LangChain4j 自带的序列化格式，含工具调用和工具结果）。
  *
- * <p>写入前去掉 AiMessage 里的思考内容：思考不需要回传给模型，留着只会让记忆膨胀。对话行由业务层先创建。
+ * <p>AiMessage 里的思考内容一起存：开了思考的聊天带工具，DeepSeek 要求之后的请求把之前每一轮的思考原样回传。对话行由业务层先创建。
  */
 @Slf4j
 @Component
@@ -45,7 +44,7 @@ public class MysqlChatMemoryStore implements ChatMemoryStore {
     @Override
     public void updateMessages(Object memoryId, List<ChatMessage> messages) {
         ConversationMemoryId id = cast(memoryId);
-        String json = ChatMessageSerializer.messagesToJson(withoutThinking(messages));
+        String json = ChatMessageSerializer.messagesToJson(messages);
         int updated = conversationMapper.update(null, new UpdateWrapper<CompanionConversation>()
                 .eq("id", id.conversationId())
                 .set("memory", json)
@@ -62,14 +61,6 @@ public class MysqlChatMemoryStore implements ChatMemoryStore {
                 .eq("id", id.conversationId())
                 .set("memory", null)
                 .set("memoryUpdateTime", new Date()));
-    }
-
-    static List<ChatMessage> withoutThinking(List<ChatMessage> messages) {
-        return messages.stream()
-                .map(message -> message instanceof AiMessage aiMessage && aiMessage.thinking() != null
-                        ? aiMessage.toBuilder().thinking(null).build()
-                        : message)
-                .toList();
     }
 
     private static ConversationMemoryId cast(Object memoryId) {

@@ -32,7 +32,7 @@ class CompanionPromptsTest {
         assertTrue(system.contains("输入 {{1,2},{3,4}}，输出 $10"));
         assertTrue(system.contains("{{1,2},{3,4}};"));
         assertTrue(system.contains("时间限制：1000 ms；内存限制：65536 KB"));
-        assertTrue(system.contains("「说方法」") && system.contains("反例"));
+        assertTrue(system.contains("「手把手」") && system.contains("第一步") && system.contains("反例"));
     }
 
     @Test
@@ -42,12 +42,13 @@ class CompanionPromptsTest {
         snapshot.setLanguage("java");
         snapshot.setSelectionStartLine(2);
         snapshot.setSelectionEndLine(2);
-        HintState state = new HintState(HintTrackEnum.BUG, 3, HintModeEnum.GUIDED);
+        HintState state = new HintState(HintTrackEnum.BUG, 2, HintModeEnum.GUIDED);
 
         String message = prompts.chatMessage(state, snapshot, "", null, "这行有问题吗？");
 
         assertTrue(message.startsWith("【场景】"));
-        assertTrue(message.contains("「说方法」") && message.contains("反例"));
+        assertTrue(message.contains("「手把手」") && message.contains("反例") && message.contains("editCode")
+                && message.contains("suggestLevel"));
         assertTrue(message.contains("1| int a = 1;\n2| int b = 2;"));
         assertTrue(message.contains("选中了第 2 到第 2 行"));
         assertTrue(message.endsWith("【用户说】\n这行有问题吗？"));
@@ -55,10 +56,28 @@ class CompanionPromptsTest {
     }
 
     @Test
-    void unrestrictedLevelMentionsRewriteTool() {
-        HintState state = new HintState(HintTrackEnum.IDEA, 0, HintModeEnum.DIRECT);
+    void codeToolsFollowTheLevel() {
+        HintState direct = new HintState(HintTrackEnum.IDEA, 0, HintModeEnum.DIRECT);
+        HintState handsOff = new HintState(HintTrackEnum.IDEA, 0, HintModeEnum.GUIDED);
 
-        assertTrue(prompts.chatMessage(state, new CodeSnapshot(), "", null, "直接告诉我").contains("rewriteCode"));
+        assertTrue(prompts.chatMessage(direct, new CodeSnapshot(), "", null, "直接告诉我").contains("rewriteCode"));
+        String message = prompts.chatMessage(handsOff, new CodeSnapshot(), "", null, "帮我改一下");
+        assertTrue(message.contains("这一档不改代码") && !message.contains("editCode"));
+    }
+
+    @Test
+    void hintMessageNamesTheLevel() {
+        HintState state = new HintState(HintTrackEnum.IDEA, 1, HintModeEnum.GUIDED);
+
+        String message = prompts.hintMessage(state, new CodeSnapshot(), "", "", 0);
+
+        assertTrue(message.startsWith("【场景】用户点了「提示」，要一条「搭把手」以内的提示。这次只给第一步。"));
+        assertTrue(prompts.hintMessage(state, new CodeSnapshot(), "", "", 1).contains("这次给第二步"));
+        assertTrue(prompts.hintMessage(state, new CodeSnapshot(), "", "", 3).contains("两步都给过了"));
+        // 不插手不分步
+        String handsOff = prompts.hintMessage(new HintState(HintTrackEnum.IDEA, 0, HintModeEnum.GUIDED),
+                new CodeSnapshot(), "", "", 2);
+        assertTrue(handsOff.startsWith("【场景】用户点了「提示」，要一条「不插手」以内的提示。") && !handsOff.contains("第一步"));
     }
 
     @Test

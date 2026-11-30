@@ -15,12 +15,18 @@ import java.util.Map;
 /**
  * DeepSeek 模型：走 OpenAI 兼容接口。
  *
- * <p>DeepSeek 专有的思考模式开关 {@code thinking.type} 通过 customParameters 放进请求体；
- * 开启思考时解析 {@code reasoning_content} 到 AiMessage#thinking()。
+ * <p>DeepSeek 专有的思考模式开关 {@code thinking.type} 通过 customParameters 放进请求体，强度走 {@code reasoning_effort}；
+ * 开启思考时解析 {@code reasoning_content} 到 AiMessage#thinking()，并在之后的请求里把它原样回传
+ * （带工具的请求要求回传之前每一轮的思考内容，否则返回 400）。
  */
 public class DeepSeekChatModelProvider implements ChatModelProvider {
 
     private static final String JSON_OBJECT = "json_object";
+
+    /**
+     * DeepSeek 返回、也要求回传思考内容的字段
+     */
+    private static final String REASONING_FIELD = "reasoning_content";
 
     private final AiProperties.DeepSeek properties;
 
@@ -38,7 +44,11 @@ public class DeepSeekChatModelProvider implements ChatModelProvider {
                 .maxRetries(1)
                 .customParameters(thinkingParameter(options.thinking()))
                 .returnThinking(options.thinking())
+                .sendThinking(options.thinking(), REASONING_FIELD)
                 .listeners(listeners(options));
+        if (options.thinking()) {
+            builder.reasoningEffort(options.thinkingEffort().getValue());
+        }
         if (options.jsonOutput()) {
             builder.responseFormat(JSON_OBJECT);
         }
@@ -55,7 +65,11 @@ public class DeepSeekChatModelProvider implements ChatModelProvider {
                 .accumulateToolCallId(false)
                 .customParameters(thinkingParameter(options.thinking()))
                 .returnThinking(options.thinking())
+                .sendThinking(options.thinking(), REASONING_FIELD)
                 .listeners(listeners(options));
+        if (options.thinking()) {
+            builder.reasoningEffort(options.thinkingEffort().getValue());
+        }
         if (options.jsonOutput()) {
             builder.responseFormat(JSON_OBJECT);
         }

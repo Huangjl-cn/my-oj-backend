@@ -75,8 +75,12 @@ public class CompanionPrompts {
      */
     public String chatMessage(HintState state, CodeSnapshot snapshot, String recentEvents, CodeQuote quote,
                               String userText) {
-        String rewriteTool = state.editPermission() == EditPermission.UNRESTRICTED ? "，需要整体替换时调用 rewriteCode" : "";
-        return join(chatScene.apply(Map.<String, Object>of("rewriteTool", rewriteTool)).text(),
+        String codeTools = switch (state.editPermission()) {
+            case NONE -> "这一档不改代码";
+            case UNRESTRICTED -> "确实需要改代码时调用 editCode，需要整体替换时调用 rewriteCode";
+            default -> "确实需要改代码时调用 editCode";
+        };
+        return join(chatScene.apply(Map.<String, Object>of("codeTools", codeTools)).text(),
                 state.describe(),
                 recentEvents,
                 renderCode(snapshot),
@@ -84,12 +88,28 @@ public class CompanionPrompts {
                 "【用户说】\n" + userText);
     }
 
-    public String hintMessage(HintState state, CodeSnapshot snapshot, String recentEvents, String transcript) {
-        return join(hintScene.apply(Map.<String, Object>of("level", state.effectiveLevel())).text(),
+    /**
+     * @param given 这段对话里这一档已经给过几条提示：分两步的档位按它说这次给哪一步
+     */
+    public String hintMessage(HintState state, CodeSnapshot snapshot, String recentEvents, String transcript, int given) {
+        int level = state.effectiveLevel();
+        return join(hintScene.apply(Map.<String, Object>of(
+                        "level", HintLadder.title(level),
+                        "step", stepNote(level, given))).text(),
                 state.describe(),
                 recentEvents,
                 section("对话回顾", transcript),
                 renderCode(snapshot));
+    }
+
+    static String stepNote(int level, int given) {
+        if (!HintLadder.hasTwoSteps(level)) {
+            return "";
+        }
+        if (given == 0) {
+            return "这次只给第一步。";
+        }
+        return given == 1 ? "第一步给过了，这次给第二步。" : "两步都给过了：换个说法帮他理解，不比第二步更具体，不给反例。";
     }
 
     public String reactionMessage(HintState state, SubmissionFacts facts, String submittedCode, String language,

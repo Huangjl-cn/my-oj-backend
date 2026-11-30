@@ -80,7 +80,7 @@ class NoteToolsTest {
     }
 
     private NoteTools tools(int maxResultChars) {
-        return new NoteTools(me, 7L, noteService, new NoteEditSession(me, 7L, "两数之和", 0, "", noteService),
+        return new NoteTools(me, 7L, noteService, new NoteEditSession(me, 7L, "两数之和", 0, "", "java", noteService),
                 maxResultChars);
     }
 

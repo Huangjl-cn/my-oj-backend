@@ -34,6 +34,9 @@ public class AiSettingVO implements Serializable {
     @Schema(description = "提示模式：guided 循序渐进 / direct 有问必答")
     private String hintMode;
 
+    @Schema(description = "思考强度：none 不思考 / low / high / max（默认 low）")
+    private String thinkingEffort;
+
     @Schema(description = "是否为模拟模式（开发环境默认开启，回复是固定话术）")
     private Boolean mockMode;
 }

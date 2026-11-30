@@ -6,6 +6,7 @@ import com.hjl.oj.ai.config.AiProperties;
 import com.hjl.oj.ai.key.AiCredential;
 import com.hjl.oj.ai.key.ApiKeyCipher;
 import com.hjl.oj.ai.key.ApiKeyVerifier;
+import com.hjl.oj.ai.model.ThinkingEffort;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.model.dto.ai.AiSettingSaveRequest;
@@ -100,9 +101,26 @@ class AiSettingServiceImplTest {
         badModel.setModel("gpt-x");
         AiSettingSaveRequest badMode = new AiSettingSaveRequest();
         badMode.setHintMode("random");
+        AiSettingSaveRequest badThinking = new AiSettingSaveRequest();
+        badThinking.setThinkingEffort("medium-ish");
 
         assertThrows(BusinessException.class, () -> service.saveSetting(user, badModel));
         assertThrows(BusinessException.class, () -> service.saveSetting(user, badMode));
+        assertThrows(BusinessException.class, () -> service.saveSetting(user, badThinking));
+    }
+
+    @Test
+    void thinkingIsLowUntilChosenAndTravelsWithTheCredential() {
+        properties.setMode(AiMode.MOCK);
+        doReturn(null).when(service).getOne(any(Wrapper.class));
+        assertEquals(ThinkingEffort.LOW, service.requireCredential(USER_ID).thinkingEffort());
+        assertEquals("low", service.getSettingVO(user).getThinkingEffort());
+
+        UserAiSetting setting = new UserAiSetting();
+        setting.setThinkingEffort("max");
+        doReturn(setting).when(service).getOne(any(Wrapper.class));
+        assertEquals(ThinkingEffort.MAX, service.requireCredential(USER_ID).thinkingEffort());
+        assertEquals(ThinkingEffort.MAX, service.getThinkingEffort(USER_ID));
     }
 
     @Test

@@ -3,6 +3,8 @@ package com.hjl.oj.companion.edit;
 import com.hjl.oj.companion.diff.DiffLine;
 import com.hjl.oj.companion.diff.LineDiff;
 import com.hjl.oj.companion.hint.EditPermission;
+import com.hjl.oj.companion.hint.LevelSuggestion;
+import com.hjl.oj.model.vo.LevelSuggestionVO;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -16,7 +18,7 @@ class CodeEditSessionTest {
 
     @Test
     void replacesUniqueTextAndProducesProposal() {
-        CodeEditSession session = new CodeEditSession(CODE, "java", EditPermission.SYNTAX_ONLY);
+        CodeEditSession session = new CodeEditSession(CODE, "java", EditPermission.SKELETON);
 
         String result = session.replace("int a = 1", "int a = 1;", "补上分号");
 
@@ -32,7 +34,7 @@ class CodeEditSessionTest {
     @Test
     void eachReplaceComparesWholeLinesWithContext() {
         String code = "a\nb\nc\nd\n    int x = 1\ne\nf\ng\nh\n";
-        CodeEditSession session = new CodeEditSession(code, "java", EditPermission.SYNTAX_ONLY);
+        CodeEditSession session = new CodeEditSession(code, "java", EditPermission.SKELETON);
 
         // 只替换了一行里的一部分，比较的是整行，前后各带 3 行
         session.replace("int x = 1", "int x = 1;", "补分号");
@@ -73,7 +75,7 @@ class CodeEditSessionTest {
 
     @Test
     void stripsLineNumberPrefixesCopiedFromPrompt() {
-        CodeEditSession session = new CodeEditSession(CODE, "java", EditPermission.SYNTAX_ONLY);
+        CodeEditSession session = new CodeEditSession(CODE, "java", EditPermission.SKELETON);
 
         String result = session.replace("2|     int a = 1", "2|     int a = 1;", "补分号");
 
@@ -83,18 +85,33 @@ class CodeEditSessionTest {
 
     @Test
     void enforcesPermissionForEachEdit() {
-        CodeEditSession session = new CodeEditSession(CODE, "java", EditPermission.SYNTAX_ONLY);
+        CodeEditSession session = new CodeEditSession(CODE, "java", EditPermission.SKELETON);
 
         String result = session.replace("    int b = 2;", "    int b = 2;\n    for (int i = 0; i < b; i++) a += i;\n    a *= 2;", "");
 
-        assertTrue(result.startsWith("修改被拒绝"), result);
+        assertTrue(result.startsWith("修改被拒绝") && result.contains("「手把手」"), result);
         assertTrue(session.proposal().isEmpty());
+        // 记下要调到哪一档，回答结束时给前端出按钮
+        assertEquals(2, session.rejection().orElseThrow().requiredLevel());
+    }
+
+    @Test
+    void aRefusedEditLeavesALevelSuggestionRightAway() {
+        LevelSuggestion suggestion = new LevelSuggestion(1);
+        CodeEditSession session = new CodeEditSession(CODE, "java", EditPermission.SKELETON, suggestion);
+
+        session.replace("    int b = 2;", "    int b = 2;\n    for (int i = 0; i < b; i++) a += i;", "");
+
+        LevelSuggestionVO vo = suggestion.toVO().orElseThrow();
+        assertEquals(2, vo.getLevel());
+        assertEquals("写解题逻辑", vo.getReason());
     }
 
     @Test
     void rewriteOnlyWhenUnrestricted() {
-        assertTrue(new CodeEditSession(CODE, "java", EditPermission.SMALL_CHANGE)
-                .rewrite("new code", "").startsWith("修改被拒绝"));
+        CodeEditSession handHolding = new CodeEditSession(CODE, "java", EditPermission.IMPLEMENT);
+        assertTrue(handHolding.rewrite("new code", "").startsWith("修改被拒绝"));
+        assertEquals(3, handHolding.rejection().orElseThrow().requiredLevel());
 
         CodeEditSession unrestricted = new CodeEditSession(CODE, "java", EditPermission.UNRESTRICTED);
         assertTrue(unrestricted.rewrite("new code\r\n", "参考代码").startsWith("已记录"));

@@ -108,15 +108,15 @@ class DeepSeekLiveTest {
 
     @Test
     void hintAtExactLineLevelProposesSmallEdit() {
-        HintState state = new HintState(HintTrackEnum.BUG, 4, HintModeEnum.GUIDED);
+        HintState state = new HintState(HintTrackEnum.BUG, 2, HintModeEnum.GUIDED);
         CodeSnapshot snapshot = snapshot(OVERFLOW_CODE);
 
         Result<HintAnswer> result = factory.hintAssistant(credential).hint(systemPrompt,
-                prompts.hintMessage(state, snapshot, "【最近的提交与你的反应】\n- 第 2 次提交：答案错误", ""));
+                prompts.hintMessage(state, snapshot, "【最近的提交与你的反应】\n- 第 2 次提交：答案错误", "", 0));
         HintAnswer answer = result.content();
 
         CodeEditSession session = new CodeEditSession(snapshot.getCode(), "java",
-                HintLadder.editPermission(4));
+                HintLadder.editPermission(2));
         StringBuilder applied = new StringBuilder();
         for (HintEditAnswer edit : answer.getEdits()) {
             applied.append("\n  -> ").append(session.replace(edit.getOldText(), edit.getNewText(), edit.getReason()));
@@ -134,7 +134,7 @@ class DeepSeekLiveTest {
                 .chatMemoryStore(new InMemoryChatMemoryStore())
                 .alwaysKeepSystemMessageFirst(true)
                 .build();
-        HintState state = new HintState(HintTrackEnum.BUG, 0, HintModeEnum.GUIDED);
+        HintState state = new HintState(HintTrackEnum.BUG, HintLadder.DEFAULT_LEVEL, HintModeEnum.GUIDED);
 
         CodeEditSession firstEdits = new CodeEditSession(MISSING_SEMICOLON, "java", state.editPermission());
         ChatResponse first = await(factory.chatAssistant(credential, memory, List.of(new CodeEditTools(firstEdits)))

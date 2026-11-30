@@ -53,6 +53,11 @@ public class UserAiSetting implements Serializable {
      */
     private String hintMode;
 
+    /**
+     * 思考强度，见 ThinkingEffort
+     */
+    private String thinkingEffort;
+
     private Date createTime;
 
     private Date updateTime;
