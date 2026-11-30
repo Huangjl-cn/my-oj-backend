@@ -11,6 +11,7 @@ import com.hjl.oj.companion.assistant.CompanionAssistantFactory;
 import com.hjl.oj.companion.assistant.CompanionChatAssistant;
 import com.hjl.oj.companion.assistant.CompanionHintAssistant;
 import com.hjl.oj.companion.assistant.HintAnswer;
+import com.hjl.oj.companion.assistant.HintEditAnswer;
 import com.hjl.oj.companion.hint.HintLadder;
 import com.hjl.oj.companion.memory.MemoryCompactor;
 import com.hjl.oj.companion.memory.MysqlChatMemoryStore;
@@ -291,6 +292,37 @@ class CompanionServiceImplTest {
 
         assertEquals(2, vo.getLevelSuggestion().getLevel());
         assertEquals("手把手", vo.getLevelSuggestion().getTitle());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aHintEditRefusedByTheLevelSuggestsTheLevelThatAllowsIt() {
+        HintEditAnswer edit = new HintEditAnswer();
+        edit.setOldText("int a = 1;");
+        edit.setNewText("int a = 1;\nfor (int i = 0; i < 3; i++) a += i;");
+        edit.setReason("把循环写上");
+        HintAnswer answer = new HintAnswer();
+        answer.setTrack(HintTrackEnum.IDEA);
+        answer.setMessage("先想想要循环几次");
+        answer.setEdits(List.of(edit));
+        Result<HintAnswer> result = mock(Result.class);
+        when(result.content()).thenReturn(answer);
+        CompanionHintAssistant hintAssistant = mock(CompanionHintAssistant.class);
+        when(hintAssistant.hint(anyString(), anyString())).thenReturn(result);
+        when(assistantFactory.hintAssistant(any(), any())).thenReturn(hintAssistant);
+        when(prompts.hintMessage(any(), any(), anyString(), anyString())).thenReturn("prompt");
+        CodeSnapshot snapshot = new CodeSnapshot();
+        snapshot.setCode("int a = 1;\n");
+        snapshot.setLanguage("java");
+        CompanionHintRequest request = new CompanionHintRequest();
+        request.setConversationId(CONVERSATION_ID);
+        request.setSnapshot(snapshot);
+
+        CompanionHintVO vo = service.hint(user, request);
+
+        assertNull(vo.getCodeEdits());
+        assertEquals(2, vo.getLevelSuggestion().getLevel());
+        assertEquals("写解题逻辑", vo.getLevelSuggestion().getReason());
     }
 
     @Test

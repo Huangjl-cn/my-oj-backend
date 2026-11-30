@@ -3,6 +3,7 @@ package com.hjl.oj.companion.edit;
 import com.hjl.oj.companion.diff.LineDiff;
 import com.hjl.oj.companion.hint.EditPermission;
 import com.hjl.oj.companion.hint.HintLadder;
+import com.hjl.oj.companion.hint.LevelSuggestion;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -44,11 +45,24 @@ public class CodeEditSession {
     private String workingCode;
 
     /**
-     * 被档位拦下的修改里，要求最高的那一次；回答结束时交给前端出「调到这一档」的按钮
+     * 被档位拦下的修改里，要求最高的那一次
      */
     private CodeEditPolicy.Rejection strongestRejection;
 
+    /**
+     * 被档位拦下时当场记一笔调档建议，回答结束时交给前端出「调到这一档」的按钮；不需要时为空
+     */
+    private final LevelSuggestion suggestion;
+
     public CodeEditSession(String code, String language, EditPermission permission) {
+        this(code, language, permission, null);
+    }
+
+    /**
+     * @param suggestion 修改被档位拦下时记调档建议，可为空
+     */
+    public CodeEditSession(String code, String language, EditPermission permission, LevelSuggestion suggestion) {
+        this.suggestion = suggestion;
         String original = code == null ? "" : code;
         this.baseHash = sha256(original);
         this.original = normalize(original);
@@ -129,6 +143,9 @@ public class CodeEditSession {
     private void remember(CodeEditPolicy.Rejection rejection) {
         if (strongestRejection == null || rejection.requiredLevel() > strongestRejection.requiredLevel()) {
             strongestRejection = rejection;
+        }
+        if (suggestion != null) {
+            suggestion.offer(rejection.requiredLevel(), rejection.need());
         }
     }
 

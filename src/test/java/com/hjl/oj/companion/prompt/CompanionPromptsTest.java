@@ -32,7 +32,7 @@ class CompanionPromptsTest {
         assertTrue(system.contains("输入 {{1,2},{3,4}}，输出 $10"));
         assertTrue(system.contains("{{1,2},{3,4}};"));
         assertTrue(system.contains("时间限制：1000 ms；内存限制：65536 KB"));
-        assertTrue(system.contains("「手把手」") && system.contains("反例") && system.contains("suggestLevel"));
+        assertTrue(system.contains("「手把手」") && system.contains("第一步") && system.contains("反例"));
     }
 
     @Test
@@ -47,7 +47,8 @@ class CompanionPromptsTest {
         String message = prompts.chatMessage(state, snapshot, "", null, "这行有问题吗？");
 
         assertTrue(message.startsWith("【场景】"));
-        assertTrue(message.contains("「手把手」") && message.contains("反例") && message.contains("editCode"));
+        assertTrue(message.contains("「手把手」") && message.contains("反例") && message.contains("editCode")
+                && message.contains("suggestLevel"));
         assertTrue(message.contains("1| int a = 1;\n2| int b = 2;"));
         assertTrue(message.contains("选中了第 2 到第 2 行"));
         assertTrue(message.endsWith("【用户说】\n这行有问题吗？"));

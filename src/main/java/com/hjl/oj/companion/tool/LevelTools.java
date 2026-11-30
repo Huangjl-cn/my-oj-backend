@@ -16,7 +16,7 @@ public class LevelTools {
         this.suggestion = suggestion;
     }
 
-    @Tool("用户要的帮助超出当前档位时调用：界面上会出现「调到这一档」的按钮，用户点了会调档并重新问你")
+    @Tool("用户要的帮助超出当前档位时调用：界面上会出现「调到这一档」的按钮，用户点了会调档并重新问你；不调用就没有按钮")
     public String suggestLevel(@P("需要的档位：搭把手、手把手或看答案") String level,
                                @P("要做的事，几个字，会展示给用户，如「写这部分实现」") String reason) {
         return suggestion.suggest(level, reason);

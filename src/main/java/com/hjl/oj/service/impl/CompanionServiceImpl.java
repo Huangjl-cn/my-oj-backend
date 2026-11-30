@@ -430,8 +430,9 @@ public class CompanionServiceImpl implements CompanionService {
             String systemPrompt = companionPrompts.systemMessage(target.question());
             boolean compacted = compactIfNeeded(target, credential, systemPrompt);
 
-            CodeEditSession editSession = new CodeEditSession(snapshot.getCode(), snapshot.getLanguage(), state.editPermission());
             LevelSuggestion suggestion = new LevelSuggestion(state.effectiveLevel());
+            CodeEditSession editSession = new CodeEditSession(snapshot.getCode(), snapshot.getLanguage(),
+                    state.editPermission(), suggestion);
             List<Object> tools = new ArrayList<>();
             tools.add(new SubmissionHistoryTools(userId, target.questionId(), questionSubmitService,
                     aiProperties.getCompanion().getRecentSubmissionCount(),
@@ -518,7 +519,9 @@ public class CompanionServiceImpl implements CompanionService {
 
             HintTrackEnum track = answer.getTrack() == null ? state.track() : answer.getTrack();
             HintState answered = new HintState(track, state.unlockedLevel(), state.mode());
-            CodeEditProposal proposal = applyHintEdits(answer.getEdits(), snapshot, answered.editPermission(), trace);
+            LevelSuggestion suggestion = new LevelSuggestion(answered.effectiveLevel());
+            CodeEditProposal proposal = applyHintEdits(answer.getEdits(), snapshot, answered.editPermission(),
+                    suggestion, trace);
             if (track != state.track()) {
                 companionSessionService.updateHintTrack(session.getId(), track);
             }
@@ -545,10 +548,9 @@ public class CompanionServiceImpl implements CompanionService {
             vo.setContextUsage(contextUsage(userId, target.conversation().getContextTokens(), false));
             // 这一档说到头了：建议调到下一档
             if (Boolean.TRUE.equals(answer.getExhausted())) {
-                LevelSuggestion suggestion = new LevelSuggestion(level);
                 suggestion.offer(level + 1, "多说一点");
-                vo.setLevelSuggestion(suggestion.toVO().orElse(null));
             }
+            vo.setLevelSuggestion(suggestion.toVO().orElse(null));
             return vo;
         } catch (RuntimeException e) {
             if (trace != null) {
@@ -559,14 +561,15 @@ public class CompanionServiceImpl implements CompanionService {
     }
 
     /**
-     * 提示里附带的修改同样走修改会话：唯一匹配和权限校验不通过的不采用，记进轨迹
+     * 提示里附带的修改同样走修改会话：唯一匹配和权限校验不通过的不采用，记进轨迹；被档位拦下的记调档建议
      */
     private CodeEditProposal applyHintEdits(List<HintEditAnswer> edits, CodeSnapshot snapshot, EditPermission permission,
-                                           TraceRecorder trace) {
+                                           LevelSuggestion suggestion, TraceRecorder trace) {
         if (edits == null || edits.isEmpty()) {
             return null;
         }
-        CodeEditSession editSession = new CodeEditSession(snapshot.getCode(), snapshot.getLanguage(), permission);
+        CodeEditSession editSession = new CodeEditSession(snapshot.getCode(), snapshot.getLanguage(), permission,
+                suggestion);
         for (HintEditAnswer edit : edits) {
             String result = editSession.replace(edit.getOldText(), edit.getNewText(), edit.getReason());
             if (!result.startsWith("已记录")) {
@@ -780,8 +783,6 @@ public class CompanionServiceImpl implements CompanionService {
                         done.setContextUsage(contextUsage(target.userId(), contextTokens, false));
                         done.setCompacted(compacted);
                         if (suggestion != null) {
-                            editSession.rejection().ifPresent(rejection ->
-                                    suggestion.offer(rejection.requiredLevel(), rejection.need()));
                             done.setLevelSuggestion(suggestion.toVO().orElse(null));
                         }
                         sse.send(CompanionSse.EVENT_DONE, done);

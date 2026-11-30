@@ -3,6 +3,8 @@ package com.hjl.oj.companion.edit;
 import com.hjl.oj.companion.diff.DiffLine;
 import com.hjl.oj.companion.diff.LineDiff;
 import com.hjl.oj.companion.hint.EditPermission;
+import com.hjl.oj.companion.hint.LevelSuggestion;
+import com.hjl.oj.model.vo.LevelSuggestionVO;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -91,6 +93,18 @@ class CodeEditSessionTest {
         assertTrue(session.proposal().isEmpty());
         // 记下要调到哪一档，回答结束时给前端出按钮
         assertEquals(2, session.rejection().orElseThrow().requiredLevel());
+    }
+
+    @Test
+    void aRefusedEditLeavesALevelSuggestionRightAway() {
+        LevelSuggestion suggestion = new LevelSuggestion(1);
+        CodeEditSession session = new CodeEditSession(CODE, "java", EditPermission.SKELETON, suggestion);
+
+        session.replace("    int b = 2;", "    int b = 2;\n    for (int i = 0; i < b; i++) a += i;", "");
+
+        LevelSuggestionVO vo = suggestion.toVO().orElseThrow();
+        assertEquals(2, vo.getLevel());
+        assertEquals("写解题逻辑", vo.getReason());
     }
 
     @Test
