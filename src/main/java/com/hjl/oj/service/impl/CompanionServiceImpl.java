@@ -560,6 +560,7 @@ public class CompanionServiceImpl implements CompanionService {
             if (given >= 1) {
                 suggestion.offer(level + 1, "多说一点");
             }
+            suggestion.offerFromText(answer.getMessage());
             vo.setLevelSuggestion(suggestion.toVO().orElse(null));
             return vo;
         } catch (RuntimeException e) {
@@ -798,6 +799,7 @@ public class CompanionServiceImpl implements CompanionService {
                         done.setContextUsage(contextUsage(target.userId(), contextTokens, false));
                         done.setCompacted(compacted);
                         if (suggestion != null) {
+                            suggestion.offerFromText(content);
                             done.setLevelSuggestion(suggestion.toVO().orElse(null));
                         }
                         sse.send(CompanionSse.EVENT_DONE, done);
