@@ -36,9 +36,19 @@ public interface CompanionMessageService extends IService<CompanionMessage> {
     List<NoteProposal> noteEdits(CompanionMessage message);
 
     /**
-     * 改写消息上的笔记提议（用户应用后标记已应用）
+     * 改写消息上的笔记提议（用户接受或拒绝后改状态）
      */
     void updateNoteEdits(long messageId, List<NoteProposal> noteEdits);
+
+    /**
+     * 消息上的代码修改建议，解析失败或没有时返回 null
+     */
+    CodeEditProposal codeEdits(CompanionMessage message);
+
+    /**
+     * 改写消息上的代码修改建议（用户接受或拒绝后改状态）
+     */
+    void updateCodeEdits(long messageId, CodeEditProposal codeEdits);
 
     /**
      * 保存用户说的一句话，quote 为引用的代码，可为空

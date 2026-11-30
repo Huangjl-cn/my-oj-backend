@@ -151,23 +151,43 @@ Accept: text/event-stream, application/json
 {
   "baseHash": "请求里那份 code 的 SHA-256（十六进制）",
   "edits": [
-    { "kind": "replace", "oldText": "...", "newText": "...", "startLine": 8, "reason": "这里少了分号" }
+    {
+      "kind": "replace", "oldText": "...", "newText": "...", "startLine": 8, "reason": "这里少了分号",
+      "diff": {
+        "added": 1, "removed": 1, "truncated": false,
+        "lines": [
+          { "type": "keep", "oldLine": 7, "newLine": 7, "text": "    int a = 1;" },
+          { "type": "del", "oldLine": 8, "newLine": null, "text": "    int b = 2" },
+          { "type": "add", "oldLine": null, "newLine": 8, "text": "    int b = 2;" }
+        ]
+      }
+    }
   ],
-  "resultCode": "依次应用全部修改后的完整代码（换行为 \\n）"
+  "resultCode": "依次应用全部修改后的完整代码（换行为 \\n）",
+  "status": "pending"
 }
 ```
 
+- `diff`：这处修改按整行比较的结果，改动前后各带 3 行没变的作上下文；两处改动之间没变的行超过 6 行时，中间用一行 `{"type": "gap"}` 代替。`replace` 比较的是原文所在的整行，`rewrite` 比较的是整份代码。逐行改动最多 400 行，超出时 `truncated` 为 true（`added` / `removed` 仍是全部的）。旧消息没有 `diff`。
+- `status`：`pending` 还没处理 / `accepted` 已接受 / `rejected` 已拒绝。旧消息没有（为 null）。
+
 应用方式：
 
-1. 用 Monaco 的对比编辑器展示 `当前代码` 与 `resultCode` 的差异，顶部放「应用 / 拒绝」，每处的 `reason` 可以作为说明展示。
-2. 点「应用」前，对编辑器当前内容算 SHA-256 与 `baseHash` 比较：
+1. 用 Monaco 的对比编辑器展示 `当前代码` 与 `resultCode` 的差异，顶部放「拒绝 / 接受」，每处的 `reason` 作为说明展示。
+2. 点「接受」前，对编辑器当前内容算 SHA-256 与 `baseHash` 比较：
    - 一致：用 `executeEdits` 把整段替换为 `resultCode`（进入撤销栈，Ctrl+Z 可以撤销）。
-   - 不一致：说明用户在模型思考期间改过代码。逐处在当前代码里查找 `oldText`（唯一时替换为 `newText`），找不到的提示用户重新问一次。`kind` 为 `rewrite` 时是整体替换，直接提示用户确认是否覆盖。
-3. 应用与否不需要通知后端：下一次请求带上的代码就反映了结果。
+   - 不一致：说明用户在模型思考期间改过代码。逐处在当前代码里查找 `oldText`（唯一时替换为 `newText`），找不到的跳过，全都找不到就不能应用。`kind` 为 `rewrite` 时是整体替换，提示用户会覆盖之后的改动。
+3. 接受或拒绝后告诉后端，消息上的 `status` 随之改变，刷新后照样显示：
+
+```http
+POST /api/companion/code-edit/decide   { "messageId": "...", "decision": "accepted" }
+```
+
+`decision` 是 `accepted` 或 `rejected`，返回改完的建议。已拒绝的还可以改成接受；已接受的不再变（撤回用编辑器的 Ctrl+Z），重复调用直接返回。
 
 ### 笔记
 
-聊天时鸭鸭可以查看用户的笔记（本题的、按关键词搜全部的、读某一篇），也可以提议新建或修改。提议不会直接写进笔记：随回答一起推送（`notes` 事件），也保存在消息的 `noteEdits` 里，用户预览后点「应用」才写入。
+聊天时鸭鸭可以查看用户的笔记（本题的、按关键词搜全部的、读某一篇），也可以提议新建或修改。提议不会直接写进笔记：随回答一起推送（`notes` 事件），也保存在消息的 `noteEdits` 里，用户预览后点「接受」才写入，点「拒绝」只做个标记。
 
 ```json
 {
@@ -181,18 +201,23 @@ Accept: text/event-stream, application/json
   "changes": [{ "kind": "replace", "oldText": "...", "newText": "...", "reason": "..." }],
   "content": "提议时算好的全文",
   "reason": "一句话说明",
-  "applied": false
+  "diff": { "added": 3, "removed": 1, "truncated": false, "lines": [] },
+  "applied": false,
+  "rejected": false
 }
 ```
 
 - `kind` 为 `create` 时是新建：没有 `noteId`（应用后填上）、`baseVersion` 和 `changes`，`questionId` 为空表示自由笔记。
 - `changes[].kind`：`replace` 替换一段原文、`append` 追加到末尾、`rewrite` 整篇改写。
+- `diff`：提议前后的正文按行比较，格式和代码修改的 `diff` 一样；新建的全是加上的行。旧消息没有。
+- `rejected`：用户点过「拒绝」。之后再应用会清掉。
 
 预览和应用（下标 `index` 是这条提议在 `noteEdits` 里的位置）：
 
 ```http
 GET  /api/companion/note/preview?messageId=...&index=0
 POST /api/companion/note/apply   { "messageId": "...", "index": 0, "overwrite": false }
+POST /api/companion/note/reject  { "messageId": "...", "index": 0 }
 ```
 
 预览按笔记现在的内容算出应用后的样子，返回 `{status, proposal, title, content, currentContent, skipped, noteId}`。笔记在提议之后又被改过时（版本号对不上），后端按 `changes` 在新内容上重新应用：
@@ -207,7 +232,7 @@ POST /api/companion/note/apply   { "messageId": "...", "index": 0, "overwrite": 
 | `missing` | 笔记已经删了 | 不能应用（40400） |
 | `applied` | 已经应用过 | 重复应用直接返回那篇笔记，不会再建一篇 |
 
-应用返回 `{note, proposal, skipped}`：`note` 是写好的笔记（`NoteVO`），`proposal` 已标记 `applied`。还没到「看答案」档位时，后端会拒绝把解法代码写进提议（照抄用户自己的代码不算）。
+应用返回 `{note, proposal, skipped}`：`note` 是写好的笔记（`NoteVO`），`proposal` 已标记 `applied`。拒绝返回标记了 `rejected` 的提议，已经应用过的不变。还没到「看答案」档位时，后端会拒绝把解法代码写进提议（照抄用户自己的代码不算）。
 
 ## 七、记忆与上下文占用
 

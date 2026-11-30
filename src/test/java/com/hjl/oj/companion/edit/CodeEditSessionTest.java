@@ -1,7 +1,11 @@
 package com.hjl.oj.companion.edit;
 
+import com.hjl.oj.companion.diff.DiffLine;
+import com.hjl.oj.companion.diff.LineDiff;
 import com.hjl.oj.companion.hint.EditPermission;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -22,6 +26,40 @@ class CodeEditSessionTest {
         assertEquals("public class Main {\n    int a = 1;\n    int b = 2;\n}\n", proposal.resultCode());
         assertEquals(2, proposal.edits().get(0).startLine());
         assertEquals("补上分号", proposal.edits().get(0).reason());
+        assertEquals(CodeEditProposal.PENDING, proposal.status());
+    }
+
+    @Test
+    void eachReplaceComparesWholeLinesWithContext() {
+        String code = "a\nb\nc\nd\n    int x = 1\ne\nf\ng\nh\n";
+        CodeEditSession session = new CodeEditSession(code, "java", EditPermission.SYNTAX_ONLY);
+
+        // 只替换了一行里的一部分，比较的是整行，前后各带 3 行
+        session.replace("int x = 1", "int x = 1;", "补分号");
+
+        LineDiff diff = session.proposal().orElseThrow().edits().get(0).diff();
+        assertEquals(1, diff.added());
+        assertEquals(1, diff.removed());
+        List<DiffLine> lines = diff.lines();
+        assertEquals(new DiffLine(DiffLine.KEEP, 2, 2, "b"), lines.get(0));
+        assertEquals(new DiffLine(DiffLine.DEL, 5, null, "    int x = 1"), lines.get(3));
+        assertEquals(new DiffLine(DiffLine.ADD, null, 5, "    int x = 1;"), lines.get(4));
+        assertEquals(new DiffLine(DiffLine.KEEP, 8, 8, "g"), lines.get(lines.size() - 1));
+    }
+
+    @Test
+    void replacingWholeLinesAtTheEdgesOfTheCode() {
+        CodeEditSession session = new CodeEditSession("first\nsecond\nlast", "python", EditPermission.UNRESTRICTED);
+
+        session.replace("first\n", "", "删掉第一行");
+        session.replace("last", "end", "改最后一行");
+
+        List<CodeEdit> edits = session.proposal().orElseThrow().edits();
+        assertEquals(List.of(new DiffLine(DiffLine.DEL, 1, null, "first"), new DiffLine(DiffLine.KEEP, 2, 1, "second"),
+                new DiffLine(DiffLine.KEEP, 3, 2, "last")), edits.get(0).diff().lines());
+        LineDiff last = edits.get(1).diff();
+        assertEquals(1, last.added());
+        assertEquals(new DiffLine(DiffLine.ADD, null, 2, "end"), last.lines().get(last.lines().size() - 1));
     }
 
     @Test
@@ -63,6 +101,9 @@ class CodeEditSessionTest {
         CodeEditProposal proposal = unrestricted.proposal().orElseThrow();
         assertEquals("new code\n", proposal.resultCode());
         assertEquals(CodeEdit.KIND_REWRITE, proposal.edits().get(0).kind());
+        // 整体替换和原来的整份代码比
+        assertEquals(1, proposal.edits().get(0).diff().added());
+        assertEquals(4, proposal.edits().get(0).diff().removed());
     }
 
     @Test

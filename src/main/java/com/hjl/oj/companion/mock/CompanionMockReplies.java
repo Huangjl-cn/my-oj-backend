@@ -103,7 +103,7 @@ public class CompanionMockReplies implements MockReplyGenerator {
     private static String afterTool(ToolExecutionResultMessage result) {
         if (CREATE_NOTE.equals(result.toolName())) {
             return result.text().startsWith("已记录")
-                    ? "（模拟模式）我把这段对话整理成了一篇笔记，点下面的卡片预览一下，满意就点「应用」。"
+                    ? "（模拟模式）我把这段对话整理成了一篇笔记，点下面的卡片预览一下，满意就点「接受」。"
                     : "（模拟模式）笔记没整理成：" + result.text();
         }
         return "（模拟模式）我翻了翻你在这题的笔记：\n\n" + result.text();

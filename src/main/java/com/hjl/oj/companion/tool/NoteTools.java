@@ -18,7 +18,7 @@ import java.util.Date;
 
 /**
  * 给模型读写用户笔记的工具。用户和题目在创建时固定，只能看到、改到用户自己的笔记；
- * 新建和修改都只记成提议（NoteEditSession），用户预览后点「应用」才写进笔记。
+ * 新建和修改都只记成提议（NoteEditSession），用户预览后点「接受」才写进笔记。
  */
 public class NoteTools {
 
@@ -87,7 +87,7 @@ public class NoteTools {
                 : text.substring(0, maxResultChars) + "\n……（正文过长，后面没有显示；修改时只能引用上面看到的部分）";
     }
 
-    @Tool("提议新建一篇笔记。不会直接保存：用户先预览，点「应用」才建")
+    @Tool("提议新建一篇笔记。不会直接保存：用户先预览，点「接受」才建")
     public String createNote(@P("标题，简短；留空时用「题目名 笔记」") String title,
                              @P("正文，Markdown") String content,
                              @P("是否挂在本题上；和本题无关的笔记传 false") boolean linkToThisQuestion,
@@ -96,7 +96,7 @@ public class NoteTools {
     }
 
     @Tool("提议修改用户的一篇笔记：把正文里的一段原文替换成新内容。原文必须从 readNote 读到的正文里原样复制，并且只出现一次；"
-            + "不会直接保存，用户先预览再决定是否应用")
+            + "不会直接保存，用户先预览，再点「接受」或「拒绝」")
     public String editNote(@P("笔记 id") String noteId,
                            @P("要替换的原文，原样复制且在正文中唯一") String oldText,
                            @P("替换后的新内容") String newText,
@@ -104,7 +104,7 @@ public class NoteTools {
         return editSession.replace(noteId, oldText, newText, reason);
     }
 
-    @Tool("提议在用户的一篇笔记末尾追加内容（和前文空一行）。不会直接保存，用户先预览再决定是否应用")
+    @Tool("提议在用户的一篇笔记末尾追加内容（和前文空一行）。不会直接保存，用户先预览，再点「接受」或「拒绝」")
     public String appendToNote(@P("笔记 id") String noteId,
                                @P("要追加的内容，Markdown") String text,
                                @P("一句话说明追加了什么，会展示给用户") String reason) {
@@ -112,7 +112,7 @@ public class NoteTools {
     }
 
     @Tool("提议整篇改写用户的一篇笔记（比如重新整理结构）。只在用户要求整理、重写时使用，局部改动用 editNote；"
-            + "不会直接保存，用户先预览再决定是否应用")
+            + "不会直接保存，用户先预览，再点「接受」或「拒绝」")
     public String rewriteNote(@P("笔记 id") String noteId,
                               @P("新标题；不改标题就留空") String newTitle,
                               @P("新的完整正文，Markdown") String newContent,

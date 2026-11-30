@@ -162,7 +162,7 @@ public class CompanionMessageServiceImpl extends ServiceImpl<CompanionMessageMap
     public CompanionMessageVO toVO(CompanionMessage message) {
         CompanionMessageVO vo = new CompanionMessageVO();
         BeanUtils.copyProperties(message, vo, "codeEdits", "noteEdits", "quote");
-        vo.setCodeEdits(fromJson(message.getCodeEdits(), CodeEditProposal.class, message.getId()));
+        vo.setCodeEdits(codeEdits(message));
         List<NoteProposal> noteEdits = noteEdits(message);
         vo.setNoteEdits(noteEdits.isEmpty() ? null : noteEdits);
         vo.setQuote(fromJson(message.getQuote(), CodeQuote.class, message.getId()));
@@ -180,6 +180,18 @@ public class CompanionMessageServiceImpl extends ServiceImpl<CompanionMessageMap
         this.update(new UpdateWrapper<CompanionMessage>()
                 .eq("id", messageId)
                 .set("noteEdits", toJson(noteEdits)));
+    }
+
+    @Override
+    public CodeEditProposal codeEdits(CompanionMessage message) {
+        return fromJson(message.getCodeEdits(), CodeEditProposal.class, message.getId());
+    }
+
+    @Override
+    public void updateCodeEdits(long messageId, CodeEditProposal codeEdits) {
+        this.update(new UpdateWrapper<CompanionMessage>()
+                .eq("id", messageId)
+                .set("codeEdits", toJson(codeEdits)));
     }
 
     private String toJson(Object value) {

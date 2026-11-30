@@ -72,6 +72,12 @@
             <artifactId>hutool-all</artifactId>
             <version>5.8.47</version>
         </dependency>
+        <!-- 按行比较两段文本：鸭鸭的代码修改、笔记提议算出增删的行，给前端展示 -->
+        <dependency>
+            <groupId>io.github.java-diff-utils</groupId>
+            <artifactId>java-diff-utils</artifactId>
+            <version>4.15</version>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-devtools</artifactId>
