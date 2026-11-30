@@ -9,6 +9,12 @@ spring:
   # 数据库驱动（连接地址、账号等环境差异见各 profile 文件）
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
+  # 数据库结构由 Flyway 管：启动时按版本号执行 db/migration 里还没执行过的 SQL，记录在 flyway_schema_history。
+  # 已经有表、但还没有执行记录的库（Flyway 接管前建的），把现有结构记为第 1 版，从第 2 版开始执行
+  flyway:
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+    baseline-version: 1
 server:
   servlet:
     context-path: /api

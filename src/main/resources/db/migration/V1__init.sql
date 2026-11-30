@@ -1,8 +1,6 @@
--- 创建库
-create database if not exists oj_db;
-
--- 切换库
-use oj_db;
+-- 第 1 版：Flyway 接管前的全部表结构（原 sql/create_table.sql）。
+-- 已经在各环境执行或记为基线，不要再改：改表结构写新的版本（V2__xxx.sql、V3__xxx.sql……）。
+-- 库（oj_db）由 MySQL 容器的 MYSQL_DATABASE 创建，这里只建表。
 
 -- 用户表
 create table if not exists user
@@ -21,15 +19,6 @@ create table if not exists user
     isDelete     tinyint      default 0                 not null comment '是否删除',
     index idx_unionId (unionId)
 ) comment '用户' collate = utf8mb4_unicode_ci;
-
--- 添加默认admin用户，密码为12345678（仅用于开发和首次部署，上线后必须立即修改）
--- 只在 user 表为空（全新的库）时插入：每次上线部署脚本都会重新执行本文件，
--- 线上把 admin 改名或删掉后，不能因此又冒出一个默认密码的 admin
-insert into user (userAccount, userPassword, userName, userRole)
-select 'admin', '8c03c9839cb10c023d7ea362e4b42f69', 'admin', 'admin'
-from dual
-where not exists (select 1 from user);
-
 
 -- 题目表
 create table if not exists question

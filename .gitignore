@@ -8,8 +8,6 @@ hs_err_pid*
 replay_pid*
 
 ### 部署时生成或放在服务器上的文件 ###
-# 部署前从 sql/create_table.sql 复制（见 README）
-/deploy/oj-backend/init.sql
 # 前端静态文件、nginx 配置和 TLS 证书来自前端仓库
 /deploy/oj-frontend/
 

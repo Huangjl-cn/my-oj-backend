@@ -55,14 +55,16 @@ flowchart LR
 **前置条件**：JDK 21、Maven 3.6.3+；开发数据库用 Docker 一键启动（或自备 MySQL 8）。clone 后不需要创建任何配置文件。
 
 ```bash
-# 1. 启动开发数据库（MySQL 8.4，账号 root / oj_dev；首次启动自动建表，并创建管理员 admin / 12345678）
+# 1. 启动开发数据库（MySQL 8.4，账号 root / oj_dev；首次启动只建空库 oj_db）
 docker compose -f deploy/docker-compose.dev.yml up -d
 
 # 2. 启动后端（自动激活 dev profile，默认使用模拟沙箱，监听 127.0.0.1:8102）
+#    启动时 Flyway 自动建表；全新的开发库里还会建一个管理员 admin / 12345678
 mvn spring-boot:run
 ```
 
-- **没有 Docker**：自行安装 MySQL 8，执行 `mysql -uroot -p < sql/create_table.sql`；root 密码不是 `oj_dev` 时，用环境变量 `MYSQL_PASSWORD` 覆盖。
+- **没有 Docker**：自行安装 MySQL 8，建一个空库 `create database oj_db;`，表由后端启动时建；root 密码不是 `oj_dev` 时，用环境变量 `MYSQL_PASSWORD` 覆盖。
+- **改表结构**：在 `src/main/resources/db/migration/` 加一个新版本（`V3__xxx.sql`），后端启动时自动执行；执行过的版本不能再改。见 [AGENTS.md](./AGENTS.md) 的「数据库结构」。
 - **在 IDE 里运行** `MainApplication`：加 VM 参数 `-Dspring.profiles.active=dev`。
 - **联调真实沙箱**（[my-oj-sandbox](https://github.com/Huangjl-cn/my-oj-sandbox)）：`CODESANDBOX_TYPE=remote CODESANDBOX_URL=http://<沙箱地址>:8100 mvn spring-boot:run`。开发用的签名密钥对已内置，与沙箱的 dev 配置配对。
 - **AI 陪练**默认用模拟模型（不需要任何 Key，回复是固定话术）；要联调真实模型，用 `AI_MODE=live mvn spring-boot:run` 启动，再在页面的 AI 设置里保存自己的 DeepSeek Key。
@@ -86,11 +88,10 @@ RUN_SANDBOX_TESTS=true CODESANDBOX_URL=http://<沙箱地址>:8100 mvn test -Dtes
 由 GitHub Actions 完成，流水线在 `.github/workflows/`：
 
 - **每次 push 和 PR**：`ci.yml` 跑 `mvn verify`。
-- **合进 master**：`deploy.yml` 构建 jar，在 GitHub 的 `production` 环境里批准后，通过 SSH 把 jar、Dockerfile、`docker-compose.yml` 和建表脚本送到服务器。服务器上的 `deploy/server/deploy.sh` 接手：
+- **合进 master**：`deploy.yml` 构建 jar，在 GitHub 的 `production` 环境里批准后，通过 SSH 把 jar、Dockerfile 和 `docker-compose.yml` 送到服务器。服务器上的 `deploy/server/deploy.sh` 接手：
   1. 构建镜像 `my-oj-backend:<提交号>`；
-  2. 执行 `sql/create_table.sql`（只建不存在的表，不用再手动执行）；
-  3. 把镜像标成 `current` 并重建后端容器；
-  4. 等健康检查 `/api/actuator/health` 通过，不通过就切回上一版本。
+  2. 把镜像标成 `current` 并重建后端容器，新后端启动时 Flyway 执行还没执行过的表结构迁移（不用再手动执行 SQL）；
+  3. 等健康检查 `/api/actuator/health` 通过，不通过就切回上一版本。
 - **重新部署旧提交**：Actions → Deploy → Run workflow，填提交号。
 - **在服务器上立即切回上一版**：`sudo -u deploy /opt/my-oj-deploy/deploy.sh rollback backend`；`status` 查看当前版本。
 
@@ -107,7 +108,7 @@ RUN_SANDBOX_TESTS=true CODESANDBOX_URL=http://<沙箱地址>:8100 mvn test -Dtes
 my-oj/
 ├── docker-compose.yml        # 来自本仓库 deploy/，部署时自动同步
 ├── .env                      # 秘密，只在服务器上，见下表
-├── oj-backend/               # Dockerfile、init.sql（数据库首次初始化用）
+├── oj-backend/               # Dockerfile（手动部署用）
 ├── oj-frontend/
 │   ├── nginx.conf            # 来自前端仓库，部署时自动同步
 │   ├── www/releases/<时间-提交号>/   # 前端各版本，保留最近 5 个
@@ -138,13 +139,16 @@ mvn clean package
 # 把 target/my-oj.jar 和 deploy/oj-backend/Dockerfile 上传到服务器的同一个目录，在那里执行：
 docker build -t my-oj-backend:manual .
 docker tag my-oj-backend:manual my-oj-backend:current
-# 在服务器的 my-oj 目录执行：
-docker exec -i my-oj-db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -uoj_app' < create_table.sql
+# 在服务器的 my-oj 目录执行（表结构迁移在后端启动时自动执行）：
 docker compose up -d --no-deps --force-recreate my-oj-backend
 docker exec my-oj-frontend nginx -s reload   # 后端换了容器，让 nginx 重新解析地址
 ```
 
-全新服务器首次部署：上传本仓库的 `deploy/` 目录，复制 `sql/create_table.sql` 为 `oj-backend/init.sql`、`.env.example` 为 `.env` 并填写，按上面的方法构建 `my-oj-backend:current`，执行 `docker compose up -d`，再运行 `setup-server.sh` 接入自动部署。
+全新服务器首次部署：上传本仓库的 `deploy/` 目录，复制 `.env.example` 为 `.env` 并填写，按上面的方法构建 `my-oj-backend:current`，执行 `docker compose up -d`（后端启动时建表），再运行 `setup-server.sh` 接入自动部署。线上没有默认管理员：在网站上注册一个账号，再把它设为管理员：
+
+```bash
+docker exec -it my-oj-db mysql -uroot -p oj_db -e "update user set userRole = 'admin' where userAccount = '<账号>';"
+```
 
 ## 项目结构
 
@@ -180,7 +184,7 @@ src/main/java/com/hjl/oj/
 - [沙箱调用鉴权](./docs/sandbox-auth/README.md)（ECDSA 签名、密钥生成与轮换）
 - [前端对接说明](./docs/frontend/)（含 [AI 陪练](./docs/frontend/ai-companion.md)）
 - [开发约定](./AGENTS.md)（架构、配置、测试、提交规范）
-- [数据库建表脚本](./sql/create_table.sql)
+- [数据库表结构迁移](./src/main/resources/db/migration/)
 
 ## License
 

@@ -48,7 +48,7 @@ jobs:
       - name: 打部署包
         run: |
           mkdir bundle
-          cp target/my-oj.jar deploy/oj-backend/Dockerfile deploy/docker-compose.yml sql/create_table.sql bundle/
+          cp target/my-oj.jar deploy/oj-backend/Dockerfile deploy/docker-compose.yml bundle/
           tar -czf backend.tar.gz -C bundle .
           ls -lh backend.tar.gz
 

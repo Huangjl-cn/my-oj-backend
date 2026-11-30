@@ -11,7 +11,7 @@
 ## 常用命令
 
 ```bash
-docker compose -f deploy/docker-compose.dev.yml up -d   # 开发库：MySQL 8.4，root / oj_dev，首次启动自动执行 sql/create_table.sql
+docker compose -f deploy/docker-compose.dev.yml up -d   # 开发库：MySQL 8.4，root / oj_dev，首次启动只建空库 oj_db（表由 Flyway 建）
 mvn spring-boot:run          # 本地运行：pom 自动激活 dev profile，127.0.0.1:8102，context-path /api
 mvn test                     # 全部测试，不依赖数据库和沙箱
 mvn test -Dtest=类名          # 单个测试类
@@ -21,7 +21,10 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 - 前置条件：JDK 21、Maven 3.6.3+。clone 后不需要任何配置文件。
 - 在 IDE 里运行 `MainApplication` 时加 VM 参数 `-Dspring.profiles.active=dev`。
 - 接口文档（仅 dev）：`http://localhost:8102/api/doc.html`。
-- 建表脚本 `sql/create_table.sql` 创建 `oj_db`、各张表和开发用管理员 admin / 12345678（只在 user 表为空时插入）。它是表结构的唯一来源，改表结构时同步修改它。每次上线部署脚本都会在线上库重新执行它，所以只能写"不存在才建"的语句；给已有的表加字段、改字段，它覆盖不到，需要单独处理。
+- **数据库结构**由 Flyway 管，表结构的唯一来源是 `src/main/resources/db/migration/`：`V1__init.sql` 是 Flyway 接管前的全部表，之后每次改表加一个新版本（`V2__question_review.sql`、`V3__…`）。后端启动时按版本号执行还没执行过的，记录在 `flyway_schema_history`；已经有表、但没有记录的库（接管前建的）把现有结构记为第 1 版（`baseline-on-migrate`）。
+  - **执行过的版本不能再改**（校验值对不上会拒绝启动），要调整就再加一个版本；MySQL 的表结构变更不能回滚，迁移失败时后端起不来、部署脚本会切回上一版，修好后再部署。新加的列要有默认值，让切回的旧版本照常能跑。
+  - 开发用管理员 admin / 12345678 在 `db/dev/R__dev_admin.sql`，只在 dev 下执行（`application-dev.yml` 多加了这个目录），只在 user 表为空时插入；线上没有默认管理员。
+  - 测试不连数据库，`application-test.yml` 关掉了 Flyway。
 
 ## 架构
 
@@ -131,9 +134,9 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 
 ## 部署（`deploy/` 和 `.github/workflows/`）
 
-- **流水线**：`ci.yml` 在每次 push 和 PR 时跑 `mvn verify`；`deploy.yml` 在合进 master 后构建 jar，经 GitHub `production` 环境批准，用 SSH 把 jar、Dockerfile、`docker-compose.yml` 和 `sql/create_table.sql` 打包送到服务器。部署所需的 `DEPLOY_HOST` / `DEPLOY_PORT` / `DEPLOY_SSH_KEY` / `DEPLOY_KNOWN_HOSTS` 是 production 环境的密钥，应用的秘密不进 GitHub。
+- **流水线**：`ci.yml` 在每次 push 和 PR 时跑 `mvn verify`；`deploy.yml` 在合进 master 后构建 jar，经 GitHub `production` 环境批准，用 SSH 把 jar、Dockerfile 和 `docker-compose.yml` 打包送到服务器。部署所需的 `DEPLOY_HOST` / `DEPLOY_PORT` / `DEPLOY_SSH_KEY` / `DEPLOY_KNOWN_HOSTS` 是 production 环境的密钥，应用的秘密不进 GitHub。
 - **`server/deploy.sh`**：服务器上的部署脚本，前后端共用，装在 `/opt/my-oj-deploy/`，部署钥匙在 authorized_keys 里被限定为只能执行它（参数来自 `SSH_ORIGINAL_COMMAND`）。
-  - 后端：构建 `my-oj-backend:<提交号>` → 执行建表脚本 → 标成 `current` 并重建容器 → 等 healthcheck 通过 → reload nginx（容器 IP 可能变）；不通过就切回上一版本。
+  - 后端：构建 `my-oj-backend:<提交号>` → 标成 `current` 并重建容器（新后端启动时执行表结构迁移） → 等 healthcheck 通过 → reload nginx（容器 IP 可能变）；不通过就切回上一版本。
   - 前端：放进 `oj-frontend/www/releases/<时间-提交号>/`（补上上一版本自己的 js/assets，防止开着的旧页面加载失败）→ 原子切换 `www/current` → nginx.conf 原地写入并 reload（单文件挂载，不能换 inode）。
   - 各保留最近 5 个版本，`rollback frontend|backend` 切回上一个。仓库公开、Actions 日志所有人可见，所以脚本输出不含容器日志和任何配置值，容器日志只写进服务器的 `.deploy/deploy.log`。
 - **`server/setup-server.sh`**：服务器一次性准备（建 `deploy` 账号、钥匙、版本目录，把正在运行的后端记为 `initial`），可重复执行，`--check` 只检查不改。

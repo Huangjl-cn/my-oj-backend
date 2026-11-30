@@ -8,7 +8,8 @@
 #
 # 命令：
 #   frontend <提交号>           从标准输入读前端包（dist/ 和 nginx.conf 的 tar.gz），部署为新版本
-#   backend <提交号>            从标准输入读后端包（my-oj.jar、Dockerfile、docker-compose.yml、create_table.sql 的 tar.gz）
+#   backend <提交号>            从标准输入读后端包（my-oj.jar、Dockerfile、docker-compose.yml 的 tar.gz）。
+#                               表结构由后端启动时的 Flyway 迁移负责，这里不执行 SQL；旧包里多带的 create_table.sql 不理会
 #   rollback frontend|backend   切回上一个版本
 #   status                      显示当前版本和最近的部署记录
 #
@@ -24,7 +25,6 @@ readonly MAX_UPLOAD_BYTES=$((400 * 1024 * 1024))
 readonly HEALTH_TIMEOUT_SECONDS=300
 readonly LOCK_WAIT_SECONDS=900
 
-readonly DB_CONTAINER=my-oj-db
 readonly BACKEND_SERVICE=my-oj-backend
 readonly BACKEND_CONTAINER=my-oj-backend
 readonly FRONTEND_CONTAINER=my-oj-frontend
@@ -342,13 +342,6 @@ update_compose_file() {
     log "docker-compose.yml 已更新。这次只重建后端；数据库和 nginx 的配置变化要在服务器上执行 docker compose up -d 才生效"
 }
 
-# 建表脚本全是「不存在才建」，重复执行安全。用数据库容器里的应用账号执行，脚本本身不接触密码。
-apply_schema() {
-    log "执行建表脚本（只建还不存在的表）"
-    docker exec -i "$DB_CONTAINER" sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql --default-character-set=utf8mb4 -uoj_app' <"$1" ||
-        fail "建表脚本执行失败，后端没有切换版本"
-}
-
 prune_backend_images() {
     local current tag
     local -a keep
@@ -378,7 +371,7 @@ prune_backend_images() {
 deploy_backend() {
     local sha=$1 package=$WORK_DIR/package context=$WORK_DIR/context previous file
     receive_package "$package"
-    for file in my-oj.jar Dockerfile docker-compose.yml create_table.sql; do
+    for file in my-oj.jar Dockerfile docker-compose.yml; do
         [[ -s $package/$file ]] || fail "部署包里没有 $file"
     done
 
@@ -388,11 +381,8 @@ deploy_backend() {
     cp -- "$package/my-oj.jar" "$package/Dockerfile" "$context/"
     log "构建镜像 $BACKEND_IMAGE:$sha"
     docker build -q -t "$BACKEND_IMAGE:$sha" "$context" >/dev/null
-    # 手动部署和数据库首次初始化用到的文件也同步一份
+    # 手动部署用到的 Dockerfile 也同步一份
     cp -- "$package/Dockerfile" "$MY_OJ_DIR/oj-backend/Dockerfile"
-    cp -- "$package/create_table.sql" "$MY_OJ_DIR/oj-backend/init.sql"
-
-    apply_schema "$package/create_table.sql"
 
     previous=$(backend_current)
     log "切换后端到 $sha"
