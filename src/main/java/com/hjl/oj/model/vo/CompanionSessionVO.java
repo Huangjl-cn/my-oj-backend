@@ -18,7 +18,7 @@ public class CompanionSessionVO implements Serializable {
 
     private Long questionId;
 
-    @Schema(description = "当前对话 id，聊天、提示、看答案、整理记忆都带上它")
+    @Schema(description = "当前对话 id，聊天、提示、看答案、压缩上下文都带上它")
     private Long conversationId;
 
     @Schema(description = "提示档位 0-3，3 表示看过答案")
@@ -29,6 +29,9 @@ public class CompanionSessionVO implements Serializable {
 
     @Schema(description = "提示模式 guided / direct")
     private String hintMode;
+
+    @Schema(description = "思考强度：none 不思考 / low / high / max，聊天、提示、压缩上下文都按它")
+    private String thinkingEffort;
 
     @Schema(description = "各档位的名字和说明，下标即档位（0-3）")
     private List<HintStepVO> hintSteps;

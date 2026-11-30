@@ -2,6 +2,7 @@ package com.hjl.oj.companion.assistant;
 
 import com.hjl.oj.ai.key.AiCredential;
 import com.hjl.oj.ai.model.ChatModelOptions;
+import com.hjl.oj.ai.model.ThinkingEffort;
 import com.hjl.oj.ai.model.ChatModelProvider;
 import com.hjl.oj.companion.guardrail.HintAnswerGuardrail;
 import com.hjl.oj.companion.guardrail.ReactionAnswerGuardrail;
@@ -72,7 +73,7 @@ public class CompanionAssistantFactory {
                                                 ChatModelListener trace) {
         return AiServices.builder(CompanionChatAssistant.class)
                 .streamingChatModel(chatModelProvider.streamingChatModel(
-                        options(credential, CompanionPurpose.CHAT, false, false, trace)))
+                        options(credential, CompanionPurpose.CHAT, false, trace)))
                 .chatMemory(memory)
                 .tools(tools)
                 .maxSequentialToolsInvocations(MAX_SEQUENTIAL_TOOL_CALLS)
@@ -92,7 +93,7 @@ public class CompanionAssistantFactory {
                                                         ChatModelListener trace) {
         return AiServices.builder(CompanionSolutionAssistant.class)
                 .streamingChatModel(chatModelProvider.streamingChatModel(
-                        options(credential, CompanionPurpose.SOLUTION, true, false, trace)))
+                        options(credential, CompanionPurpose.SOLUTION, false, trace)))
                 .chatMemory(memory)
                 .build();
     }
@@ -103,7 +104,7 @@ public class CompanionAssistantFactory {
 
     public CompanionHintAssistant hintAssistant(AiCredential credential, ChatModelListener trace) {
         return AiServices.builder(CompanionHintAssistant.class)
-                .chatModel(chatModelProvider.chatModel(options(credential, CompanionPurpose.HINT, false, true, trace)))
+                .chatModel(chatModelProvider.chatModel(options(credential, CompanionPurpose.HINT, true, trace)))
                 .outputGuardrails(new HintAnswerGuardrail())
                 .outputGuardrailsConfig(OutputGuardrailsConfig.builder().maxRetries(GUARDRAIL_MAX_ATTEMPTS).build())
                 .build();
@@ -116,7 +117,7 @@ public class CompanionAssistantFactory {
     public CompanionReactionAssistant reactionAssistant(AiCredential credential, ChatModelListener trace) {
         return AiServices.builder(CompanionReactionAssistant.class)
                 .chatModel(chatModelProvider.chatModel(
-                        options(credential, CompanionPurpose.REACTION, false, true, trace)))
+                        options(credential, CompanionPurpose.REACTION, true, trace)))
                 .outputGuardrails(new ReactionAnswerGuardrail())
                 .outputGuardrailsConfig(OutputGuardrailsConfig.builder().maxRetries(GUARDRAIL_MAX_ATTEMPTS).build())
                 .build();
@@ -129,13 +130,24 @@ public class CompanionAssistantFactory {
     public CompanionCompactionAssistant compactionAssistant(AiCredential credential, ChatModelListener trace) {
         return AiServices.builder(CompanionCompactionAssistant.class)
                 .chatModel(chatModelProvider.chatModel(
-                        options(credential, CompanionPurpose.COMPACTION, false, false, trace)))
+                        options(credential, CompanionPurpose.COMPACTION, false, trace)))
                 .build();
     }
 
-    private static ChatModelOptions options(AiCredential credential, String purpose, boolean thinking,
-                                            boolean jsonOutput, ChatModelListener trace) {
-        return new ChatModelOptions(credential.apiKey(), credential.modelName(), purpose, thinking, jsonOutput,
-                trace == null ? List.of() : List.of(trace));
+    private static ChatModelOptions options(AiCredential credential, String purpose, boolean jsonOutput,
+                                            ChatModelListener trace) {
+        return new ChatModelOptions(credential.apiKey(), credential.modelName(), purpose,
+                thinkingFor(purpose, credential.thinkingEffort()), jsonOutput, trace == null ? List.of() : List.of(trace));
+    }
+
+    /**
+     * 聊天、提示、压缩上下文按用户选的思考强度；提交后的反应要快，不思考；看答案一直思考，用户关了思考时用 high
+     */
+    static ThinkingEffort thinkingFor(String purpose, ThinkingEffort chosen) {
+        return switch (purpose) {
+            case CompanionPurpose.REACTION -> ThinkingEffort.NONE;
+            case CompanionPurpose.SOLUTION -> chosen.enabled() ? chosen : ThinkingEffort.HIGH;
+            default -> chosen;
+        };
     }
 }

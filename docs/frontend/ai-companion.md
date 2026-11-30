@@ -17,6 +17,7 @@ GET /api/companion/session?questionId=题目ID
 | `conversationId` | 当前对话。`chat` / `hint` / `solution` / `compact` 都带上它 |
 | `hintLevel` / `effectiveLevel` | 提示档位 0-3（3 表示看过答案）/ 实际生效档位（有问必答模式下为 3） |
 | `hintMode` | `guided` 按档位 / `direct` 有问必答 |
+| `thinkingEffort` | 思考强度 `none` / `low`（默认）/ `high` / `max`，输入框下面调，改用 `PUT /api/ai/setting` |
 | `hintSteps` | 4 档的 `{level, title, description, codeScope}`，下标即档位：`description` 是会说到哪，`codeScope` 是能帮你改代码到哪 |
 | `canCallModel` | 为 `false` 时没配 Key，引导用户去设置（提交后的反应仍可用，会返回兜底话术） |
 | `mockMode` | 开发环境的模拟模式，回复是固定话术 |
@@ -24,7 +25,7 @@ GET /api/companion/session?questionId=题目ID
 | `contextUsage` | 当前对话的 `{usedTokens, limitTokens, ratio, compactRatio, estimated}` |
 | `messages` / `hasMoreMessages` | 当前对话最近的消息（按时间正序）；往前翻用 `GET /api/companion/messages?conversationId=&beforeId=最早一条的id` |
 
-消息 `type`：`chat` 聊天、`hint` 提示、`reaction` 提交后反应、`solution` 参考解法、`compaction` 记忆整理（`content` 是整理出的笔记，可以折叠展示）。用户选中代码提问时，消息带 `quote: {startLine, endLine, code}`。
+消息 `type`：`chat` 聊天、`hint` 提示、`reaction` 提交后反应、`solution` 参考解法、`compaction` 压缩上下文（`content` 是压缩出的摘要，可以折叠展示）。用户选中代码提问时，消息带 `quote: {startLine, endLine, code}`。鸭鸭的回答带 `thinking`（思考过程，没开思考时为 null），聊天面板里直接展示。
 
 ## 二、对话
 
@@ -84,7 +85,7 @@ POST /api/companion/hint
 { "conversationId": "...", "snapshot": { ...见下文 } }
 ```
 
-按当前档位给一条提示，不改变档位。搭把手、手把手分第一步、第二步，按这段对话里这一档给过几条提示由后端决定；这一档给过一条以后再要、或者附带的修改被档位拦下时，返回 `levelSuggestion`。返回 `{messageId, hintLevel, stepTitle, message, codeEdits, contextUsage, levelSuggestion}`。
+按当前档位给一条提示，不改变档位；返回里带 `thinking`（思考过程）。搭把手、手把手分第一步、第二步，按这段对话里这一档给过几条提示由后端决定；这一档给过一条以后再要、或者附带的修改被档位拦下时，返回 `levelSuggestion`。返回 `{messageId, hintLevel, stepTitle, message, codeEdits, contextUsage, levelSuggestion}`。
 
 ## 四、提交后的反应
 
@@ -129,7 +130,7 @@ Accept: text/event-stream, application/json
 
 | event | data | 说明 |
 |---|---|---|
-| `thinking` | `{text}` | 思考过程片段，只有看答案时有；可以显示"思考中"动画或折叠展示 |
+| `thinking` | `{text}` | 思考过程片段：开了思考（或看答案）时先于正文推送 |
 | `delta` | `{text}` | 回答正文片段，依次拼接 |
 | `edits` | 代码修改建议，见下文 | 回答里提出了修改时才有，在 `done` 之前 |
 | `notes` | 笔记提议（`NoteProposal` 数组），见「笔记」一节 | 只有聊天时，提议了新建或修改笔记才有，在 `done` 之前 |
@@ -245,7 +246,7 @@ POST /api/companion/note/reject  { "messageId": "...", "index": 0 }
 
 ## 七、记忆与上下文占用
 
-- 上下文占用达到 `compactRatio`（默认 80%）时，后端在下一次回答前自动整理记忆。
+- 上下文占用达到 `compactRatio`（默认 80%）时，后端在下一次回答前自动压缩上下文。
 - 记忆和上下文占用按对话算，新对话从零开始。
 - 手动整理：`POST /api/companion/compact`，`{conversationId}`，返回 `{compacted, messageId, note, contextUsage}`；对话太短时 `compacted` 为 false。
 
@@ -253,12 +254,13 @@ POST /api/companion/note/reject  { "messageId": "...", "index": 0 }
 
 ```http
 GET    /api/ai/setting
-PUT    /api/ai/setting      { "apiKey": "sk-...", "model": "deepseek-flash", "hintMode": "guided" }
+PUT    /api/ai/setting      { "apiKey": "sk-...", "model": "deepseek-flash", "hintMode": "guided", "thinkingEffort": "low" }
 DELETE /api/ai/setting/key
 ```
 
-- 三个字段都可以只传一部分；带 `apiKey` 时后端先校验再保存，失败返回具体原因。
-- 返回 `{provider, keyConfigured, keyHint, model, models, hintMode, mockMode}`，`keyHint` 形如 `****a1b2`，任何接口都不会返回完整 Key。
+- 字段都可以只传一部分；带 `apiKey` 时后端先校验再保存，失败返回具体原因。
+- 返回 `{provider, keyConfigured, keyHint, model, models, hintMode, thinkingEffort, mockMode}`，`keyHint` 形如 `****a1b2`，任何接口都不会返回完整 Key。
+- `thinkingEffort`：聊天、提示、压缩上下文按它思考（DeepSeek 的 `reasoning_effort`）；提交后的反应不思考，看答案一直思考（选了 `none` 时用 `high`）。
 - `hintMode`：`guided` 按档位 / `direct` 有问必答（不限档位，可以直接改代码）。
 
 ## 九、错误码

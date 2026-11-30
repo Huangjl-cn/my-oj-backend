@@ -6,6 +6,7 @@ import com.hjl.oj.ai.call.AiCallGuard;
 import com.hjl.oj.ai.config.AiMode;
 import com.hjl.oj.ai.config.AiProperties;
 import com.hjl.oj.ai.key.AiCredential;
+import com.hjl.oj.ai.model.ThinkingEffort;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.companion.assistant.CompanionAssistantFactory;
 import com.hjl.oj.companion.assistant.CompanionChatAssistant;
@@ -157,6 +158,7 @@ class CompanionServiceImplTest {
         when(assistantFactory.conversationMemory(any())).thenReturn(mock(ChatMemory.class));
         when(messageService.reactionsSince(anyLong(), any(), anyInt())).thenReturn(List.of());
         when(aiSettingService.getHintMode(USER_ID)).thenReturn(HintModeEnum.GUIDED);
+        when(aiSettingService.getThinkingEffort(USER_ID)).thenReturn(ThinkingEffort.LOW);
         when(aiSettingService.getContextWindow(USER_ID)).thenReturn(1_000_000);
         when(aiSettingService.requireCredential(USER_ID)).thenReturn(new AiCredential(null, "deepseek-flash"));
         when(prompts.systemMessage(any())).thenReturn("system");

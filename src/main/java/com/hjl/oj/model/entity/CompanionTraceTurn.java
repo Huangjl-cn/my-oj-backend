@@ -12,7 +12,7 @@ import java.io.Serializable;
 import java.util.Date;
 
 /**
- * 鸭鸭的轨迹：一轮（一次聊天、提示、看答案、提交后反应、整理记忆）
+ * 鸭鸭的轨迹：一轮（一次聊天、提示、看答案、提交后反应、压缩上下文）
  */
 @TableName(value = "companion_trace_turn")
 @Data

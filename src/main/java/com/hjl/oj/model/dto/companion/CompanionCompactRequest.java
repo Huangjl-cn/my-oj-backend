@@ -7,7 +7,7 @@ import java.io.Serial;
 import java.io.Serializable;
 
 /**
- * 手动整理记忆
+ * 手动压缩上下文
  */
 @Data
 public class CompanionCompactRequest implements Serializable {

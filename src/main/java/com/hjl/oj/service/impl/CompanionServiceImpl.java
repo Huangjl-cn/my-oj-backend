@@ -85,6 +85,7 @@ import dev.langchain4j.exception.LangChain4jException;
 import dev.langchain4j.memory.ChatMemory;
 import dev.langchain4j.model.chat.response.ChatResponse;
 import dev.langchain4j.model.output.TokenUsage;
+import dev.langchain4j.service.Result;
 import dev.langchain4j.service.TokenStream;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
@@ -286,6 +287,7 @@ public class CompanionServiceImpl implements CompanionService {
         vo.setHintLevel(state.unlockedLevel());
         vo.setEffectiveLevel(state.effectiveLevel());
         vo.setHintMode(state.mode().getValue());
+        vo.setThinkingEffort(aiSettingService.getThinkingEffort(userId).getValue());
         vo.setHintSteps(HintLadder.steps().stream()
                 .map(step -> new HintStepVO(step.level(), step.title(), step.description(), step.codeScope()))
                 .toList());
@@ -518,9 +520,10 @@ public class CompanionServiceImpl implements CompanionService {
                     .eq("conversationId", target.conversation().getId())
                     .eq("type", CompanionMessageTypeEnum.HINT.getValue())
                     .eq("hintLevel", state.effectiveLevel())));
-            HintAnswer answer = assistantFactory.hintAssistant(credential, trace)
-                    .hint(systemPrompt, companionPrompts.hintMessage(state, snapshot, recentEvents, transcript, given))
-                    .content();
+            Result<HintAnswer> result = assistantFactory.hintAssistant(credential, trace)
+                    .hint(systemPrompt, companionPrompts.hintMessage(state, snapshot, recentEvents, transcript, given));
+            HintAnswer answer = result.content();
+            String thinking = thinkingOf(result);
 
             HintTrackEnum track = answer.getTrack() == null ? state.track() : answer.getTrack();
             HintState answered = new HintState(track, state.unlockedLevel(), state.mode());
@@ -536,11 +539,12 @@ public class CompanionServiceImpl implements CompanionService {
             ChatMemory memory = assistantFactory.conversationMemory(target.memoryId());
             memory.add(UserMessage.from(String.format(HINT_MEMORY_NOTE, HintLadder.title(level))
                     + (recentEvents.isEmpty() ? "" : "\n\n" + recentEvents)));
-            memory.add(AiMessage.from(answer.getMessage()));
+            memory.add(AiMessage.builder().text(answer.getMessage()).thinking(thinking).build());
 
             CompanionMessage message = assistantMessage(target, CompanionMessageTypeEnum.HINT, track);
             message.setHintLevel(level);
             message.setContent(answer.getMessage());
+            message.setThinking(thinking);
             companionMessageService.saveMessage(message, proposal);
             trace.finish(message.getId());
 
@@ -549,6 +553,7 @@ public class CompanionServiceImpl implements CompanionService {
             vo.setHintLevel(level);
             vo.setStepTitle(HintLadder.title(level));
             vo.setMessage(answer.getMessage());
+            vo.setThinking(thinking);
             vo.setCodeEdits(proposal);
             vo.setContextUsage(contextUsage(userId, target.conversation().getContextTokens(), false));
             // 这一档给过一条以后再要：说到头了，建议调到下一档
@@ -671,7 +676,7 @@ public class CompanionServiceImpl implements CompanionService {
         AiCredential credential = aiSettingService.requireCredential(userId);
         try (AiCallGuard.Permit ignored = aiCallGuard.acquire(userId)) {
             Optional<CompanionMessage> note = runCompaction(target, credential,
-                    companionPrompts.systemMessage(target.question()), "手动整理记忆");
+                    companionPrompts.systemMessage(target.question()), "手动压缩上下文");
             CompanionCompactionVO vo = new CompanionCompactionVO();
             vo.setCompacted(note.isPresent());
             note.ifPresent(message -> {
@@ -695,7 +700,7 @@ public class CompanionServiceImpl implements CompanionService {
         if (used < window * aiProperties.getCompanion().getCompactRatio()) {
             return false;
         }
-        return runCompaction(target, credential, systemPrompt, "上下文快满了，自动整理记忆").isPresent();
+        return runCompaction(target, credential, systemPrompt, "上下文快满了，自动压缩").isPresent();
     }
 
     /**
@@ -748,13 +753,17 @@ public class CompanionServiceImpl implements CompanionService {
         CompanionSse sse = new CompanionSse(STREAM_TIMEOUT_MILLIS);
         sse.onFinish(permit::close);
         StringBuilder answer = new StringBuilder();
+        StringBuilder thinking = new StringBuilder();
         AtomicInteger intermediateInput = new AtomicInteger();
         AtomicInteger intermediateOutput = new AtomicInteger();
         stream.onPartialResponse(text -> {
                     answer.append(text);
                     sse.send(CompanionSse.EVENT_DELTA, Map.of("text", text));
                 })
-                .onPartialThinking(thinking -> sse.send(CompanionSse.EVENT_THINKING, Map.of("text", thinking.text())))
+                .onPartialThinking(part -> {
+                    thinking.append(part.text());
+                    sse.send(CompanionSse.EVENT_THINKING, Map.of("text", part.text()));
+                })
                 .onToolExecuted(trace::recordTool)
                 .onIntermediateResponse(response -> {
                     TokenUsage usage = response.tokenUsage();
@@ -771,6 +780,7 @@ public class CompanionServiceImpl implements CompanionService {
                         CompanionMessage message = assistantMessage(target, type, state.track());
                         message.setHintLevel(type == CompanionMessageTypeEnum.SOLUTION ? HintLadder.SOLUTION_LEVEL : null);
                         message.setContent(StringUtils.defaultIfBlank(content, "（没有回答内容）"));
+                        message.setThinking(StringUtils.trimToNull(thinking.toString()));
                         companionMessageService.saveMessage(message, proposal, notes);
                         trace.finish(message.getId());
 
@@ -811,6 +821,15 @@ public class CompanionServiceImpl implements CompanionService {
                 })
                 .start();
         return sse.emitter();
+    }
+
+    /**
+     * 结构化输出（提示）的思考过程：开了思考时在最后一次模型回复里
+     */
+    private static String thinkingOf(Result<?> result) {
+        ChatResponse response = result.finalResponse();
+        return response == null || response.aiMessage() == null ? null
+                : StringUtils.trimToNull(response.aiMessage().thinking());
     }
 
     /**

@@ -2,6 +2,7 @@ package com.hjl.oj.service;
 
 import com.baomidou.mybatisplus.spring.service.IService;
 import com.hjl.oj.ai.key.AiCredential;
+import com.hjl.oj.ai.model.ThinkingEffort;
 import com.hjl.oj.model.dto.ai.AiSettingSaveRequest;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.entity.UserAiSetting;
@@ -36,6 +37,11 @@ public interface AiSettingService extends IService<UserAiSetting> {
     boolean canCallModel(long userId);
 
     HintModeEnum getHintMode(long userId);
+
+    /**
+     * 用户选的思考强度，没选过时为默认（low）
+     */
+    ThinkingEffort getThinkingEffort(long userId);
 
     /**
      * 用户所选模型的上下文窗口（token 数）

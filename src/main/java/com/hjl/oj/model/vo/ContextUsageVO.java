@@ -28,7 +28,7 @@ public class ContextUsageVO implements Serializable {
     @Schema(description = "占用比例 0-1")
     private Double ratio;
 
-    @Schema(description = "达到这个比例时自动整理记忆")
+    @Schema(description = "达到这个比例时自动压缩上下文")
     private Double compactRatio;
 
     @Schema(description = "是否为估算值（刚压缩完、还没有调用过模型时）")

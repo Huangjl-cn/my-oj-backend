@@ -59,6 +59,11 @@ public class CompanionMessage implements Serializable {
     private String content;
 
     /**
+     * 鸭鸭这条回答的思考过程，没开思考时为空
+     */
+    private String thinking;
+
+    /**
      * 用户提问时引用的代码（CodeQuote 的 JSON）
      */
     private String quote;

@@ -8,6 +8,7 @@ import com.hjl.oj.ai.config.AiProperties;
 import com.hjl.oj.ai.key.AiCredential;
 import com.hjl.oj.ai.key.ApiKeyCipher;
 import com.hjl.oj.ai.key.ApiKeyVerifier;
+import com.hjl.oj.ai.model.ThinkingEffort;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.mapper.UserAiSettingMapper;
@@ -82,6 +83,12 @@ public class AiSettingServiceImpl extends ServiceImpl<UserAiSettingMapper, UserA
             }
             update.setHintMode(hintMode.getValue());
         }
+        if (StringUtils.isNotBlank(request.getThinkingEffort())) {
+            ThinkingEffort effort = ThinkingEffort.fromValue(request.getThinkingEffort())
+                    .orElseThrow(() -> new BusinessException(ErrorCode.PARAMS_ERROR,
+                            "不支持的思考强度：" + request.getThinkingEffort()));
+            update.setThinkingEffort(effort.getValue());
+        }
         upsert(userId, update);
         return toVO(findByUserId(userId));
     }
@@ -100,14 +107,15 @@ public class AiSettingServiceImpl extends ServiceImpl<UserAiSettingMapper, UserA
     public AiCredential requireCredential(long userId) {
         UserAiSetting setting = findByUserId(userId);
         String modelName = resolveModel(setting);
+        ThinkingEffort effort = thinkingEffort(setting);
         if (aiProperties.getMode() == AiMode.MOCK) {
-            return new AiCredential(null, modelName);
+            return new AiCredential(null, modelName, effort);
         }
         if (setting == null || setting.getEncryptedKey() == null) {
             throw new BusinessException(ErrorCode.AI_KEY_NOT_CONFIGURED);
         }
         try {
-            return new AiCredential(apiKeyCipher.decrypt(setting.getEncryptedKey(), userId), modelName);
+            return new AiCredential(apiKeyCipher.decrypt(setting.getEncryptedKey(), userId), modelName, effort);
         } catch (IllegalStateException e) {
             throw new BusinessException(ErrorCode.AI_KEY_NOT_CONFIGURED, "保存的 API Key 已无法使用，请重新填写");
         }
@@ -127,6 +135,16 @@ public class AiSettingServiceImpl extends ServiceImpl<UserAiSettingMapper, UserA
         UserAiSetting setting = findByUserId(userId);
         HintModeEnum hintMode = setting == null ? null : HintModeEnum.getEnumByValue(setting.getHintMode());
         return hintMode == null ? HintModeEnum.GUIDED : hintMode;
+    }
+
+    @Override
+    public ThinkingEffort getThinkingEffort(long userId) {
+        return thinkingEffort(findByUserId(userId));
+    }
+
+    private static ThinkingEffort thinkingEffort(UserAiSetting setting) {
+        return setting == null ? ThinkingEffort.DEFAULT
+                : ThinkingEffort.fromValue(setting.getThinkingEffort()).orElse(ThinkingEffort.DEFAULT);
     }
 
     @Override
@@ -182,6 +200,7 @@ public class AiSettingServiceImpl extends ServiceImpl<UserAiSettingMapper, UserA
         vo.setModel(resolveModel(setting));
         HintModeEnum hintMode = setting == null ? null : HintModeEnum.getEnumByValue(setting.getHintMode());
         vo.setHintMode((hintMode == null ? HintModeEnum.GUIDED : hintMode).getValue());
+        vo.setThinkingEffort(thinkingEffort(setting).getValue());
         List<AiModelOptionVO> models = aiProperties.getDeepseek().getModels().stream()
                 .map(model -> new AiModelOptionVO(model.getId(), model.getDisplayName(), model.getContextWindow()))
                 .toList();

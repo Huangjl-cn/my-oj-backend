@@ -2,13 +2,14 @@ package com.hjl.oj.companion.memory;
 
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
+import dev.langchain4j.data.message.ChatMessageDeserializer;
+import dev.langchain4j.data.message.ChatMessageSerializer;
 import dev.langchain4j.data.message.UserMessage;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MemoryTranscriptTest {
@@ -42,11 +43,12 @@ class MemoryTranscriptTest {
     }
 
     @Test
-    void storeStripsThinkingBeforeSaving() {
-        List<ChatMessage> sanitized = MysqlChatMemoryStore.withoutThinking(List.of(
+    void thinkingSurvivesTheStoredFormatSoItCanBeSentBack() {
+        String json = ChatMessageSerializer.messagesToJson(List.of(
                 AiMessage.builder().text("答案").thinking("很长的思考过程").build(), UserMessage.from("问题")));
 
-        assertNull(((AiMessage) sanitized.get(0)).thinking());
-        assertEquals("答案", ((AiMessage) sanitized.get(0)).text());
+        AiMessage restored = (AiMessage) ChatMessageDeserializer.messagesFromJson(json).get(0);
+        assertEquals("很长的思考过程", restored.thinking());
+        assertEquals("答案", restored.text());
     }
 }

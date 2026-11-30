@@ -32,7 +32,7 @@ public interface CompanionTraceService extends IService<CompanionTraceTurn> {
     void finishTurn(long turnId, String status, Long messageId, String error);
 
     /**
-     * 这一轮其实什么也没做（比如整理记忆时对话太短），删掉
+     * 这一轮其实什么也没做（比如压缩上下文时对话太短），删掉
      */
     void discardTurn(long turnId);
 

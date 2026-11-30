@@ -26,6 +26,9 @@ public class CompanionHintVO implements Serializable {
 
     private String message;
 
+    @Schema(description = "这条提示的思考过程，没开思考时为 null")
+    private String thinking;
+
     @Schema(description = "代码修改建议，没有为 null")
     private CodeEditProposal codeEdits;
 
