@@ -21,6 +21,7 @@ import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.QuestionSubmit;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.JudgeValueTypeEnum;
+import com.hjl.oj.model.enums.QuestionReviewStatusEnum;
 import com.hjl.oj.model.enums.QuestionSubmitLanguageEnum;
 import com.hjl.oj.model.vo.*;
 import com.hjl.oj.service.JudgeCaseDataService;
@@ -149,6 +150,8 @@ public class QuestionController {
         questionService.validQuestion(question, true);
         User loginUser = userService.getLoginUser(request);
         question.setUserId(loginUser.getId());
+        // 管理员发的直接进题库，其他人的等管理员审核
+        questionService.initReview(question, loginUser);
         long newQuestionId = questionService.createQuestionWithStarterCodes(question,
                 questionAddRequest.getStarterCodeList(), judgeCase);
         return ResultUtils.success(newQuestionId);
@@ -242,10 +245,8 @@ public class QuestionController {
         if (id <= 0) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR);
         }
-        Question question = questionService.getById(id);
-        if (question == null) {
-            throw new BusinessException(ErrorCode.NOT_FOUND_ERROR);
-        }
+        // 没登录也能看已通过的题；待审核、没通过的只有作者和管理员看得到
+        Question question = questionService.getVisibleQuestion(id, userService.getLoginUserPermitNull(request));
         return ResultUtils.success(questionService.getQuestionVO(question, request));
     }
 
@@ -258,11 +259,7 @@ public class QuestionController {
         if (questionId <= 0) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR);
         }
-        userService.getLoginUser(request);
-        Question question = questionService.getById(questionId);
-        if (question == null) {
-            throw new BusinessException(ErrorCode.NOT_FOUND_ERROR);
-        }
+        Question question = questionService.getVisibleQuestion(questionId, userService.getLoginUser(request));
         QuestionSolutionVO solutionVO = new QuestionSolutionVO();
         solutionVO.setQuestionId(question.getId());
         solutionVO.setAnswer(question.getAnswer());
@@ -274,16 +271,20 @@ public class QuestionController {
      */
     @GetMapping("/starter-code")
     public BaseResponse<QuestionStarterCodeVO> getQuestionStarterCode(@RequestParam long questionId,
-                                                                      @RequestParam String language) {
-        return ResultUtils.success(questionService.getQuestionStarterCodeVO(questionId, language));
+                                                                      @RequestParam String language,
+                                                                      HttpServletRequest request) {
+        return ResultUtils.success(questionService.getQuestionStarterCodeVO(questionId, language,
+                userService.getLoginUserPermitNull(request)));
     }
 
     /**
      * 获取题目全部初始代码模板，用于编辑题目时回填
      */
     @GetMapping("/starter-code/list")
-    public BaseResponse<List<QuestionStarterCodeVO>> listQuestionStarterCode(@RequestParam long questionId) {
-        return ResultUtils.success(questionService.listQuestionStarterCodeVO(questionId));
+    public BaseResponse<List<QuestionStarterCodeVO>> listQuestionStarterCode(@RequestParam long questionId,
+                                                                             HttpServletRequest request) {
+        return ResultUtils.success(questionService.listQuestionStarterCodeVO(questionId,
+                userService.getLoginUserPermitNull(request)));
     }
 
     /**
@@ -309,6 +310,8 @@ public class QuestionController {
         long size = questionQueryRequest.getPageSize();
         // 限制爬虫
         ThrowUtils.throwIf(size > 20, ErrorCode.PARAMS_ERROR);
+        // 题库只有已通过的题
+        questionQueryRequest.setReviewStatus(QuestionReviewStatusEnum.APPROVED.getValue());
         QueryWrapper<Question> queryWrapper = questionService.getQueryWrapper(questionQueryRequest);
         if (Boolean.TRUE.equals(questionQueryRequest.getUnsolvedOnly())) {
             User loginUser = userService.getLoginUser(request);
@@ -372,9 +375,31 @@ public class QuestionController {
         if (!oldQuestion.getUserId().equals(loginUser.getId()) && !userService.isAdmin(loginUser)) {
             throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
         }
+        // 作者改了要紧的内容要重新审核，没通过的改了就重新提交
+        questionService.reviewAfterEdit(oldQuestion, question, questionEditRequest.getStarterCodeList(), judgeCase,
+                loginUser);
         boolean result = questionService.updateQuestionWithStarterCodes(question,
                 questionEditRequest.getStarterCodeList(), judgeCase);
         return ResultUtils.success(result);
+    }
+
+    /**
+     * 审核（仅管理员）：通过，或者写上理由驳回
+     */
+    @PostMapping("/review")
+    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
+    public BaseResponse<Boolean> reviewQuestion(@RequestBody QuestionReviewRequest reviewRequest,
+                                                HttpServletRequest request) {
+        return ResultUtils.success(questionService.review(reviewRequest, userService.getLoginUser(request)));
+    }
+
+    /**
+     * 等着审核的题数（仅管理员）
+     */
+    @GetMapping("/review/count")
+    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
+    public BaseResponse<Long> countPendingReview() {
+        return ResultUtils.success(questionService.countPendingReview());
     }
 
     /**

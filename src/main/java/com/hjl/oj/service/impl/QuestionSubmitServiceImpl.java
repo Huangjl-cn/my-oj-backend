@@ -20,6 +20,7 @@ import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.QuestionSubmit;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.JudgeResultEnum;
+import com.hjl.oj.model.enums.QuestionReviewStatusEnum;
 import com.hjl.oj.model.enums.QuestionSubmitLanguageEnum;
 import com.hjl.oj.model.enums.QuestionSubmitStatusEnum;
 import com.hjl.oj.model.vo.LanguageStatVO;
@@ -61,6 +62,12 @@ import java.util.stream.Collectors;
 @Slf4j
 public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper, QuestionSubmit>
         implements QuestionSubmitService {
+
+    /**
+     * 还没通过审核的题（服务端常量，不含客户端输入）
+     */
+    static final String NOT_APPROVED_QUESTION_IDS =
+            "select id from question where reviewStatus <> " + QuestionReviewStatusEnum.APPROVED.getValue();
 
     /**
      * 归档排序字段：提交时间
@@ -144,11 +151,8 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
         if (languageEnum == null) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "编程语言错误");
         }
-        // 判断实体是否存在，根据类别获取实体
-        Question question = questionService.getById(questionSubmitAddRequest.getQuestionId());
-        if (question == null) {
-            throw new BusinessException(ErrorCode.NOT_FOUND_ERROR);
-        }
+        // 题要存在、对当前用户可见（待审核、没通过的只有作者和管理员能提交）
+        questionService.getVisibleQuestion(questionSubmitAddRequest.getQuestionId(), loginUser);
         long userId = loginUser.getId();
         QuestionSubmit questionSubmit = new QuestionSubmit();
         questionSubmit.setUserId(userId);
@@ -322,6 +326,8 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
             // 筛选片段为服务端枚举常量，不含客户端输入
             queryWrapper.apply(judgeResult.getSqlFragment());
         }
+        // 公开的提交只列已通过的题（待审核、没通过的题是作者自己在试）
+        queryWrapper.notInSql("questionId", NOT_APPROVED_QUESTION_IDS);
         // 整体追加 ORDER BY：排序表达式含函数与引号，方向仅来自白名单
         queryWrapper.last(buildArchiveOrderBy(actualSortField, sortOrder));
         Page<QuestionSubmit> questionSubmitPage = this.page(
@@ -528,7 +534,8 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
     public QuestionProgressVO getMyQuestionProgress(User loginUser) {
         List<Question> questions = questionService.list(new QueryWrapper<Question>()
                 .select("id", "tags")
-                .eq("isDelete", false));
+                .eq("isDelete", false)
+                .eq(QuestionServiceImpl.REVIEW_STATUS, QuestionReviewStatusEnum.APPROVED.getValue()));
         List<QuestionProgressRow> rows = this.baseMapper.selectUserQuestionProgress(
                 JudgeResultEnum.ACCEPTED.getSqlFragment(), loginUser.getId());
         return QuestionStats.buildProgress(questions, rows);
@@ -559,7 +566,8 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
         // 题库里的题只取 id、标题和标签，一次取全，标签统计和最近通过的题都用它，不逐题查
         List<Question> questions = questionService.list(new QueryWrapper<Question>()
                 .select("id", "title", "tags")
-                .eq("isDelete", false));
+                .eq("isDelete", false)
+                .eq(QuestionServiceImpl.REVIEW_STATUS, QuestionReviewStatusEnum.APPROVED.getValue()));
         Map<Long, Question> questionById = questions.stream()
                 .collect(Collectors.toMap(Question::getId, Function.identity(), (first, second) -> first));
         List<FirstAcceptedRow> firstAccepted = this.baseMapper.selectUserFirstAccepted(acceptedSql, userId);

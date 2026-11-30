@@ -5,8 +5,10 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.spring.service.IService;
 import com.hjl.oj.model.dto.question.JudgeCaseConfig;
 import com.hjl.oj.model.dto.question.QuestionQueryRequest;
+import com.hjl.oj.model.dto.question.QuestionReviewRequest;
 import com.hjl.oj.model.dto.question.QuestionStarterCodeSaveRequest;
 import com.hjl.oj.model.entity.Question;
+import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.vo.QuestionStarterCodeVO;
 import com.hjl.oj.model.vo.QuestionTagVO;
 import com.hjl.oj.model.vo.QuestionVO;
@@ -48,14 +50,58 @@ public interface QuestionService extends IService<Question> {
     boolean incrementJudgeCount(long questionId, boolean accepted);
 
     /**
-     * 获取题目指定语言的初始代码模板。
+     * 获取题目指定语言的初始代码模板（题目要对 user 可见）。
      */
-    QuestionStarterCodeVO getQuestionStarterCodeVO(long questionId, String language);
+    QuestionStarterCodeVO getQuestionStarterCodeVO(long questionId, String language, User user);
 
     /**
-     * 获取题目全部初始代码模板。
+     * 获取题目全部初始代码模板（题目要对 user 可见）。
      */
-    List<QuestionStarterCodeVO> listQuestionStarterCodeVO(long questionId);
+    List<QuestionStarterCodeVO> listQuestionStarterCodeVO(long questionId, User user);
+
+    // region 审核
+
+    /**
+     * 这道题对这个用户可见吗：已通过的所有人可见，待审核和没通过的只有作者和管理员可见。
+     *
+     * @param user 当前用户，没登录时为 null
+     */
+    boolean isVisibleTo(Question question, User user);
+
+    /**
+     * 取一道这个用户能看到的题；不存在、已删除、看不到的都当作不存在（NOT_FOUND「题目不存在」）
+     *
+     * @param user 当前用户，没登录时为 null
+     */
+    Question getVisibleQuestion(long questionId, User user);
+
+    /**
+     * 发题时定审核状态：管理员发的直接通过，其他人发的待审核
+     */
+    void initReview(Question question, User creator);
+
+    /**
+     * 作者改题时定审核状态（写进 update，管理员改不影响）：
+     * 已通过的题改了题面、答案、判题配置、用例或初始代码要重新审核（只改标签不用）；待审核、没通过的题改了就（重新）提交审核。
+     *
+     * @param old    改之前的题
+     * @param update 要写进去的改动，题目字段为 null 表示不改
+     * @return 改完是不是待审核
+     */
+    boolean reviewAfterEdit(Question old, Question update, List<QuestionStarterCodeSaveRequest> starterCodeList,
+                            JudgeCaseConfig judgeCaseConfig, User editor);
+
+    /**
+     * 管理员审核：通过，或者写上理由驳回（已通过的也可以驳回，相当于下架）
+     */
+    boolean review(QuestionReviewRequest request, User admin);
+
+    /**
+     * 等着审核的题数
+     */
+    long countPendingReview();
+
+    // endregion
 
     /**
      * 获取查询条件

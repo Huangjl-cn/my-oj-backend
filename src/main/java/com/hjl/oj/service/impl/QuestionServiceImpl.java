@@ -3,6 +3,7 @@ package com.hjl.oj.service.impl;
 import cn.hutool.core.collection.CollUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.hjl.oj.common.ErrorCode;
@@ -12,9 +13,11 @@ import com.hjl.oj.exception.ThrowUtils;
 import com.hjl.oj.mapper.QuestionMapper;
 import com.hjl.oj.model.dto.question.JudgeCaseConfig;
 import com.hjl.oj.model.dto.question.QuestionQueryRequest;
+import com.hjl.oj.model.dto.question.QuestionReviewRequest;
 import com.hjl.oj.model.dto.question.QuestionStarterCodeSaveRequest;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.enums.QuestionDifficultyEnum;
+import com.hjl.oj.model.enums.QuestionReviewStatusEnum;
 import com.hjl.oj.model.entity.QuestionStarterCode;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.QuestionSubmitLanguageEnum;
@@ -34,8 +37,10 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -43,6 +48,14 @@ import java.util.stream.Stream;
 
 @Service
 public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> implements QuestionService {
+
+    /**
+     * 审核状态的列名（查询时用）
+     */
+    public static final String REVIEW_STATUS = "reviewStatus";
+
+    static final int MAX_REVIEW_MESSAGE_LENGTH = 200;
+
     @Resource
     private UserService userService;
 
@@ -117,7 +130,8 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
                 question.getTags(),
                 question.getAnswer(),
                 question.getJudgeConfig(),
-                question.getJudgeCase());
+                question.getJudgeCase(),
+                question.getReviewStatus());
         ThrowUtils.throwIf(!hasQuestionUpdates && starterCodes == null,
                 ErrorCode.PARAMS_ERROR, "没有需要更新的内容");
         if (hasQuestionUpdates) {
@@ -145,11 +159,11 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
     }
 
     @Override
-    public QuestionStarterCodeVO getQuestionStarterCodeVO(long questionId, String language) {
+    public QuestionStarterCodeVO getQuestionStarterCodeVO(long questionId, String language, User user) {
         ThrowUtils.throwIf(questionId <= 0, ErrorCode.PARAMS_ERROR);
         ThrowUtils.throwIf(QuestionSubmitLanguageEnum.getEnumByValue(language) == null,
                 ErrorCode.PARAMS_ERROR, "编程语言错误");
-        ThrowUtils.throwIf(this.getById(questionId) == null, ErrorCode.NOT_FOUND_ERROR);
+        getVisibleQuestion(questionId, user);
         QuestionStarterCode starterCode = questionStarterCodeService
                 .getByQuestionIdAndLanguage(questionId, language);
         ThrowUtils.throwIf(starterCode == null, ErrorCode.NOT_FOUND_ERROR, "初始代码模板不存在");
@@ -157,9 +171,9 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
     }
 
     @Override
-    public List<QuestionStarterCodeVO> listQuestionStarterCodeVO(long questionId) {
+    public List<QuestionStarterCodeVO> listQuestionStarterCodeVO(long questionId, User user) {
         ThrowUtils.throwIf(questionId <= 0, ErrorCode.PARAMS_ERROR);
-        ThrowUtils.throwIf(this.getById(questionId) == null, ErrorCode.NOT_FOUND_ERROR);
+        getVisibleQuestion(questionId, user);
         Map<String, QuestionStarterCode> starterCodeMap = questionStarterCodeService.listByQuestionId(questionId)
                 .stream()
                 .collect(Collectors.toMap(QuestionStarterCode::getLanguage, Function.identity()));
@@ -178,7 +192,8 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
     public List<QuestionTagVO> listTagStats() {
         List<Question> questions = this.list(new QueryWrapper<Question>()
                 .select("id", "tags")
-                .eq("isDelete", false));
+                .eq("isDelete", false)
+                .eq(REVIEW_STATUS, QuestionReviewStatusEnum.APPROVED.getValue()));
         return QuestionStats.countTags(questions);
     }
 
@@ -218,6 +233,8 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
                         .like("tags", "\"" + difficulty.getText() + "\"")));
         queryWrapper.eq(ObjectUtils.isNotEmpty(id), "id", id);
         queryWrapper.eq(ObjectUtils.isNotEmpty(userId), "userId", userId);
+        Integer reviewStatus = questionQueryRequest.getReviewStatus();
+        queryWrapper.eq(reviewStatus != null, REVIEW_STATUS, reviewStatus);
         queryWrapper.eq("isDelete", false);
         queryWrapper.orderBy(SqlUtils.validSortField(sortField), sortOrder.equals(CommonConstant.SORT_ORDER_ASC),
                 sortField);
@@ -267,8 +284,111 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
         return questionVOPage;
     }
 
+
+    // region 审核
+
+    @Override
+    public boolean isVisibleTo(Question question, User user) {
+        if (question == null) {
+            return false;
+        }
+        if (QuestionReviewStatusEnum.isApproved(question.getReviewStatus())) {
+            return true;
+        }
+        return user != null && (Objects.equals(question.getUserId(), user.getId()) || userService.isAdmin(user));
+    }
+
+    @Override
+    public Question getVisibleQuestion(long questionId, User user) {
+        Question question = questionId > 0 ? this.getById(questionId) : null;
+        ThrowUtils.throwIf(!isVisibleTo(question, user), ErrorCode.NOT_FOUND_ERROR, "题目不存在");
+        return question;
+    }
+
+    @Override
+    public void initReview(Question question, User creator) {
+        if (userService.isAdmin(creator)) {
+            question.setReviewStatus(QuestionReviewStatusEnum.APPROVED.getValue());
+            question.setReviewerId(creator.getId());
+            question.setReviewTime(new Date());
+        } else {
+            question.setReviewStatus(QuestionReviewStatusEnum.PENDING.getValue());
+        }
+    }
+
+    @Override
+    public boolean reviewAfterEdit(Question old, Question update, List<QuestionStarterCodeSaveRequest> starterCodeList,
+                                   JudgeCaseConfig judgeCaseConfig, User editor) {
+        if (userService.isAdmin(editor)) {
+            return Objects.equals(old.getReviewStatus(), QuestionReviewStatusEnum.PENDING.getValue());
+        }
+        // 已通过的只有改了要紧的内容才重新审；待审核、没通过的改了就是（重新）提交
+        if (QuestionReviewStatusEnum.isApproved(old.getReviewStatus())
+                && !contentChanged(old, update, starterCodeList, judgeCaseConfig)) {
+            return false;
+        }
+        update.setReviewStatus(QuestionReviewStatusEnum.PENDING.getValue());
+        return true;
+    }
+
+    /**
+     * 题面、答案、判题配置、用例、初始代码有没有改（标签不算）。update 里为 null 的字段表示不改
+     */
+    private boolean contentChanged(Question old, Question update, List<QuestionStarterCodeSaveRequest> starterCodeList,
+                                   JudgeCaseConfig judgeCaseConfig) {
+        if (changed(update.getTitle(), old.getTitle()) || changed(update.getContent(), old.getContent())
+                || changed(update.getAnswer(), old.getAnswer())
+                || changed(update.getJudgeConfig(), old.getJudgeConfig())
+                || changed(update.getJudgeCase(), old.getJudgeCase())) {
+            return true;
+        }
+        if (starterCodeList == null) {
+            return false;
+        }
+        Map<String, String> before = questionStarterCodeService.listByQuestionId(old.getId()).stream()
+                .collect(Collectors.toMap(QuestionStarterCode::getLanguage, QuestionStarterCode::getStarterCode,
+                        (first, second) -> first));
+        Map<String, String> after = questionStarterCodeService.normalizeStarterCodes(starterCodeList, judgeCaseConfig)
+                .stream()
+                .collect(Collectors.toMap(QuestionStarterCode::getLanguage, QuestionStarterCode::getStarterCode,
+                        (first, second) -> first));
+        return !before.equals(after);
+    }
+
+    private static boolean changed(String newValue, String oldValue) {
+        return newValue != null && !newValue.equals(oldValue);
+    }
+
+    @Override
+    public boolean review(QuestionReviewRequest request, User admin) {
+        ThrowUtils.throwIf(request == null || request.getId() == null || request.getApproved() == null,
+                ErrorCode.PARAMS_ERROR);
+        Question question = this.getById(request.getId());
+        ThrowUtils.throwIf(question == null, ErrorCode.NOT_FOUND_ERROR, "题目不存在");
+        boolean approved = request.getApproved();
+        String message = StringUtils.trimToNull(request.getMessage());
+        if (!approved) {
+            ThrowUtils.throwIf(message == null, ErrorCode.PARAMS_ERROR, "写一下没通过的理由");
+            ThrowUtils.throwIf(message.length() > MAX_REVIEW_MESSAGE_LENGTH, ErrorCode.PARAMS_ERROR,
+                    "理由最多 " + MAX_REVIEW_MESSAGE_LENGTH + " 个字");
+        }
+        // 审核不算作者改了题：更新时间保持不变
+        return this.update(new UpdateWrapper<Question>()
+                .eq("id", question.getId())
+                .set(REVIEW_STATUS, approved
+                        ? QuestionReviewStatusEnum.APPROVED.getValue()
+                        : QuestionReviewStatusEnum.REJECTED.getValue())
+                .set("reviewMessage", approved ? null : message)
+                .set("reviewerId", admin.getId())
+                .set("reviewTime", new Date())
+                .setSql("updateTime = updateTime"));
+    }
+
+    @Override
+    public long countPendingReview() {
+        return this.count(new QueryWrapper<Question>()
+                .eq(REVIEW_STATUS, QuestionReviewStatusEnum.PENDING.getValue()));
+    }
+
+    // endregion
 }
-
-
-
-

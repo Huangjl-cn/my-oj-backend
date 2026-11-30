@@ -198,7 +198,7 @@ public class CompanionServiceImpl implements CompanionService {
 
     @Override
     public CompanionSessionVO getSession(User loginUser, long questionId) {
-        requireQuestion(questionId);
+        requireQuestion(questionId, loginUser);
         CompanionSession session = companionSessionService.getOrCreate(loginUser.getId(), questionId);
         return sessionVO(session, companionConversationService.getActive(session));
     }
@@ -214,7 +214,7 @@ public class CompanionServiceImpl implements CompanionService {
 
     @Override
     public List<CompanionConversationVO> listConversations(User loginUser, long questionId) {
-        requireQuestion(questionId);
+        requireQuestion(questionId, loginUser);
         CompanionSession session = companionSessionService.getOrCreate(loginUser.getId(), questionId);
         companionConversationService.getActive(session);
         return companionConversationService.listForQuestion(session);
@@ -225,7 +225,7 @@ public class CompanionServiceImpl implements CompanionService {
         if (request == null || request.getQuestionId() == null) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR);
         }
-        requireQuestion(request.getQuestionId());
+        requireQuestion(request.getQuestionId(), loginUser);
         CompanionSession session = companionSessionService.getOrCreate(loginUser.getId(), request.getQuestionId());
         return sessionVO(session, companionConversationService.startNew(session));
     }
@@ -235,7 +235,7 @@ public class CompanionServiceImpl implements CompanionService {
         if (request == null || request.getConversationId() == null) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR);
         }
-        Target target = target(loginUser.getId(), request.getConversationId());
+        Target target = target(loginUser, request.getConversationId());
         return sessionVO(target.session(), target.conversation());
     }
 
@@ -314,7 +314,7 @@ public class CompanionServiceImpl implements CompanionService {
         }
 
         long questionId = submission.getQuestionId();
-        Question question = requireQuestion(questionId);
+        Question question = requireQuestion(questionId, loginUser);
         CompanionSession session = companionSessionService.getOrCreate(userId, questionId);
         CompanionConversation conversation = companionConversationService.getActive(session);
         HintState state = hintState(session, aiSettingService.getHintMode(userId));
@@ -413,7 +413,7 @@ public class CompanionServiceImpl implements CompanionService {
         CodeSnapshot snapshot = requireSnapshot(request.getSnapshot());
         CodeQuote quote = normalizeQuote(request.getQuote());
         long userId = loginUser.getId();
-        Target target = target(userId, request.getConversationId());
+        Target target = target(loginUser, request.getConversationId());
         AiCredential credential = aiSettingService.requireCredential(userId);
         AiCallGuard.Permit permit = aiCallGuard.acquire(userId);
         TraceRecorder trace = null;
@@ -483,7 +483,7 @@ public class CompanionServiceImpl implements CompanionService {
         }
         CodeSnapshot snapshot = requireSnapshot(request.getSnapshot());
         long userId = loginUser.getId();
-        Target target = target(userId, request.getConversationId());
+        Target target = target(loginUser, request.getConversationId());
         AiCredential credential = aiSettingService.requireCredential(userId);
         TraceRecorder trace = null;
         try (AiCallGuard.Permit ignored = aiCallGuard.acquire(userId)) {
@@ -564,7 +564,7 @@ public class CompanionServiceImpl implements CompanionService {
         }
         CodeSnapshot snapshot = requireSnapshot(request.getSnapshot());
         long userId = loginUser.getId();
-        Target target = target(userId, request.getConversationId());
+        Target target = target(loginUser, request.getConversationId());
         AiCredential credential = aiSettingService.requireCredential(userId);
         AiCallGuard.Permit permit = aiCallGuard.acquire(userId);
         TraceRecorder trace = null;
@@ -618,7 +618,7 @@ public class CompanionServiceImpl implements CompanionService {
                     "档位只能设为 0 到 " + HintLadder.MAX_HINT_LEVEL + "，看答案请用参考解法");
         }
         long userId = loginUser.getId();
-        requireQuestion(request.getQuestionId());
+        requireQuestion(request.getQuestionId(), loginUser);
         CompanionSession session = companionSessionService.getOrCreate(userId, request.getQuestionId());
         HintTrackEnum track = HintTrackEnum.getEnumByValue(session.getHintTrack());
         companionSessionService.updateHintState(session.getId(), request.getLevel(), track);
@@ -636,7 +636,7 @@ public class CompanionServiceImpl implements CompanionService {
             throw new BusinessException(ErrorCode.PARAMS_ERROR);
         }
         long userId = loginUser.getId();
-        Target target = target(userId, request.getConversationId());
+        Target target = target(loginUser, request.getConversationId());
         AiCredential credential = aiSettingService.requireCredential(userId);
         try (AiCallGuard.Permit ignored = aiCallGuard.acquire(userId)) {
             Optional<CompanionMessage> note = runCompaction(target, credential,
@@ -806,12 +806,11 @@ public class CompanionServiceImpl implements CompanionService {
 
     // region 公共
 
-    private Question requireQuestion(long questionId) {
-        Question question = questionService.getById(questionId);
-        if (question == null) {
-            throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "题目不存在");
-        }
-        return question;
+    /**
+     * 当前用户能看到的题：待审核、没通过的题只有作者和管理员能问鸭鸭
+     */
+    private Question requireQuestion(long questionId, User loginUser) {
+        return questionService.getVisibleQuestion(questionId, loginUser);
     }
 
     private static CodeSnapshot requireSnapshot(CodeSnapshot snapshot) {
@@ -858,9 +857,10 @@ public class CompanionServiceImpl implements CompanionService {
     /**
      * 取用户自己的对话，并把它设为当前对话（之后的提交反应记在这里）
      */
-    private Target target(long userId, long conversationId) {
+    private Target target(User loginUser, long conversationId) {
+        long userId = loginUser.getId();
         CompanionConversation conversation = companionConversationService.requireOwned(userId, conversationId);
-        Question question = requireQuestion(conversation.getQuestionId());
+        Question question = requireQuestion(conversation.getQuestionId(), loginUser);
         CompanionSession session = companionSessionService.getOrCreate(userId, conversation.getQuestionId());
         companionConversationService.activate(session, conversation);
         return new Target(conversation, session, question);

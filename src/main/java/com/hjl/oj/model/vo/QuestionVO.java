@@ -47,6 +47,14 @@ public class QuestionVO implements Serializable {
      */
     private Integer acceptedNum;
     /**
+     * 审核状态：0 待审核 / 1 已通过 / 2 未通过（别人只看得到已通过的）
+     */
+    private Integer reviewStatus;
+    /**
+     * 没通过的理由（只有作者和管理员看得到没通过的题）
+     */
+    private String reviewMessage;
+    /**
      * 判题配置（json 数组）
      */
     private JudgeConfig judgeConfig;

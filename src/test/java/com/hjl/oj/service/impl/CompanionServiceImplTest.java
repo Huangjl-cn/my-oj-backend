@@ -132,7 +132,7 @@ class CompanionServiceImplTest {
         user.setId(USER_ID);
         Question question = new Question();
         question.setId(QUESTION_ID);
-        when(questionService.getById(QUESTION_ID)).thenReturn(question);
+        when(questionService.getVisibleQuestion(eq(QUESTION_ID), any())).thenReturn(question);
         session = new CompanionSession();
         session.setId(9L);
         session.setUserId(USER_ID);

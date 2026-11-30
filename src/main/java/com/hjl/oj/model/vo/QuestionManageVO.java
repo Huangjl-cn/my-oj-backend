@@ -2,6 +2,7 @@ package com.hjl.oj.model.vo;
 
 import com.hjl.oj.model.dto.question.JudgeCaseConfig;
 import com.hjl.oj.model.dto.question.JudgeConfig;
+import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
 import java.io.Serial;
@@ -33,6 +34,12 @@ public class QuestionManageVO implements Serializable {
     private Integer submitNum;
 
     private Integer acceptedNum;
+
+    @Schema(description = "审核状态：0 待审核 / 1 已通过 / 2 未通过")
+    private Integer reviewStatus;
+
+    @Schema(description = "没通过的理由")
+    private String reviewMessage;
 
     private JudgeConfig judgeConfig;
 

@@ -51,6 +51,26 @@ public class Question implements Serializable {
      */
     private Integer acceptedNum;
     /**
+     * 审核状态：0 待审核 / 1 已通过 / 2 未通过（QuestionReviewStatusEnum）
+     */
+    private Integer reviewStatus;
+
+    /**
+     * 没通过的理由
+     */
+    private String reviewMessage;
+
+    /**
+     * 审核人 id
+     */
+    private Long reviewerId;
+
+    /**
+     * 审核时间
+     */
+    private Date reviewTime;
+
+    /**
      * 判题配置（json 数组）
      */
     private String judgeConfig;

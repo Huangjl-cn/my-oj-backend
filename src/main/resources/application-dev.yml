@@ -7,6 +7,9 @@ spring:
     url: ${MYSQL_URL:jdbc:mysql://localhost:3306/oj_db}
     username: ${MYSQL_USERNAME:root}
     password: ${MYSQL_PASSWORD:oj_dev}
+  # 开发库多执行 db/dev：全新的库里放一个管理员 admin / 12345678（线上没有这个目录）
+  flyway:
+    locations: classpath:db/migration,classpath:db/dev
 server:
   # 开发服务默认只监听本机；需要其他机器访问时设 SERVER_ADDRESS=0.0.0.0
   address: ${SERVER_ADDRESS:127.0.0.1}

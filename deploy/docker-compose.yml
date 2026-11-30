@@ -26,9 +26,8 @@ services:
     ports:
       - "127.0.0.1:3307:3306"
     volumes:
+      # 只建库（MYSQL_DATABASE）和账号；表由后端启动时的 Flyway 迁移建
       - my-oj-db-data:/var/lib/mysql
-      # 首次初始化数据卷时执行的建表脚本：部署前从 sql/create_table.sql 复制（见 README），不入库
-      - ./oj-backend/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
     healthcheck:
       test:
         [
