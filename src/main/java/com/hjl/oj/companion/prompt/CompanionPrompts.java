@@ -109,7 +109,7 @@ public class CompanionPrompts {
         if (given == 0) {
             return "这次只给第一步。";
         }
-        return given == 1 ? "第一步给过了，这次给第二步。" : "两步都给过了，换个角度说得更具体，仍不越级。";
+        return given == 1 ? "第一步给过了，这次给第二步。" : "两步都给过了：换个说法帮他理解，不比第二步更具体，不给反例。";
     }
 
     public String reactionMessage(HintState state, SubmissionFacts facts, String submittedCode, String language,
