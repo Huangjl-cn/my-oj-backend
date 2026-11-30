@@ -20,7 +20,4 @@ public class HintAnswer {
 
     @Description("可选的代码修改建议，没有就给空数组；oldText 必须从用户代码中原样复制且唯一，不带行号")
     private List<HintEditAnswer> edits;
-
-    @Description("这一档的两步是否都给过了")
-    private Boolean exhausted;
 }

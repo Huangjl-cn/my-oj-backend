@@ -41,7 +41,7 @@ public class LevelSuggestion {
             return "当前已经是「" + HintLadder.title(currentLevel) + "」，按这一档的规则做就行，不用调";
         }
         offer(target, reason);
-        return "已经给用户放了「调到" + HintLadder.title(target) + "」的按钮，用一句话告诉他就行，不要越级回答";
+        return "已经在你的回答下面放了「调到" + HintLadder.title(target) + "」的按钮，用一句话告诉他就行，不要越级回答";
     }
 
     /**

@@ -84,7 +84,7 @@ POST /api/companion/hint
 { "conversationId": "...", "snapshot": { ...见下文 } }
 ```
 
-按当前档位给一条提示，不改变档位；同一档里先轻后重，说到头了、或者附带的修改被档位拦下时，返回 `levelSuggestion`。返回 `{messageId, hintLevel, stepTitle, message, codeEdits, contextUsage, levelSuggestion}`。
+按当前档位给一条提示，不改变档位。搭把手、手把手分第一步、第二步，按这段对话里这一档给过几条提示由后端决定；这一档给过一条以后再要、或者附带的修改被档位拦下时，返回 `levelSuggestion`。返回 `{messageId, hintLevel, stepTitle, message, codeEdits, contextUsage, levelSuggestion}`。
 
 ## 四、提交后的反应
 

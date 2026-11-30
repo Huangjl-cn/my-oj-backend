@@ -103,6 +103,13 @@ public final class HintLadder {
         return Optional.empty();
     }
 
+    /**
+     * 搭把手、手把手的规则分第一步、第二步
+     */
+    public static boolean hasTwoSteps(int level) {
+        return level >= DEFAULT_LEVEL && level <= MAX_HINT_LEVEL;
+    }
+
     public static int clamp(int level) {
         return Math.max(MIN_LEVEL, Math.min(SOLUTION_LEVEL, level));
     }

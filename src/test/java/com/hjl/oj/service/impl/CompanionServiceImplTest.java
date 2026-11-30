@@ -253,7 +253,7 @@ class CompanionServiceImplTest {
         CompanionHintAssistant hintAssistant = mock(CompanionHintAssistant.class);
         when(hintAssistant.hint(anyString(), anyString())).thenReturn(result);
         when(assistantFactory.hintAssistant(any(), any())).thenReturn(hintAssistant);
-        when(prompts.hintMessage(any(), any(), anyString(), anyString())).thenReturn("prompt");
+        when(prompts.hintMessage(any(), any(), anyString(), anyString(), anyInt())).thenReturn("prompt");
         CompanionHintRequest request = new CompanionHintRequest();
         request.setConversationId(CONVERSATION_ID);
 
@@ -278,13 +278,14 @@ class CompanionServiceImplTest {
         HintAnswer answer = new HintAnswer();
         answer.setTrack(HintTrackEnum.IDEA);
         answer.setMessage("换个角度：想想排好序以后，相邻的两个数有什么关系");
-        answer.setExhausted(true);
+        // 这段对话里这一档已经给过一条
+        when(messageService.count(any(Wrapper.class))).thenReturn(1L);
         Result<HintAnswer> result = mock(Result.class);
         when(result.content()).thenReturn(answer);
         CompanionHintAssistant hintAssistant = mock(CompanionHintAssistant.class);
         when(hintAssistant.hint(anyString(), anyString())).thenReturn(result);
         when(assistantFactory.hintAssistant(any(), any())).thenReturn(hintAssistant);
-        when(prompts.hintMessage(any(), any(), anyString(), anyString())).thenReturn("prompt");
+        when(prompts.hintMessage(any(), any(), anyString(), anyString(), anyInt())).thenReturn("prompt");
         CompanionHintRequest request = new CompanionHintRequest();
         request.setConversationId(CONVERSATION_ID);
 
@@ -292,6 +293,7 @@ class CompanionServiceImplTest {
 
         assertEquals(2, vo.getLevelSuggestion().getLevel());
         assertEquals("手把手", vo.getLevelSuggestion().getTitle());
+        verify(prompts).hintMessage(any(), any(), anyString(), anyString(), eq(1));
     }
 
     @Test
@@ -310,7 +312,7 @@ class CompanionServiceImplTest {
         CompanionHintAssistant hintAssistant = mock(CompanionHintAssistant.class);
         when(hintAssistant.hint(anyString(), anyString())).thenReturn(result);
         when(assistantFactory.hintAssistant(any(), any())).thenReturn(hintAssistant);
-        when(prompts.hintMessage(any(), any(), anyString(), anyString())).thenReturn("prompt");
+        when(prompts.hintMessage(any(), any(), anyString(), anyString(), anyInt())).thenReturn("prompt");
         CodeSnapshot snapshot = new CodeSnapshot();
         snapshot.setCode("int a = 1;\n");
         snapshot.setLanguage("java");

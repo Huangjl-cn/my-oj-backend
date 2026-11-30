@@ -88,12 +88,28 @@ public class CompanionPrompts {
                 "【用户说】\n" + userText);
     }
 
-    public String hintMessage(HintState state, CodeSnapshot snapshot, String recentEvents, String transcript) {
-        return join(hintScene.apply(Map.<String, Object>of("level", HintLadder.title(state.effectiveLevel()))).text(),
+    /**
+     * @param given 这段对话里这一档已经给过几条提示：分两步的档位按它说这次给哪一步
+     */
+    public String hintMessage(HintState state, CodeSnapshot snapshot, String recentEvents, String transcript, int given) {
+        int level = state.effectiveLevel();
+        return join(hintScene.apply(Map.<String, Object>of(
+                        "level", HintLadder.title(level),
+                        "step", stepNote(level, given))).text(),
                 state.describe(),
                 recentEvents,
                 section("对话回顾", transcript),
                 renderCode(snapshot));
+    }
+
+    static String stepNote(int level, int given) {
+        if (!HintLadder.hasTwoSteps(level)) {
+            return "";
+        }
+        if (given == 0) {
+            return "这次只给第一步。";
+        }
+        return given == 1 ? "第一步给过了，这次给第二步。" : "两步都给过了，换个角度说得更具体，仍不越级。";
     }
 
     public String reactionMessage(HintState state, SubmissionFacts facts, String submittedCode, String language,

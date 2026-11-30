@@ -112,7 +112,7 @@ class DeepSeekLiveTest {
         CodeSnapshot snapshot = snapshot(OVERFLOW_CODE);
 
         Result<HintAnswer> result = factory.hintAssistant(credential).hint(systemPrompt,
-                prompts.hintMessage(state, snapshot, "【最近的提交与你的反应】\n- 第 2 次提交：答案错误", ""));
+                prompts.hintMessage(state, snapshot, "【最近的提交与你的反应】\n- 第 2 次提交：答案错误", "", 0));
         HintAnswer answer = result.content();
 
         CodeEditSession session = new CodeEditSession(snapshot.getCode(), "java",

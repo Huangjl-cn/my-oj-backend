@@ -513,8 +513,13 @@ public class CompanionServiceImpl implements CompanionService {
             String transcript = MemoryTranscript.render(chatMemoryStore.getMessages(target.memoryId()), TRANSCRIPT_CHARS);
             trace = startTrace(target, CompanionMessageTypeEnum.HINT,
                     "要一条提示（" + HintLadder.title(state.effectiveLevel()) + "）");
+            // 这段对话里这一档给过几条：第几步由这里定，不让模型自己数
+            int given = Math.toIntExact(companionMessageService.count(new QueryWrapper<CompanionMessage>()
+                    .eq("conversationId", target.conversation().getId())
+                    .eq("type", CompanionMessageTypeEnum.HINT.getValue())
+                    .eq("hintLevel", state.effectiveLevel())));
             HintAnswer answer = assistantFactory.hintAssistant(credential, trace)
-                    .hint(systemPrompt, companionPrompts.hintMessage(state, snapshot, recentEvents, transcript))
+                    .hint(systemPrompt, companionPrompts.hintMessage(state, snapshot, recentEvents, transcript, given))
                     .content();
 
             HintTrackEnum track = answer.getTrack() == null ? state.track() : answer.getTrack();
@@ -546,8 +551,8 @@ public class CompanionServiceImpl implements CompanionService {
             vo.setMessage(answer.getMessage());
             vo.setCodeEdits(proposal);
             vo.setContextUsage(contextUsage(userId, target.conversation().getContextTokens(), false));
-            // 这一档说到头了：建议调到下一档
-            if (Boolean.TRUE.equals(answer.getExhausted())) {
+            // 这一档给过一条以后再要：说到头了，建议调到下一档
+            if (given >= 1) {
                 suggestion.offer(level + 1, "多说一点");
             }
             vo.setLevelSuggestion(suggestion.toVO().orElse(null));

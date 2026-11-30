@@ -69,10 +69,15 @@ class CompanionPromptsTest {
     void hintMessageNamesTheLevel() {
         HintState state = new HintState(HintTrackEnum.IDEA, 1, HintModeEnum.GUIDED);
 
-        String message = prompts.hintMessage(state, new CodeSnapshot(), "", "");
+        String message = prompts.hintMessage(state, new CodeSnapshot(), "", "", 0);
 
-        assertTrue(message.startsWith("【场景】用户点了「提示」，要一条「搭把手」以内的提示。"));
-        assertTrue(message.contains("exhausted"));
+        assertTrue(message.startsWith("【场景】用户点了「提示」，要一条「搭把手」以内的提示。这次只给第一步。"));
+        assertTrue(prompts.hintMessage(state, new CodeSnapshot(), "", "", 1).contains("这次给第二步"));
+        assertTrue(prompts.hintMessage(state, new CodeSnapshot(), "", "", 3).contains("两步都给过了"));
+        // 不插手不分步
+        String handsOff = prompts.hintMessage(new HintState(HintTrackEnum.IDEA, 0, HintModeEnum.GUIDED),
+                new CodeSnapshot(), "", "", 2);
+        assertTrue(handsOff.startsWith("【场景】用户点了「提示」，要一条「不插手」以内的提示。") && !handsOff.contains("第一步"));
     }
 
     @Test
