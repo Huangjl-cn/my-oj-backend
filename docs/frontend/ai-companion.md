@@ -15,9 +15,9 @@ GET /api/companion/session?questionId=题目ID
 | 字段 | 说明 |
 |---|---|
 | `conversationId` | 当前对话。`chat` / `hint` / `solution` / `compact` 都带上它 |
-| `hintLevel` / `effectiveLevel` | 提示档位 0-5（5 表示看过答案）/ 实际生效档位（有问必答模式下为 5） |
+| `hintLevel` / `effectiveLevel` | 提示档位 0-3（3 表示看过答案）/ 实际生效档位（有问必答模式下为 3） |
 | `hintMode` | `guided` 按档位 / `direct` 有问必答 |
-| `hintSteps` | 6 档的 `{level, title, description}`，下标即档位；界面展示 `title`，悬停展示 `description` |
+| `hintSteps` | 4 档的 `{level, title, description, codeScope}`，下标即档位：`description` 是会说到哪，`codeScope` 是能帮你改代码到哪 |
 | `canCallModel` | 为 `false` 时没配 Key，引导用户去设置（提交后的反应仍可用，会返回兜底话术） |
 | `mockMode` | 开发环境的模拟模式，回复是固定话术 |
 | `personaName` | 陪练的名字 |
@@ -64,10 +64,19 @@ GET /api/companion/trace?conversationId=...
 
 ## 三、提示档位
 
-档位表示陪练最多透露多少，由用户自己调；陪练判断用户是没思路还是代码有 bug，用户看不到这个方向。
+档位表示陪练最多透露多少、能对代码做什么，由用户自己调；陪练判断用户是没思路还是代码有 bug，用户看不到这个方向。
 
-- 档位选择器展示 0-4 档的 `title`，悬停显示 `description`；第 5 档「看答案」单独一个入口，点击时二次确认，走 `solution`。
-- 调档：`PUT /api/companion/level`，`{questionId, level: 0-4}`，只改档位，不生成内容。
+| 档位 | 会说到哪 | 能改代码 |
+|---|---|---|
+| 0 不插手 | 理清题意、解释报错 | 不改 |
+| 1 搭把手（新题默认） | 方向和关键，或问题在哪一块 | 修语法、加批注、搭框架（签名、空实现、调用、读写输入输出、调试打印） |
+| 2 手把手 | 算法和步骤，或反例、出错的行 | 再加：写用户点名的那部分实现（不限行数，不能整体替换） |
+| 3 看答案 | 完整参考代码 | 不限 |
+
+- 档位选择器展示 0-2 档；「看答案」单独一个入口，点击时二次确认，走 `solution`。
+- 调档：`PUT /api/companion/level`，`{questionId, level: 0-2}`，只改档位，不生成内容。
+- 一处修改改的是什么由后端按内容判断（修语法 / 批注 / 框架 / 解题逻辑），不看行数，越档的不采用。
+- 用户要的超出当前档位时（让鸭鸭写实现、改代码被拦下），聊天的 `done` 和提示的返回里带 `levelSuggestion: {level, title, reason}`：在回答下面放「调到 {title}」的按钮，`reason` 是要做的事（如「写解题逻辑」）。按钮调档后重发刚才那句（提示就再要一条）；`level` 为 3 时走「看答案」。只在当次回答里给，不存库。
 - 要一条提示：
 
 ```http
@@ -75,7 +84,7 @@ POST /api/companion/hint
 { "conversationId": "...", "snapshot": { ...见下文 } }
 ```
 
-按当前档位给一条提示，不改变档位。返回 `{messageId, hintLevel, stepTitle, message, codeEdits, contextUsage}`。
+按当前档位给一条提示，不改变档位；同一档里先轻后重，说到头了返回 `levelSuggestion` 建议调到下一档。返回 `{messageId, hintLevel, stepTitle, message, codeEdits, contextUsage, levelSuggestion}`。
 
 ## 四、提交后的反应
 
@@ -124,7 +133,7 @@ Accept: text/event-stream, application/json
 | `delta` | `{text}` | 回答正文片段，依次拼接 |
 | `edits` | 代码修改建议，见下文 | 回答里提出了修改时才有，在 `done` 之前 |
 | `notes` | 笔记提议（`NoteProposal` 数组），见「笔记」一节 | 只有聊天时，提议了新建或修改笔记才有，在 `done` 之前 |
-| `done` | `{messageId, hintLevel, contextUsage, compacted}` | 结束；`compacted` 为 true 表示这次回答前自动整理过记忆 |
+| `done` | `{messageId, hintLevel, contextUsage, compacted, levelSuggestion}` | 结束；`compacted` 为 true 表示这次回答前自动整理过记忆；`levelSuggestion` 见「提示档位」 |
 | `error` | `{code, message}` | 出错，之后流结束 |
 
 同一个用户同一时间只能有一个进行中的 AI 请求，返回 `42900` 时提示"上一条还在处理"。
@@ -232,7 +241,7 @@ POST /api/companion/note/reject  { "messageId": "...", "index": 0 }
 | `missing` | 笔记已经删了 | 不能应用（40400） |
 | `applied` | 已经应用过 | 重复应用直接返回那篇笔记，不会再建一篇 |
 
-应用返回 `{note, proposal, skipped}`：`note` 是写好的笔记（`NoteVO`），`proposal` 已标记 `applied`。拒绝返回标记了 `rejected` 的提议，已经应用过的不变。还没到「看答案」档位时，后端会拒绝把解法代码写进提议（照抄用户自己的代码不算）。
+应用返回 `{note, proposal, skipped}`：`note` 是写好的笔记（`NoteVO`），`proposal` 已标记 `applied`。拒绝返回标记了 `rejected` 的提议，已经应用过的不变。还没到「看答案」档位时，后端会拒绝把解题逻辑写进提议的代码块（框架和照抄用户自己的代码不算）。
 
 ## 七、记忆与上下文占用
 

@@ -161,6 +161,27 @@ public class TraceRecorder implements ChatModelListener {
         });
     }
 
+    /**
+     * 不是工具、但值得在轨迹里留一笔的检查（如提示附带的修改没采用），按工具那一类显示
+     */
+    public void recordCheck(String name, String input, String output) {
+        if (!enabled()) {
+            return;
+        }
+        safely("记录检查", () -> {
+            CompanionTraceStep step = new CompanionTraceStep();
+            step.setTurnId(turnId);
+            step.setConversationId(conversationId);
+            step.setKind(CompanionTraceStep.KIND_TOOL);
+            step.setName(StringUtils.left(name, 64));
+            step.setInput(clip(input));
+            step.setOutput(clip(output));
+            step.setStartTime(new Date());
+            step.setDurationMs(0);
+            store.saveStep(step);
+        });
+    }
+
     public void finish(Long messageId) {
         end(CompanionTraceTurn.STATUS_OK, messageId, null);
     }

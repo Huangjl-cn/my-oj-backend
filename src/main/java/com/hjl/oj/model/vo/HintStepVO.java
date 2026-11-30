@@ -19,12 +19,15 @@ public class HintStepVO implements Serializable {
     @Serial
     private static final long serialVersionUID = 1L;
 
-    @Schema(description = "档位 0-5")
+    @Schema(description = "档位 0-3（3 是看答案）")
     private Integer level;
 
-    @Schema(description = "名字，如「点关键」")
+    @Schema(description = "名字，如「搭把手」")
     private String title;
 
-    @Schema(description = "一句说明这一档会说到什么程度")
+    @Schema(description = "会说到哪，一句话")
     private String description;
+
+    @Schema(description = "能帮你改代码到哪，一句话")
+    private String codeScope;
 }

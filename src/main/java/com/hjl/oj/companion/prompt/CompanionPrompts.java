@@ -75,8 +75,12 @@ public class CompanionPrompts {
      */
     public String chatMessage(HintState state, CodeSnapshot snapshot, String recentEvents, CodeQuote quote,
                               String userText) {
-        String rewriteTool = state.editPermission() == EditPermission.UNRESTRICTED ? "，需要整体替换时调用 rewriteCode" : "";
-        return join(chatScene.apply(Map.<String, Object>of("rewriteTool", rewriteTool)).text(),
+        String codeTools = switch (state.editPermission()) {
+            case NONE -> "这一档不改代码";
+            case UNRESTRICTED -> "确实需要改代码时调用 editCode，需要整体替换时调用 rewriteCode";
+            default -> "确实需要改代码时调用 editCode";
+        };
+        return join(chatScene.apply(Map.<String, Object>of("codeTools", codeTools)).text(),
                 state.describe(),
                 recentEvents,
                 renderCode(snapshot),
@@ -85,7 +89,7 @@ public class CompanionPrompts {
     }
 
     public String hintMessage(HintState state, CodeSnapshot snapshot, String recentEvents, String transcript) {
-        return join(hintScene.apply(Map.<String, Object>of("level", state.effectiveLevel())).text(),
+        return join(hintScene.apply(Map.<String, Object>of("level", HintLadder.title(state.effectiveLevel()))).text(),
                 state.describe(),
                 recentEvents,
                 section("对话回顾", transcript),

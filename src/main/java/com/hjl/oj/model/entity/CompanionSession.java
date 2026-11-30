@@ -29,7 +29,7 @@ public class CompanionSession implements Serializable {
     private Long questionId;
 
     /**
-     * 提示档位 0-5，5 表示看过答案
+     * 提示档位 0-3：不插手 / 搭把手 / 手把手 / 看过答案（见 HintLadder）
      */
     private Integer hintLevel;
 

@@ -11,11 +11,13 @@ import com.hjl.oj.companion.assistant.CompanionAssistantFactory;
 import com.hjl.oj.companion.assistant.CompanionChatAssistant;
 import com.hjl.oj.companion.assistant.CompanionHintAssistant;
 import com.hjl.oj.companion.assistant.HintAnswer;
+import com.hjl.oj.companion.hint.HintLadder;
 import com.hjl.oj.companion.memory.MemoryCompactor;
 import com.hjl.oj.companion.memory.MysqlChatMemoryStore;
 import com.hjl.oj.companion.prompt.CompanionPrompts;
 import com.hjl.oj.companion.tool.CodeEditTools;
 import com.hjl.oj.companion.tool.CodeRewriteTools;
+import com.hjl.oj.companion.tool.LevelTools;
 import com.hjl.oj.companion.tool.NoteTools;
 import com.hjl.oj.companion.tool.SubmissionHistoryTools;
 import com.hjl.oj.companion.trace.TraceRecorder;
@@ -69,6 +71,7 @@ import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -137,7 +140,7 @@ class CompanionServiceImplTest {
         session.setId(9L);
         session.setUserId(USER_ID);
         session.setQuestionId(QUESTION_ID);
-        session.setHintLevel(0);
+        session.setHintLevel(HintLadder.DEFAULT_LEVEL);
         session.setHintTrack("idea");
         session.setActiveConversationId(CONVERSATION_ID);
         when(sessionService.getOrCreate(USER_ID, QUESTION_ID)).thenReturn(session);
@@ -169,8 +172,9 @@ class CompanionServiceImplTest {
 
         assertEquals(CONVERSATION_ID, vo.getConversationId());
         assertEquals(2, vo.getHintLevel());
-        assertEquals(List.of("只陪伴", "指方向", "点关键", "说方法", "给步骤", "看答案"),
+        assertEquals(List.of("不插手", "搭把手", "手把手", "看答案"),
                 vo.getHintSteps().stream().map(HintStepVO::getTitle).toList());
+        assertTrue(vo.getHintSteps().stream().noneMatch(step -> step.getCodeScope().isBlank()));
     }
 
     @Test
@@ -255,7 +259,8 @@ class CompanionServiceImplTest {
         CompanionHintVO vo = service.hint(user, request);
 
         assertEquals(2, vo.getHintLevel());
-        assertEquals("点关键", vo.getStepTitle());
+        assertEquals("手把手", vo.getStepTitle());
+        assertNull(vo.getLevelSuggestion());
         verify(sessionService, never()).updateHintState(anyLong(), anyInt(), any());
         verify(sessionService).updateHintTrack(9L, HintTrackEnum.BUG);
         ArgumentCaptor<CompanionMessage> saved = ArgumentCaptor.forClass(CompanionMessage.class);
@@ -267,10 +272,32 @@ class CompanionServiceImplTest {
     }
 
     @Test
-    void setLevelOnlyAcceptsZeroToFour() {
+    @SuppressWarnings("unchecked")
+    void aHintThatUsedUpItsLevelSuggestsTheNextOne() {
+        HintAnswer answer = new HintAnswer();
+        answer.setTrack(HintTrackEnum.IDEA);
+        answer.setMessage("换个角度：想想排好序以后，相邻的两个数有什么关系");
+        answer.setExhausted(true);
+        Result<HintAnswer> result = mock(Result.class);
+        when(result.content()).thenReturn(answer);
+        CompanionHintAssistant hintAssistant = mock(CompanionHintAssistant.class);
+        when(hintAssistant.hint(anyString(), anyString())).thenReturn(result);
+        when(assistantFactory.hintAssistant(any(), any())).thenReturn(hintAssistant);
+        when(prompts.hintMessage(any(), any(), anyString(), anyString())).thenReturn("prompt");
+        CompanionHintRequest request = new CompanionHintRequest();
+        request.setConversationId(CONVERSATION_ID);
+
+        CompanionHintVO vo = service.hint(user, request);
+
+        assertEquals(2, vo.getLevelSuggestion().getLevel());
+        assertEquals("手把手", vo.getLevelSuggestion().getTitle());
+    }
+
+    @Test
+    void setLevelOnlyAcceptsZeroToTwo() {
         CompanionLevelRequest request = new CompanionLevelRequest();
         request.setQuestionId(QUESTION_ID);
-        request.setLevel(5);
+        request.setLevel(HintLadder.SOLUTION_LEVEL);
 
         assertThrows(BusinessException.class, () -> service.setLevel(user, request));
 
@@ -329,27 +356,36 @@ class CompanionServiceImplTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void chatOffersRewriteToolOnlyAtUnrestrictedLevel() {
+    void chatOffersToolsByLevel() {
         CompanionChatAssistant chatAssistant = mock(CompanionChatAssistant.class);
         when(chatAssistant.chat(anyString(), anyString())).thenAnswer(invocation -> new CompletingTokenStream());
         when(assistantFactory.chatAssistant(any(), any(), any(), any())).thenReturn(chatAssistant);
         when(prompts.chatMessage(any(), any(), anyString(), any(), anyString())).thenReturn("prompt");
 
         service.chat(user, chatRequest());
+        session.setHintLevel(0);
+        service.chat(user, chatRequest());
         when(aiSettingService.getHintMode(USER_ID)).thenReturn(HintModeEnum.DIRECT);
         service.chat(user, chatRequest());
 
         ArgumentCaptor<List<Object>> tools = ArgumentCaptor.forClass(List.class);
-        verify(assistantFactory, times(2)).chatAssistant(any(), any(), tools.capture(), any());
-        List<Object> guided = tools.getAllValues().get(0);
-        List<Object> direct = tools.getAllValues().get(1);
-        assertTrue(guided.stream().anyMatch(SubmissionHistoryTools.class::isInstance));
-        assertTrue(guided.stream().anyMatch(CodeEditTools.class::isInstance));
-        assertFalse(guided.stream().anyMatch(CodeRewriteTools.class::isInstance));
+        verify(assistantFactory, times(3)).chatAssistant(any(), any(), tools.capture(), any());
+        List<Object> helping = tools.getAllValues().get(0);
+        List<Object> handsOff = tools.getAllValues().get(1);
+        List<Object> direct = tools.getAllValues().get(2);
+        assertTrue(helping.stream().anyMatch(SubmissionHistoryTools.class::isInstance));
+        assertTrue(helping.stream().anyMatch(CodeEditTools.class::isInstance));
+        assertFalse(helping.stream().anyMatch(CodeRewriteTools.class::isInstance));
+        assertTrue(helping.stream().anyMatch(LevelTools.class::isInstance));
+        assertTrue(helping.stream().anyMatch(NoteTools.class::isInstance));
+        // 不插手：不给改代码工具，但能请用户调档
+        assertFalse(handsOff.stream().anyMatch(CodeEditTools.class::isInstance));
+        assertTrue(handsOff.stream().anyMatch(LevelTools.class::isInstance));
+        // 有问必答等于看答案：能整体替换，不用调档
         assertTrue(direct.stream().anyMatch(CodeRewriteTools.class::isInstance));
-        assertTrue(guided.stream().anyMatch(NoteTools.class::isInstance));
+        assertFalse(direct.stream().anyMatch(LevelTools.class::isInstance));
         // 流式回答收尾：陪练的回答落库、上下文占用更新
-        verify(conversationService, times(2)).updateContextTokens(eq(CONVERSATION_ID), eq(1500));
+        verify(conversationService, times(3)).updateContextTokens(eq(CONVERSATION_ID), eq(1500));
     }
 
     @Test

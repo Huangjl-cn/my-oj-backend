@@ -3,6 +3,7 @@ package com.hjl.oj.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
+import com.hjl.oj.companion.hint.HintLadder;
 import com.hjl.oj.mapper.CompanionSessionMapper;
 import com.hjl.oj.model.entity.CompanionSession;
 import com.hjl.oj.model.enums.HintTrackEnum;
@@ -26,7 +27,7 @@ public class CompanionSessionServiceImpl extends ServiceImpl<CompanionSessionMap
         CompanionSession session = new CompanionSession();
         session.setUserId(userId);
         session.setQuestionId(questionId);
-        session.setHintLevel(0);
+        session.setHintLevel(HintLadder.DEFAULT_LEVEL);
         session.setHintTrack(HintTrackEnum.IDEA.getValue());
         try {
             this.save(session);

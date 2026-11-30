@@ -111,7 +111,7 @@ class CompanionAssistantWiringTest {
     @Test
     void mockChatCallsTheNoteToolAndAnswersAfterIt() throws Exception {
         ChatMemory memory = MessageWindowChatMemory.withMaxMessages(100);
-        NoteEditSession notes = new NoteEditSession(user(), 7L, "两数之和", 0, "", mock(NoteService.class));
+        NoteEditSession notes = new NoteEditSession(user(), 7L, "两数之和", 0, "", "java", mock(NoteService.class));
         NoteTools tools = new NoteTools(user(), 7L, mock(NoteService.class), notes, 4000);
         StringBuilder streamed = new StringBuilder();
         CompletableFuture<String> finished = new CompletableFuture<>();
@@ -138,7 +138,7 @@ class CompanionAssistantWiringTest {
 
     @Test
     void mockChatWithoutNoteWordsDoesNotCallTools() throws Exception {
-        NoteEditSession notes = new NoteEditSession(user(), 7L, "两数之和", 0, "", mock(NoteService.class));
+        NoteEditSession notes = new NoteEditSession(user(), 7L, "两数之和", 0, "", "java", mock(NoteService.class));
         CompletableFuture<String> finished = new CompletableFuture<>();
 
         factory.chatAssistant(credential, MessageWindowChatMemory.withMaxMessages(100),
@@ -158,7 +158,7 @@ class CompanionAssistantWiringTest {
     void theTraceRecorderSeesEveryModelCallAndTool() throws Exception {
         CompanionTraceService store = mock(CompanionTraceService.class);
         TraceRecorder trace = new TraceRecorder(store, 5L, 7L);
-        NoteEditSession notes = new NoteEditSession(user(), 7L, "两数之和", 0, "", mock(NoteService.class));
+        NoteEditSession notes = new NoteEditSession(user(), 7L, "两数之和", 0, "", "java", mock(NoteService.class));
         NoteTools tools = new NoteTools(user(), 7L, mock(NoteService.class), notes, 4000);
         CompletableFuture<String> finished = new CompletableFuture<>();
 

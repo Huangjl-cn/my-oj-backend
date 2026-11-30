@@ -21,7 +21,7 @@ public class CompanionHintVO implements Serializable {
     @Schema(description = "这条提示按哪一档给的")
     private Integer hintLevel;
 
-    @Schema(description = "这一档的名字，如「点关键」")
+    @Schema(description = "这一档的名字，如「搭把手」")
     private String stepTitle;
 
     private String message;
@@ -30,4 +30,7 @@ public class CompanionHintVO implements Serializable {
     private CodeEditProposal codeEdits;
 
     private ContextUsageVO contextUsage;
+
+    @Schema(description = "这一档能说的都说过了：建议调到下一档，没有为 null")
+    private LevelSuggestionVO levelSuggestion;
 }

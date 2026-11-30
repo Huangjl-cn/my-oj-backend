@@ -1,24 +1,40 @@
 package com.hjl.oj.companion.hint;
 
+import com.hjl.oj.companion.edit.EditKind;
 import lombok.Getter;
 
+import java.util.EnumSet;
+import java.util.Set;
+
 /**
- * 陪练修改用户代码的权限，随提示等级放开，由 CodeEditPolicy 强制执行。
+ * 陪练改用户代码的权限：每档允许哪几类修改，由 CodeEditPolicy 按修改内容强制执行。
  */
 @Getter
 public enum EditPermission {
 
-    SYNTAX_ONLY("只能修语法、编译错误这类很小的改动：每处只改一行且改动很少，或补一行缺失的 import / include"),
-    ANNOTATE("在只修语法的基础上，可以插入注释形式的批注，标出值得注意的地方（不改代码逻辑）"),
-    SMALL_CHANGE("在可以批注的基础上，每处最多改动 3 行有效代码"),
-    UNRESTRICTED("不限制，可以直接改好或整体替换");
+    NONE("不改代码", EnumSet.noneOf(EditKind.class)),
+
+    SKELETON("修语法、加批注、搭框架（函数签名、空实现、调用、读写输入输出、调试打印），不写解题逻辑",
+            EnumSet.of(EditKind.SYNTAX, EditKind.ANNOTATION, EditKind.SKELETON)),
+
+    IMPLEMENT("修语法、加批注、搭框架，并且可以写用户点名的那部分实现；不能整体替换",
+            EnumSet.allOf(EditKind.class)),
+
+    UNRESTRICTED("不限，可以整体替换", EnumSet.allOf(EditKind.class));
 
     /**
      * 写进提示词，让模型知道自己能改到什么程度
      */
     private final String description;
 
-    EditPermission(String description) {
+    private final Set<EditKind> allowed;
+
+    EditPermission(String description, Set<EditKind> allowed) {
         this.description = description;
+        this.allowed = allowed;
+    }
+
+    public boolean allows(EditKind kind) {
+        return allowed.contains(kind);
     }
 }

@@ -40,6 +40,9 @@ public class CompanionMessage implements Serializable {
      */
     private String type;
 
+    /**
+     * 提示、解法按哪一档给的，0-3（见 HintLadder）
+     */
     private Integer hintLevel;
 
     private String hintTrack;

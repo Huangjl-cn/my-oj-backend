@@ -17,7 +17,7 @@ public class CompanionHintStateVO implements Serializable {
 
     private Long questionId;
 
-    @Schema(description = "提示档位 0-5")
+    @Schema(description = "提示档位 0-3（3 是看过答案）")
     private Integer hintLevel;
 
     @Schema(description = "实际生效的档位")

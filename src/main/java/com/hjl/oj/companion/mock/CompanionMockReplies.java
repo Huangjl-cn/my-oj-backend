@@ -34,9 +34,16 @@ public class CompanionMockReplies implements MockReplyGenerator {
 
     static final String LIST_NOTES = "listNotesOnThisQuestion";
 
+    static final String SUGGEST_LEVEL = "suggestLevel";
+
     private static final String USER_SAID = "【用户说】";
 
     private static final Pattern WANTS_NEW_NOTE = Pattern.compile("整理|存|记下|写|新建|总结");
+
+    /**
+     * 让鸭鸭写代码：模拟模式下请用户调到「手把手」，用来跑通调档按钮
+     */
+    private static final Pattern WANTS_CODE = Pattern.compile("帮我写|写一下|写完|写出来");
 
     private static final String MOCK_NOTE = """
             ## 题目要点
@@ -61,7 +68,7 @@ public class CompanionMockReplies implements MockReplyGenerator {
                         + "\"message\":\"（模拟模式）结果出来了！接上真实模型后，我会根据你的提交认真说两句。\"}";
             }
             case CompanionPurpose.HINT -> "{\"track\":\"IDEA\",\"message\":\"（模拟模式）这是一条模拟提示。"
-                    + "设置 AI_MODE=live 并保存 DeepSeek Key 后，提示会针对你的代码来给。\",\"edits\":[]}";
+                    + "设置 AI_MODE=live 并保存 DeepSeek Key 后，提示会针对你的代码来给。\",\"edits\":[],\"exhausted\":false}";
             case CompanionPurpose.SOLUTION -> "（模拟模式）这里会先讲思路和复杂度，再给出参考代码：\n\n"
                     + "```\n// 模拟模式下没有真实的参考代码\n```\n\n最后说明和你原来写法的区别。";
             case CompanionPurpose.COMPACTION -> "## 解题进展\n（模拟模式）无\n\n## 已经给过的提示\n无\n\n## 代码演变\n无\n\n"
@@ -80,12 +87,14 @@ public class CompanionMockReplies implements MockReplyGenerator {
             return List.of();
         }
         String said = userSaid(user.singleText());
-        if (!said.contains("笔记")) {
-            return List.of();
-        }
         Set<String> tools = request.toolSpecifications() == null ? Set.of() : request.toolSpecifications().stream()
                 .map(ToolSpecification::name)
                 .collect(Collectors.toSet());
+        if (!said.contains("笔记")) {
+            return tools.contains(SUGGEST_LEVEL) && WANTS_CODE.matcher(said).find()
+                    ? List.of(call(SUGGEST_LEVEL, "{\"level\":\"手把手\",\"reason\":\"写这部分实现\"}"))
+                    : List.of();
+        }
         if (tools.contains(CREATE_NOTE) && WANTS_NEW_NOTE.matcher(said).find()) {
             Map<String, Object> arguments = new LinkedHashMap<>();
             arguments.put("title", "（模拟）这段对话的笔记");
@@ -101,6 +110,11 @@ public class CompanionMockReplies implements MockReplyGenerator {
     }
 
     private static String afterTool(ToolExecutionResultMessage result) {
+        if (SUGGEST_LEVEL.equals(result.toolName())) {
+            return result.text().startsWith("已经给用户放了")
+                    ? "（模拟模式）这个要调到「手把手」我才能写，点下面的按钮就行。"
+                    : "（模拟模式）" + result.text();
+        }
         if (CREATE_NOTE.equals(result.toolName())) {
             return result.text().startsWith("已记录")
                     ? "（模拟模式）我把这段对话整理成了一篇笔记，点下面的卡片预览一下，满意就点「接受」。"

@@ -13,7 +13,7 @@ import com.hjl.oj.model.enums.HintTrackEnum;
 public record HintState(HintTrackEnum track, int unlockedLevel, HintModeEnum mode) {
 
     /**
-     * 实际生效的档位：有问必答模式下视为第 5 级
+     * 实际生效的档位：有问必答模式下视为看答案
      */
     public int effectiveLevel() {
         return HintLadder.effectiveLevel(unlockedLevel, mode);
@@ -31,17 +31,16 @@ public record HintState(HintTrackEnum track, int unlockedLevel, HintModeEnum mod
      * 写进用户消息的「当前提示状态」
      */
     public String describe() {
-        int level = effectiveLevel();
-        HintStep step = HintLadder.step(level);
+        HintStep step = HintLadder.step(effectiveLevel());
         StringBuilder text = new StringBuilder("【当前提示状态】\n");
-        text.append("- 方向：").append(track.getText()).append("（").append(track.name()).append("）\n");
         if (mode == HintModeEnum.DIRECT) {
-            text.append("- 用户开启了「有问必答」，按第 5 级处理，不必循序渐进\n");
+            text.append("- 用户开了「有问必答」，按「看答案」处理\n");
         } else {
-            text.append("- 档位：第 ").append(level).append(" 级「").append(step.title()).append("」\n");
+            text.append("- 档位：「").append(step.title()).append("」\n");
         }
-        text.append("- 本级最多透露：").append(step.rule(track)).append("\n");
-        text.append("- 改代码权限：").append(editPermission().getDescription()).append("\n");
+        text.append("- 方向：").append(track.getText()).append("（").append(track.name()).append("）\n");
+        text.append("- 最多说到：").append(step.rule(track)).append("\n");
+        text.append("- 改代码：").append(editPermission().getDescription()).append("\n");
         return text.toString();
     }
 }

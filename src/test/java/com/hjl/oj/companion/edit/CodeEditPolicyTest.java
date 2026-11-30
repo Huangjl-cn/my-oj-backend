@@ -3,78 +3,64 @@ package com.hjl.oj.companion.edit;
 import com.hjl.oj.companion.hint.EditPermission;
 import org.junit.jupiter.api.Test;
 
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CodeEditPolicyTest {
 
     private static final String JAVA = "java";
 
+    private static final String MAIN = "public static void main(String[] args) {";
+
+    private static final String FUNCTION = "static long solve(int a, int b) {\n    return 0L;\n}\n\n" + MAIN;
+
+    private static final String BODY = "return 0L;";
+
+    private static final String SOLUTION = "long sum = (long) a + b;\nfor (int i = 0; i < 3; i++) {\n    sum += i;\n}\n"
+            + "return sum;";
+
     @Test
-    void syntaxOnlyAllowsTinySingleLineFix() {
-        assertTrue(CodeEditPolicy.check("int a = 1", "int a = 1;", EditPermission.SYNTAX_ONLY, JAVA).isEmpty());
-        assertTrue(CodeEditPolicy.check("Sytem.out.println(a);", "System.out.println(a);",
-                EditPermission.SYNTAX_ONLY, JAVA).isEmpty());
+    void handsOffChangesNothing() {
+        Optional<CodeEditPolicy.Rejection> rejection = check(MAIN, FUNCTION, EditPermission.NONE);
+
+        assertEquals(1, rejection.orElseThrow().requiredLevel());
+        assertTrue(rejection.get().reason().contains("「搭把手」"));
+        assertTrue(check("int a = 1", "int a = 1;", EditPermission.NONE).isPresent());
     }
 
     @Test
-    void syntaxOnlyAllowsAddingMissingImport() {
-        assertTrue(CodeEditPolicy.check("public class Main {", "import java.util.*;\npublic class Main {",
-                EditPermission.SYNTAX_ONLY, JAVA).isEmpty());
+    void helpingOutBuildsTheSkeletonButWritesNoLogic() {
+        assertTrue(check(MAIN, FUNCTION, EditPermission.SKELETON).isEmpty());
+        assertTrue(check("int a = 1", "int a = 1;", EditPermission.SKELETON).isEmpty());
+        assertTrue(check(MAIN, "// 先想想 a + b 会不会溢出\n" + MAIN, EditPermission.SKELETON).isEmpty());
+
+        CodeEditPolicy.Rejection rejection = check(BODY, SOLUTION, EditPermission.SKELETON).orElseThrow();
+        assertEquals(2, rejection.requiredLevel());
+        assertEquals("写解题逻辑", rejection.need());
+        assertTrue(rejection.reason().contains("long sum = (long) a + b;") && rejection.reason().contains("「手把手」"));
     }
 
     @Test
-    void syntaxOnlyRejectsNewLogic() {
-        String old = "return -1;";
-        String rewritten = "Map<Integer, Integer> seen = new HashMap<>();\nfor (int i = 0; i < n; i++) {\n"
-                + "    if (seen.containsKey(target - nums[i])) return i;\n}\nreturn -1;";
-
-        assertTrue(CodeEditPolicy.check(old, rewritten, EditPermission.SYNTAX_ONLY, JAVA).isPresent());
-        assertTrue(CodeEditPolicy.check("if (a > b) {", "if (a >= b && seen.contains(a)) {",
-                EditPermission.SYNTAX_ONLY, JAVA).isPresent());
+    void handHoldingWritesTheNamedPartHoweverLong() {
+        StringBuilder longBody = new StringBuilder();
+        for (int i = 0; i < 40; i++) {
+            longBody.append("if (a > ").append(i).append(") {\n    a -= ").append(i).append(";\n}\n");
+        }
+        assertTrue(check(BODY, SOLUTION, EditPermission.IMPLEMENT).isEmpty());
+        assertTrue(check(BODY, longBody + BODY, EditPermission.IMPLEMENT).isEmpty());
     }
 
     @Test
-    void annotationsNeedAnnotateLevel() {
-        String old = "for (int i = 1; i < n; i++) {";
-        String annotated = "// 这里从 1 开始，会漏掉第一个元素\nfor (int i = 1; i < n; i++) {";
+    void hugeEditsNeedTheAnswerLevel() {
+        String huge = "x = 1;\n".repeat(CodeEditPolicy.MAX_DIFF_LINES + 1);
 
-        assertTrue(CodeEditPolicy.check(old, annotated, EditPermission.SYNTAX_ONLY, JAVA).isPresent());
-        assertTrue(CodeEditPolicy.check(old, annotated, EditPermission.ANNOTATE, JAVA).isEmpty());
+        assertEquals(3, check(BODY, huge, EditPermission.IMPLEMENT).orElseThrow().requiredLevel());
+        assertTrue(check(BODY, huge, EditPermission.UNRESTRICTED).isEmpty());
     }
 
-    @Test
-    void trailingCommentOnUnchangedCodeCountsAsAnnotation() {
-        String old = "int mid = (left + right) / 2;";
-        String annotated = "int mid = (left + right) / 2; // left + right 可能溢出";
-
-        assertTrue(CodeEditPolicy.check(old, annotated, EditPermission.ANNOTATE, JAVA).isEmpty());
-    }
-
-    @Test
-    void pythonHashIsCommentButCppIncludeIsCode() {
-        assertTrue(CodeEditPolicy.check("x = 1", "# 先想想 x 的含义\nx = 1", EditPermission.ANNOTATE, "python").isEmpty());
-        assertTrue(CodeEditPolicy.isComment("# note", "python"));
-        assertTrue(!CodeEditPolicy.isComment("#include <vector>", "cpp"));
-    }
-
-    @Test
-    void smallChangeAllowsUpToThreeLines() {
-        String old = "a\nb\nc";
-        String threeChanged = "a1\nb1\nc1";
-        String fourAdded = "a\nb\nc\nd\ne\nf\ng";
-
-        assertTrue(CodeEditPolicy.check(old, threeChanged, EditPermission.SMALL_CHANGE, JAVA).isEmpty());
-        assertTrue(CodeEditPolicy.check(old, fourAdded, EditPermission.SMALL_CHANGE, JAVA).isPresent());
-    }
-
-    @Test
-    void indentationOnlyChangesAreIgnored() {
-        assertTrue(CodeEditPolicy.check("  return x;", "    return x;", EditPermission.SYNTAX_ONLY, JAVA).isEmpty());
-    }
-
-    @Test
-    void unrestrictedAllowsAnything() {
-        assertTrue(CodeEditPolicy.check("a", "completely\nnew\ncode\nhere\nwith\nmany\nlines",
-                EditPermission.UNRESTRICTED, JAVA).isEmpty());
+    private static Optional<CodeEditPolicy.Rejection> check(String oldText, String newText, EditPermission permission) {
+        return CodeEditPolicy.check(oldText, newText, permission, JAVA, oldText, newText);
     }
 }

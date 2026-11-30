@@ -21,7 +21,7 @@ public class CompanionSessionVO implements Serializable {
     @Schema(description = "当前对话 id，聊天、提示、看答案、整理记忆都带上它")
     private Long conversationId;
 
-    @Schema(description = "提示档位 0-5，5 表示看过答案")
+    @Schema(description = "提示档位 0-3，3 表示看过答案")
     private Integer hintLevel;
 
     @Schema(description = "实际生效的档位：有问必答模式下为 5")
@@ -30,7 +30,7 @@ public class CompanionSessionVO implements Serializable {
     @Schema(description = "提示模式 guided / direct")
     private String hintMode;
 
-    @Schema(description = "各档位的名字和说明，下标即档位（0-5）")
+    @Schema(description = "各档位的名字和说明，下标即档位（0-3）")
     private List<HintStepVO> hintSteps;
 
     @Schema(description = "能否调用模型：没配 Key 时为 false，前端引导用户去配置")
