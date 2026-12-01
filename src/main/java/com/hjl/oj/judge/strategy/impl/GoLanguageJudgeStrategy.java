@@ -1,7 +1,6 @@
 package com.hjl.oj.judge.strategy.impl;
 
 import com.hjl.oj.judge.strategy.LanguageJudgeStrategy;
-import com.hjl.oj.judge.strategy.model.JudgeContext;
 import com.hjl.oj.model.enums.QuestionSubmitLanguageEnum;
 import org.springframework.stereotype.Component;
 
@@ -19,7 +18,7 @@ public class GoLanguageJudgeStrategy extends AbstractJudgeStrategy implements La
     }
 
     @Override
-    protected long additionalMemoryLimit(JudgeContext judgeContext) {
+    protected long additionalMemoryLimit() {
         return ADDITIONAL_MEMORY_KB;
     }
 }

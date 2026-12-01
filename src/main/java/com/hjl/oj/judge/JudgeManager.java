@@ -85,6 +85,13 @@ public class JudgeManager {
     /**
      * 查表获取策略；构造时所有语言都已铺底，所以不会返回 null
      */
+    /**
+     * 交给沙箱的 CPU 时间上限：题目时间限制加上语言补偿
+     */
+    long sandboxTimeLimit(QuestionSubmitLanguageEnum language, long questionTimeLimit) {
+        return resolveStrategy(language).timeLimitWithAllowance(questionTimeLimit);
+    }
+
     JudgeStrategy resolveStrategy(QuestionSubmitLanguageEnum language) {
         return strategyRegistry.get(language);
     }

@@ -35,11 +35,11 @@ public abstract class AbstractJudgeStrategy implements JudgeStrategy {
 
         JudgeConfig judgeConfig = JSONUtil.toBean(
                 judgeContext.getQuestion().getJudgeConfig(), JudgeConfig.class);
-        if (memory > judgeConfig.getMemoryLimit() + additionalMemoryLimit(judgeContext)) {
+        if (memory > judgeConfig.getMemoryLimit() + additionalMemoryLimit()) {
             result.setMessage(JudgeInfoMessageEnum.MEMORY_LIMIT_EXCEEDED.getValue());
             return result;
         }
-        if (time > judgeConfig.getTimeLimit() + additionalTimeLimit(judgeContext)) {
+        if (time > timeLimitWithAllowance(judgeConfig.getTimeLimit())) {
             result.setMessage(JudgeInfoMessageEnum.TIME_LIMIT_EXCEEDED.getValue());
             return result;
         }
@@ -48,17 +48,22 @@ public abstract class AbstractJudgeStrategy implements JudgeStrategy {
         return result;
     }
 
+    @Override
+    public final long timeLimitWithAllowance(long timeLimit) {
+        return timeLimit + additionalTimeLimit();
+    }
+
     /**
      * 子类仅在语言确实需要额外时间补偿时覆盖。
      */
-    protected long additionalTimeLimit(JudgeContext judgeContext) {
+    protected long additionalTimeLimit() {
         return 0L;
     }
 
     /**
      * 子类仅在语言运行时确实需要额外内存补偿时覆盖，单位为 KB。
      */
-    protected long additionalMemoryLimit(JudgeContext judgeContext) {
+    protected long additionalMemoryLimit() {
         return 0L;
     }
 

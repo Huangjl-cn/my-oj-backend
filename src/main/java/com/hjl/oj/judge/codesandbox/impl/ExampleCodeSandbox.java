@@ -19,10 +19,10 @@ public class ExampleCodeSandbox implements CodeSandbox {
     @Override
     public ExecuteCodeResponse executeCode(ExecuteCodeRequest executeCodeRequest) {
         List<String> outputList = executeCodeRequest.getCases().stream()
-                .map(ExecuteCaseRequest::getArgs)
-                .map(args -> args.isEmpty() ? "" : args.getFirst())
+                .map(ExecuteCaseRequest::getInput)
+                .map(input -> input == null ? "" : input.lines().findFirst().orElse(""))
                 .toList();
-        //只是填写返回值，为了跑通逻辑
+        // 只是把每个用例输入的第一行当输出，为了跑通流程
         ExecuteCodeResponse executeCodeResponse = new ExecuteCodeResponse();
         executeCodeResponse.setOutputList(outputList);
         executeCodeResponse.setMessage("测试执行成功");

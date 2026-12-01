@@ -94,7 +94,7 @@ public final class EditClassifier {
             "Scanner|\\.next(?:Int|Long|Double|Line|Boolean)?\\s*\\(|readLine|readline|readFileSync|"
                     + "parse(?:Int|Long|Double|Float)|Integer\\.valueOf|Long\\.valueOf|\\binput\\s*\\(|sys\\.stdin|\\bcin\\b|"
                     + "scanf|getline|fmt\\.F?[Ss]can|bufio\\.|os\\.Stdin|process\\.stdin|BufferedReader|InputStreamReader|"
-                    + "StreamTokenizer|sync_with_stdio|cin\\.tie|JSON\\.(?:fromJson|parse)|json\\.loads|new\\s+Gson|"
+                    + "ReadBytes|ReadString|StreamTokenizer|sync_with_stdio|cin\\.tie|JSON\\.(?:fromJson|parse)|json\\.loads|new\\s+Gson|"
                     + "\\bstoi\\b|\\bstoll\\b|\\batoi\\b|strconv\\.Atoi");
 
     private static final Pattern PRINT = Pattern.compile(

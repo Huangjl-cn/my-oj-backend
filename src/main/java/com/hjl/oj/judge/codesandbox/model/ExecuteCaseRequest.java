@@ -5,10 +5,8 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
-import java.util.List;
-
 /**
- * 一次程序运行使用的独立参数列表。
+ * 一次程序运行：input 原样作为程序的标准输入。
  */
 @Data
 @Builder
@@ -16,5 +14,5 @@ import java.util.List;
 @AllArgsConstructor
 public class ExecuteCaseRequest {
 
-    private List<String> args;
+    private String input;
 }

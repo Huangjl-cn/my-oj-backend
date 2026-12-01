@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.ArgumentMatchers.any;
@@ -43,6 +44,18 @@ class JudgeManagerTest {
         assertSame(goStrategy, judgeManager.resolveStrategy(QuestionSubmitLanguageEnum.GOLANG));
         assertSame(pythonStrategy, judgeManager.resolveStrategy(QuestionSubmitLanguageEnum.PYTHON));
         assertSame(javaScriptStrategy, judgeManager.resolveStrategy(QuestionSubmitLanguageEnum.JAVASCRIPT));
+    }
+
+    @Test
+    void sandboxTimeLimitAddsTheLanguageAllowance() {
+        JudgeManager judgeManager = new JudgeManager(new DefaultJudgeStrategy(),
+                List.of(new JavaLanguageJudgeStrategy(), new CPlusPlusLanguageJudgeStrategy()),
+                mock(JudgeOutputComparator.class));
+
+        assertEquals(3000L, judgeManager.sandboxTimeLimit(QuestionSubmitLanguageEnum.JAVA, 1000L));
+        assertEquals(1000L, judgeManager.sandboxTimeLimit(QuestionSubmitLanguageEnum.CPLUSPLUS, 1000L));
+        // 没有专门策略的语言用默认策略，不加补偿
+        assertEquals(1000L, judgeManager.sandboxTimeLimit(QuestionSubmitLanguageEnum.GOLANG, 1000L));
     }
 
     @Test

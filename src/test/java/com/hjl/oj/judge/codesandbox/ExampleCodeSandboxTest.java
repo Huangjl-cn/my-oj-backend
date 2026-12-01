@@ -18,7 +18,7 @@ class ExampleCodeSandboxTest {
         ExecuteCodeRequest request = ExecuteCodeRequest.builder()
                 .code("class Main {}")
                 .language("java")
-                .cases(List.of(ExecuteCaseRequest.builder().args(List.of("1")).build()))
+                .cases(List.of(ExecuteCaseRequest.builder().input("1\n").build()))
                 .build();
 
         ExecuteCodeResponse response = new ExampleCodeSandbox().executeCode(request);
