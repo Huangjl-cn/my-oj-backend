@@ -4,7 +4,8 @@
 # 用 root 在服务器上执行，先用 --check 看一遍（只检查，不改任何东西）：
 #   sudo bash setup-server.sh --check
 #   sudo bash setup-server.sh --nginx-conf <前端仓库>/deploy/oj-frontend/nginx.conf
-#   sudo bash setup-server.sh --sandbox     # 已经准备过的服务器：只更新 deploy.sh，并开通沙箱的自动部署
+#   sudo bash setup-server.sh --sandbox     # 已经准备过的服务器：只更新 deploy.sh，开通沙箱的自动部署，
+#                                           # 并给沙箱仓库生成一把只能部署沙箱的钥匙
 #
 # 会做的事（可以重复执行，做过的步骤会跳过）：
 #   1. 检查 docker、compose 和 .env 里的变量；新的 compose 文件和 nginx.conf 先校验，再给你看改了什么
@@ -30,6 +31,8 @@ readonly DEPLOY_USER=deploy
 readonly INSTALL_DIR=/opt/my-oj-deploy
 readonly CONFIG_FILE=/etc/my-oj-deploy.conf
 readonly KEY_COMMENT=my-oj-github-deploy
+# 沙箱仓库自己的钥匙（注释里不能包含上面那个，换主钥匙时按注释过滤 authorized_keys）
+readonly SANDBOX_KEY_COMMENT=my-oj-sandbox-actions
 readonly FRONTEND_CONTAINER=my-oj-frontend
 readonly BACKEND_CONTAINER=my-oj-backend
 readonly SANDBOX_DIR=/opt/oj-code-sandbox
@@ -65,7 +68,7 @@ usage() {
   --dir <目录>         my-oj 目录（默认从正在运行的容器自动找）
   --host <IP或域名>    GitHub 连服务器用的地址（默认从阿里云元数据读公网 IP，读不到会问你）
   --sandbox            只更新 deploy.sh 并开通沙箱的自动部署（服务器已经按完整流程准备过）
-  --rotate-key         重新生成部署钥匙（旧钥匙立即失效，要把新私钥重新贴到 GitHub）
+  --rotate-key         重新生成部署钥匙（旧钥匙立即失效，要把新私钥重新贴到 GitHub）；和 --sandbox 一起用时只换沙箱仓库的钥匙
   --yes                不再逐项确认
 EOF
 }
@@ -355,15 +358,53 @@ prepare_sandbox() {
     say "沙箱自动部署已开通：部署账号能放新版本、切换 current，只能 sudo 重启 $SANDBOX_SERVICE（规则在 $SUDOERS_FILE）"
 }
 
-# 已经按完整流程准备过的服务器：只换 deploy.sh、开通沙箱的自动部署
+# 沙箱仓库自己的部署钥匙：authorized_keys 里限定成 deploy.sh --only sandbox，只能部署、回滚沙箱
+setup_sandbox_key() {
+    local home ssh_dir auth tmp
+    home=$(getent passwd "$DEPLOY_USER" | cut -d: -f6)
+    ssh_dir=$home/.ssh
+    auth=$ssh_dir/authorized_keys
+    if grep -qs "$SANDBOX_KEY_COMMENT" "$auth" && ! $ROTATE_KEY; then
+        say "沙箱仓库的部署钥匙已经配置过（要换新钥匙，加 --rotate-key 重新运行）"
+        return
+    fi
+    tmp=$(mktemp -d)
+    chmod 700 "$tmp"
+    ssh-keygen -q -t ed25519 -N '' -C "$SANDBOX_KEY_COMMENT" -f "$tmp/key"
+    {
+        if [[ -f $auth ]]; then
+            grep -v "$SANDBOX_KEY_COMMENT" "$auth" || true
+        fi
+        printf 'command="%s --only sandbox",restrict %s\n' "$INSTALL_DIR/deploy.sh" "$(cat "$tmp/key.pub")"
+    } >"$tmp/authorized_keys"
+    install -d -m 755 -o root -g root "$ssh_dir"
+    install -m 644 -o root -g root "$tmp/authorized_keys" "$auth"
+    if command -v restorecon >/dev/null; then
+        restorecon -R "$ssh_dir" || true
+    fi
+    PRIVATE_KEY=$(cat "$tmp/key")
+    rm -rf -- "$tmp"
+    say "给沙箱仓库生成了部署钥匙，只能部署、回滚沙箱"
+}
+
+# 已经按完整流程准备过的服务器：只换 deploy.sh、开通沙箱的自动部署、给沙箱仓库一把自己的钥匙
 run_sandbox_setup() {
+    local host port
     id "$DEPLOY_USER" >/dev/null 2>&1 && [[ -f $CONFIG_FILE ]] ||
         die "这台服务器还没按完整流程准备过，先不带 --sandbox 运行一次"
+    sandbox_installed || die "没装沙箱（$SANDBOX_DIR 和 $SANDBOX_SERVICE 服务），先按沙箱仓库的部署手册装一次"
+    host=${PUBLIC_HOST:-$(detect_public_ip)}
+    while [[ -z $host ]]; do
+        read -r -p "读不到公网 IP，请输入服务器公网 IP（阿里云控制台的实例列表里有）：" host
+    done
+    port=$(detect_ssh_port)
     install_script
     prepare_sandbox
+    setup_sandbox_key
     say "用部署账号试运行一次 deploy.sh status"
     runuser -u "$DEPLOY_USER" -- "$INSTALL_DIR/deploy.sh" status
-    say "好了。沙箱仓库合进 master 后，Actions 里批准 production 就会部署沙箱。"
+    print_secrets "$host" "$port" "沙箱仓库"
+    say "好了。把上面的值填进沙箱仓库后，合进 master、在 Actions 里批准 production 就会部署沙箱。"
 }
 
 record_backend() {
@@ -484,9 +525,9 @@ check_sshd_access() {
 }
 
 print_secrets() {
-    local host=$1 port=$2 prefix file
+    local host=$1 port=$2 repos=${3:-前端、后端两个仓库} prefix file
     if [[ $port == 22 ]]; then prefix=$host; else prefix="[$host]:$port"; fi
-    printf '\n\033[1;36m%s\033[0m\n' "======== 把下面的值填进 GitHub（前端、后端两个仓库的 production 环境）========"
+    printf '\n\033[1;36m%s\033[0m\n' "======== 把下面的值填进 GitHub（${repos}的 production 环境）========"
     printf '\nDEPLOY_HOST\n%s\n' "$host"
     printf '\nDEPLOY_PORT\n%s\n' "$port"
     printf '\nDEPLOY_KNOWN_HOSTS（多行，整段复制）\n'

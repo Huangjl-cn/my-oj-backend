@@ -15,6 +15,8 @@
 #   rollback frontend|backend|sandbox   切回上一个版本
 #   status                      显示当前版本和最近的部署记录
 #
+# 沙箱仓库用自己的钥匙，authorized_keys 里写的是 deploy.sh --only sandbox：这把钥匙只能部署、回滚沙箱和看状态。
+#
 # 仓库是公开的，GitHub Actions 的日志所有人都能看到：脚本输出只写版本号和步骤，
 # 不输出容器日志、配置内容和任何秘密；排查用的容器日志只写进服务器上的部署日志（.deploy/deploy.log）。
 
@@ -610,7 +612,13 @@ show_status() {
 
 main() {
     local -a args
-    local arg
+    local arg only=""
+    # --only 只能写在 authorized_keys 的 command= 里（钥匙持有人改不了），不从 SSH_ORIGINAL_COMMAND 读
+    if [[ ${1:-} == --only ]]; then
+        only=${2:-}
+        [[ $only == sandbox ]] || usage
+        shift 2
+    fi
     if [[ -n ${SSH_ORIGINAL_COMMAND+x} ]]; then
         read -r -a args <<<"$SSH_ORIGINAL_COMMAND"
     else
@@ -620,6 +628,9 @@ main() {
     for arg in "${args[@]}"; do
         [[ $arg =~ ^[a-z0-9-]{1,40}$ ]] || usage
     done
+    if [[ -n $only && ${args[0]} != status && ${args[0]} != "$only" && "${args[*]}" != "rollback $only" ]]; then
+        fail "这把钥匙只能部署和回滚 $only"
+    fi
     [[ $(id -u) -ne 0 ]] || fail "不要用 root 执行，请用：sudo -u deploy $0 ${args[*]}"
     [[ -d $STATE_DIR ]] || fail "没有 $STATE_DIR（先在服务器上运行 setup-server.sh）"
     mkdir -p -- "$FRONTEND_STATE" "$BACKEND_STATE" "$SANDBOX_STATE"
