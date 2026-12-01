@@ -9,6 +9,7 @@ import com.hjl.oj.model.dto.question.JudgeConfig;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.enums.ExecuteStatusEnum;
 import com.hjl.oj.model.enums.JudgeInfoMessageEnum;
+import com.hjl.oj.service.QuestionJudgeCaseService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -46,8 +47,11 @@ class JudgeStrategyTest {
         // 第 1 个用例的输出加上出错的第 2 个用例的输出
         context.setOutputList(List.of("[0,1]", ""));
 
+        JudgeInfo timeout = new DefaultJudgeStrategy().evaluate(context);
         assertEquals("Time Limit Exceeded\n用例: 2\n输入:\n[1,2]\n3\n详情:\nCPU time exceeded 3000 ms",
-                new DefaultJudgeStrategy().evaluate(context).getMessage());
+                timeout.getMessage());
+        assertEquals(2, timeout.getCaseIndex());
+        assertEquals(QuestionJudgeCaseService.fingerprint("[1,2]\n3", "0"), timeout.getCaseHash());
 
         context.getJudgeInfo().setMessage("Runtime Error");
         context.setOutputList(List.of());

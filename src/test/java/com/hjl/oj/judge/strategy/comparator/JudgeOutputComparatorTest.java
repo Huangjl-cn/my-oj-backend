@@ -8,6 +8,7 @@ import com.hjl.oj.model.dto.question.JudgeCaseConfig;
 import com.hjl.oj.model.dto.question.JudgeValueDefinition;
 import com.hjl.oj.model.enums.JudgeInfoMessageEnum;
 import com.hjl.oj.service.JudgeCaseDataService;
+import com.hjl.oj.service.QuestionJudgeCaseService;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -64,6 +65,17 @@ class JudgeOutputComparatorTest {
     }
 
     @Test
+    void wrongAnswerRecordsWhichCaseFailed() {
+        JudgeContext context = context("INTEGER", List.of(judgeCase("1", 3), judgeCase("5", 11)), List.of("3", "12"));
+
+        JudgeInfo result = comparator.compare(context, acceptedInfo());
+
+        assertEquals(2, result.getCaseIndex());
+        assertEquals(QuestionJudgeCaseService.fingerprint("5", "11"), result.getCaseHash());
+        assertFalse(result.getCaseTruncated());
+    }
+
+    @Test
     void largeInputsAreClippedInTheMessage() {
         String bigInput = "[" + "1,".repeat(5000) + "1]";
         JudgeContext context = context("INTEGER", List.of(judgeCase(bigInput, 1)), List.of("2"));
@@ -72,6 +84,7 @@ class JudgeOutputComparatorTest {
 
         assertTrue(message.contains("…（共 " + bigInput.length() + " 个字符）"));
         assertTrue(message.length() < 1200);
+        assertTrue(comparator.compare(context, acceptedInfo()).getCaseTruncated());
     }
 
     private JudgeContext context(String outputType, List<JudgeTestCase> cases, List<String> outputList) {

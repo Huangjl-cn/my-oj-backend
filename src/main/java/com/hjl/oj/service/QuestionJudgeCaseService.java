@@ -4,7 +4,9 @@ import com.baomidou.mybatisplus.spring.service.IService;
 import com.hjl.oj.model.dto.question.JudgeCaseConfig;
 import com.hjl.oj.model.dto.question.QuestionJudgeCaseSaveRequest;
 import com.hjl.oj.model.entity.QuestionJudgeCase;
+import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
 import com.hjl.oj.model.vo.QuestionJudgeCaseVO;
+import com.hjl.oj.model.vo.QuestionSubmitCaseVO;
 
 import java.util.List;
 
@@ -58,6 +60,27 @@ public interface QuestionJudgeCaseService extends IService<QuestionJudgeCase> {
      * 执行 plan 算出来的增删改（在调用方的事务里）
      */
     void apply(long questionId, SavePlan plan);
+
+    /**
+     * 一次提交出错的用例的全文。用例删了、判题信息里没记下用例时抛 NOT_FOUND；
+     * 判题之后内容改过的照样返回，changed 为 true
+     */
+    QuestionSubmitCaseVO getSubmissionCase(long questionId, JudgeInfo judgeInfo);
+
+    /**
+     * 用例内容指纹：输入和预期输出原文的 SHA-256 前 16 位，判题时记下，之后对比就知道用例改过没有
+     */
+    static String fingerprint(String input, String expectedOutput) {
+        try {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            digest.update(input.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            digest.update((byte) 0);
+            digest.update(expectedOutput.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(digest.digest()).substring(0, 16);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
 
     /**
      * 统一换行符，去掉末尾的换行

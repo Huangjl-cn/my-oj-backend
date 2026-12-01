@@ -34,7 +34,7 @@ public abstract class AbstractJudgeStrategy implements JudgeStrategy {
             String sandboxMessage = executeInfo == null ? null : executeInfo.getMessage();
             String message = StringUtils.defaultIfBlank(sandboxMessage, executionFailure.getValue());
             if (executionFailure == JudgeInfoMessageEnum.RUNTIME_ERROR) {
-                message = withFailedCase(message, judgeContext);
+                message = withFailedCase(message, judgeContext, result);
             }
             result.setMessage(message);
             return result;
@@ -59,13 +59,14 @@ public abstract class AbstractJudgeStrategy implements JudgeStrategy {
      * 运行出错、超时、内存超限、输出超限：沙箱在第一个出错的用例停下，它的输出是 outputList 的最后一个，
      * 在结论和诊断之间写上是第几个用例和它的输入（大用例只给开头）
      */
-    private static String withFailedCase(String message, JudgeContext judgeContext) {
+    private static String withFailedCase(String message, JudgeContext judgeContext, JudgeInfo result) {
         List<JudgeTestCase> judgeCases = judgeContext.getJudgeCases();
         if (judgeCases == null || judgeCases.isEmpty()) {
             return message;
         }
         int outputs = judgeContext.getOutputList() == null ? 0 : judgeContext.getOutputList().size();
         int index = Math.max(0, Math.min(outputs, judgeCases.size()) - 1);
+        JudgeOutputComparator.recordFailedCase(result, index, judgeCases.get(index));
         String verdict = StringUtils.substringBefore(message, "\n");
         String detail = StringUtils.substringAfter(message, "\n").strip();
         return verdict + "\n用例: " + (index + 1)

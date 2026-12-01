@@ -10,7 +10,9 @@ import com.hjl.oj.model.dto.question.JudgeCaseConfig;
 import com.hjl.oj.model.dto.question.QuestionJudgeCaseSaveRequest;
 import com.hjl.oj.model.entity.QuestionJudgeCase;
 import com.hjl.oj.model.enums.JudgeCaseSourceEnum;
+import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
 import com.hjl.oj.model.vo.QuestionJudgeCaseVO;
+import com.hjl.oj.model.vo.QuestionSubmitCaseVO;
 import com.hjl.oj.service.JudgeCaseDataService;
 import com.hjl.oj.service.QuestionJudgeCaseService;
 import jakarta.annotation.Resource;
@@ -22,6 +24,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 @Service
@@ -142,6 +145,31 @@ public class QuestionJudgeCaseServiceImpl extends ServiceImpl<QuestionJudgeCaseM
             insert.setQuestionId(questionId);
             ThrowUtils.throwIf(baseMapper.insert(insert) != 1, ErrorCode.OPERATION_ERROR, "用例保存失败");
         }
+    }
+
+    @Override
+    public QuestionSubmitCaseVO getSubmissionCase(long questionId, JudgeInfo judgeInfo) {
+        ThrowUtils.throwIf(judgeInfo == null || judgeInfo.getCaseId() == null, ErrorCode.NOT_FOUND_ERROR,
+                "这次提交没有记下出错的用例");
+        QuestionJudgeCase stored = this.getById(judgeInfo.getCaseId());
+        ThrowUtils.throwIf(stored == null || !Objects.equals(stored.getQuestionId(), questionId),
+                ErrorCode.NOT_FOUND_ERROR, "这个用例已经删掉了");
+        List<QuestionJudgeCase> order = this.list(new LambdaQueryWrapper<QuestionJudgeCase>()
+                .select(QuestionJudgeCase::getId)
+                .eq(QuestionJudgeCase::getQuestionId, questionId)
+                .orderByAsc(QuestionJudgeCase::getSortOrder));
+        QuestionSubmitCaseVO vo = new QuestionSubmitCaseVO();
+        vo.setCaseIndex(judgeInfo.getCaseIndex());
+        for (int i = 0; i < order.size(); i++) {
+            if (Objects.equals(order.get(i).getId(), stored.getId())) {
+                vo.setCurrentIndex(i + 1);
+            }
+        }
+        vo.setChanged(!QuestionJudgeCaseService.fingerprint(stored.getInput(), stored.getExpectedOutput())
+                .equals(judgeInfo.getCaseHash()));
+        vo.setInput(stored.getInput());
+        vo.setExpectedOutput(stored.getExpectedOutput());
+        return vo;
     }
 
     private static String source(String value, boolean output, String label) {

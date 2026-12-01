@@ -12,6 +12,7 @@ import com.hjl.oj.constant.CommonConstant;
 import com.hjl.oj.constant.UserConstant;
 import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.exception.ThrowUtils;
+import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
 import com.hjl.oj.model.dto.question.*;
 import com.hjl.oj.model.dto.questionsubmit.QuestionSubmitAddRequest;
 import com.hjl.oj.model.dto.questionsubmit.QuestionSubmitArchiveQueryRequest;
@@ -493,6 +494,23 @@ public class QuestionController {
                 new Page<>(questionSubmitQueryRequest.getCurrent(), questionSubmitQueryRequest.getPageSize()),
                 questionSubmitService.getQueryWrapper(questionSubmitQueryRequest));
         return ResultUtils.success(questionSubmitService.getQuestionSubmitSummaryVOPage(questionSubmitPage));
+    }
+
+    /**
+     * 一次没通过的提交出错的那个用例的全文（判题信息里大用例只显示了开头）。登录即可，题目要看得到
+     */
+    @GetMapping("/question_submit/case")
+    public BaseResponse<QuestionSubmitCaseVO> getQuestionSubmitCase(@RequestParam long id,
+                                                                  HttpServletRequest request) {
+        ThrowUtils.throwIf(id <= 0, ErrorCode.PARAMS_ERROR);
+        User loginUser = userService.getLoginUser(request);
+        QuestionSubmit questionSubmit = questionSubmitService.getById(id);
+        ThrowUtils.throwIf(questionSubmit == null, ErrorCode.NOT_FOUND_ERROR);
+        questionService.getVisibleQuestion(questionSubmit.getQuestionId(), loginUser);
+        JudgeInfo judgeInfo = StringUtils.isBlank(questionSubmit.getJudgeInfo())
+                ? null : JSONUtil.toBean(questionSubmit.getJudgeInfo(), JudgeInfo.class);
+        return ResultUtils.success(questionJudgeCaseService.getSubmissionCase(questionSubmit.getQuestionId(),
+                judgeInfo));
     }
 
     /**

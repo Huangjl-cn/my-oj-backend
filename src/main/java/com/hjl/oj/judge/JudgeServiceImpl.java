@@ -102,7 +102,7 @@ public class JudgeServiceImpl implements JudgeService {
         List<QuestionJudgeCase> storedCases = questionJudgeCaseService.listByQuestionId(question.getId());
         ThrowUtils.throwIf(storedCases.isEmpty(), ErrorCode.SYSTEM_ERROR, "题目没有判题用例");
         List<JudgeTestCase> judgeCases = storedCases.stream()
-                .map(stored -> new JudgeTestCase(stored.getInput(),
+                .map(stored -> new JudgeTestCase(stored.getId(), stored.getInput(), stored.getExpectedOutput(),
                         judgeCaseDataService.readValue(stored.getExpectedOutput())))
                 .toList();
         ExecuteCodeRequest executeCodeRequest = ExecuteCodeRequest.builder()

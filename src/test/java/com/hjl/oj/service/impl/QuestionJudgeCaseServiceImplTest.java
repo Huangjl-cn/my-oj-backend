@@ -2,6 +2,7 @@ package com.hjl.oj.service.impl;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hjl.oj.exception.BusinessException;
+import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
 import com.hjl.oj.mapper.QuestionJudgeCaseMapper;
 import com.hjl.oj.mapper.QuestionJudgeCaseMapper.JudgeCaseSize;
 import com.hjl.oj.model.dto.question.JudgeCaseConfig;
@@ -9,6 +10,7 @@ import com.hjl.oj.model.dto.question.JudgeParameterDefinition;
 import com.hjl.oj.model.dto.question.JudgeValueDefinition;
 import com.hjl.oj.model.dto.question.QuestionJudgeCaseSaveRequest;
 import com.hjl.oj.model.entity.QuestionJudgeCase;
+import com.hjl.oj.model.vo.QuestionSubmitCaseVO;
 import com.hjl.oj.service.JudgeCaseDataService;
 import com.hjl.oj.service.QuestionJudgeCaseService;
 import com.hjl.oj.service.QuestionJudgeCaseService.SavePlan;
@@ -121,6 +123,46 @@ class QuestionJudgeCaseServiceImplTest {
         String oneMore = "[" + "1,".repeat(400_000) + "1]\n1";
         assertMessage("全部用例加起来超过 16MB", () -> service.plan(QUESTION_ID, twoSum, false, List.of(
                 request(1L, null, null), request(2L, null, null), request(null, oneMore, "[0]"))));
+    }
+
+    @Test
+    void submissionCaseTellsWhetherItChangedSinceJudging() {
+        QuestionJudgeCase stored = new QuestionJudgeCase();
+        stored.setId(5L);
+        stored.setQuestionId(QUESTION_ID);
+        stored.setInput("[2,7]\n9");
+        stored.setExpectedOutput("[0,1]");
+        when(mapper.selectById(5L)).thenReturn(stored);
+        QuestionJudgeCase first = new QuestionJudgeCase();
+        first.setId(4L);
+        QuestionJudgeCase second = new QuestionJudgeCase();
+        second.setId(5L);
+        when(mapper.selectList(org.mockito.ArgumentMatchers.any())).thenReturn(List.of(first, second));
+        JudgeInfo judgeInfo = new JudgeInfo();
+        judgeInfo.setCaseIndex(1);
+        judgeInfo.setCaseId(5L);
+        judgeInfo.setCaseHash(QuestionJudgeCaseService.fingerprint("[2,7]\n9", "[0,1]"));
+
+        QuestionSubmitCaseVO same = service.getSubmissionCase(QUESTION_ID, judgeInfo);
+        assertFalse(same.getChanged());
+        assertEquals(1, same.getCaseIndex());
+        assertEquals(2, same.getCurrentIndex());
+        assertEquals("[2,7]\n9", same.getInput());
+
+        stored.setExpectedOutput("[1,0]");
+        assertTrue(service.getSubmissionCase(QUESTION_ID, judgeInfo).getChanged());
+
+        assertMessage("这个用例已经删掉了", () -> service.getSubmissionCase(QUESTION_ID + 1, judgeInfo));
+        judgeInfo.setCaseId(6L);
+        assertMessage("这个用例已经删掉了", () -> service.getSubmissionCase(QUESTION_ID, judgeInfo));
+        assertMessage("这次提交没有记下出错的用例", () -> service.getSubmissionCase(QUESTION_ID, new JudgeInfo()));
+    }
+
+    @Test
+    void fingerprintsDifferWhenContentDiffers() {
+        assertEquals(16, QuestionJudgeCaseService.fingerprint("1", "2").length());
+        assertEquals(QuestionJudgeCaseService.fingerprint("1", "2"), QuestionJudgeCaseService.fingerprint("1", "2"));
+        assertFalse(QuestionJudgeCaseService.fingerprint("1", "2").equals(QuestionJudgeCaseService.fingerprint("12", "")));
     }
 
     @Test
