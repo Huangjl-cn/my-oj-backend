@@ -1,7 +1,6 @@
 package com.hjl.oj.judge.strategy.impl;
 
 import com.hjl.oj.judge.strategy.LanguageJudgeStrategy;
-import com.hjl.oj.judge.strategy.model.JudgeContext;
 import com.hjl.oj.model.enums.QuestionSubmitLanguageEnum;
 import org.springframework.stereotype.Component;
 
@@ -11,7 +10,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class JavaScriptLanguageJudgeStrategy extends AbstractJudgeStrategy implements LanguageJudgeStrategy {
 
-    private static final long ADDITIONAL_MEMORY_KB = 32 * 1024L;
+    private static final long ADDITIONAL_MEMORY_KB = 64 * 1024L;
     private static final long ADDITIONAL_TIME_MS = 1000L;
 
     @Override
@@ -20,12 +19,12 @@ public class JavaScriptLanguageJudgeStrategy extends AbstractJudgeStrategy imple
     }
 
     @Override
-    protected long additionalTimeLimit(JudgeContext judgeContext) {
+    protected long additionalTimeLimit() {
         return ADDITIONAL_TIME_MS;
     }
 
     @Override
-    protected long additionalMemoryLimit(JudgeContext judgeContext) {
+    protected long additionalMemoryLimit() {
         return ADDITIONAL_MEMORY_KB;
     }
 }

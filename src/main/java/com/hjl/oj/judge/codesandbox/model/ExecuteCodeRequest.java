@@ -18,4 +18,9 @@ public class ExecuteCodeRequest {
     private String code;
 
     private String language;
+
+    /**
+     * 每个用例的 CPU 时间上限（毫秒）：题目的时间限制加上语言补偿，沙箱到点就停
+     */
+    private Long timeLimit;
 }

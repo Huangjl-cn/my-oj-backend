@@ -15,4 +15,9 @@ public interface JudgeStrategy {
      * @return 判题信息
      */
     JudgeInfo evaluate(JudgeContext judgeContext);
+
+    /**
+     * 题目时间限制加上这门语言的补偿（毫秒）：交给沙箱当 CPU 时间上限，判超时也按它
+     */
+    long timeLimitWithAllowance(long timeLimit);
 }

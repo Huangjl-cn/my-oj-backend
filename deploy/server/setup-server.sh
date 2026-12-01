@@ -4,6 +4,8 @@
 # 用 root 在服务器上执行，先用 --check 看一遍（只检查，不改任何东西）：
 #   sudo bash setup-server.sh --check
 #   sudo bash setup-server.sh --nginx-conf <前端仓库>/deploy/oj-frontend/nginx.conf
+#   sudo bash setup-server.sh --sandbox     # 已经准备过的服务器：只更新 deploy.sh，开通沙箱的自动部署，
+#                                           # 并给沙箱仓库生成一把只能部署沙箱的钥匙
 #
 # 会做的事（可以重复执行，做过的步骤会跳过）：
 #   1. 检查 docker、compose 和 .env 里的变量；新的 compose 文件和 nginx.conf 先校验，再给你看改了什么
@@ -13,8 +15,10 @@
 #   5. 把正在运行的后端镜像记成第一个版本（my-oj-backend:initial），以后可以切回去
 #   6. 换上新的 docker-compose.yml 和 nginx.conf，重建 nginx 容器（网站中断几秒）
 #   7. 生成部署专用的 SSH 钥匙：公钥限定只能执行 deploy.sh，私钥打印出来贴到 GitHub 后就删掉
+#   8. 沙箱已经装好时（/opt/oj-code-sandbox），让部署账号能写 releases/、切换 current，
+#      并且只能用 sudo 执行一条命令：systemctl restart oj-code-sandbox
 #
-# 不会动：.env 里已有的值、证书、数据库数据、沙箱、sshd 配置。
+# 不会动：.env 里已有的值、证书、数据库数据、沙箱的服务配置和已装的版本、sshd 配置。
 
 set -Eeuo pipefail
 umask 022
@@ -27,8 +31,14 @@ readonly DEPLOY_USER=deploy
 readonly INSTALL_DIR=/opt/my-oj-deploy
 readonly CONFIG_FILE=/etc/my-oj-deploy.conf
 readonly KEY_COMMENT=my-oj-github-deploy
+# 沙箱仓库自己的钥匙（注释里不能包含上面那个，换主钥匙时按注释过滤 authorized_keys）
+readonly SANDBOX_KEY_COMMENT=my-oj-sandbox-actions
 readonly FRONTEND_CONTAINER=my-oj-frontend
 readonly BACKEND_CONTAINER=my-oj-backend
+readonly SANDBOX_DIR=/opt/oj-code-sandbox
+readonly SANDBOX_SERVICE=oj-code-sandbox
+readonly SANDBOX_ENV_FILE=/etc/oj-code-sandbox/oj-code-sandbox.env
+readonly SUDOERS_FILE=/etc/sudoers.d/my-oj-deploy-sandbox
 readonly REQUIRED_ENV_VARS=(MYSQL_ROOT_PASSWORD MYSQL_PASSWORD CODESANDBOX_URL CODESANDBOX_AUTH_KEY_ID
     CODESANDBOX_AUTH_PRIVATE_KEY AI_KEY_ENCRYPTION_KEY)
 
@@ -57,7 +67,8 @@ usage() {
   --nginx-conf <文件>  新的 nginx.conf（前端仓库的 deploy/oj-frontend/nginx.conf），正式执行时必填
   --dir <目录>         my-oj 目录（默认从正在运行的容器自动找）
   --host <IP或域名>    GitHub 连服务器用的地址（默认从阿里云元数据读公网 IP，读不到会问你）
-  --rotate-key         重新生成部署钥匙（旧钥匙立即失效，要把新私钥重新贴到 GitHub）
+  --sandbox            只更新 deploy.sh 并开通沙箱的自动部署（服务器已经按完整流程准备过）
+  --rotate-key         重新生成部署钥匙（旧钥匙立即失效，要把新私钥重新贴到 GitHub）；和 --sandbox 一起用时只换沙箱仓库的钥匙
   --yes                不再逐项确认
 EOF
 }
@@ -65,6 +76,7 @@ EOF
 while (($# > 0)); do
     case $1 in
         --check) MODE=check ;;
+        --sandbox) MODE=sandbox ;;
         --nginx-conf) NGINX_CONF_SRC=${2:?--nginx-conf 后面要跟文件路径}; shift ;;
         --dir) MY_OJ_DIR=${2:?--dir 后面要跟目录}; shift ;;
         --host) PUBLIC_HOST=${2:?--host 后面要跟地址}; shift ;;
@@ -191,6 +203,21 @@ report() {
     if [[ -x $INSTALL_DIR/deploy.sh ]]; then info "部署脚本：已安装"; else info "部署脚本：未安装"; fi
     if [[ -L $MY_OJ_DIR/oj-frontend/www/current ]]; then info "前端版本目录：已建"; else info "前端版本目录：未建"; fi
     if key_installed; then info "部署钥匙：已配置"; else info "部署钥匙：未配置"; fi
+    if sandbox_installed; then
+        info "沙箱：已安装（当前版本 $(readlink "$SANDBOX_DIR/current" 2>/dev/null | sed 's#.*/##')，服务 $(systemctl is-active "$SANDBOX_SERVICE" 2>/dev/null || true)）"
+        if [[ -f $SUDOERS_FILE ]] && id "$DEPLOY_USER" >/dev/null 2>&1 &&
+            runuser -u "$DEPLOY_USER" -- test -w "$SANDBOX_DIR/releases"; then
+            info "沙箱自动部署：已开通"
+        else
+            info "沙箱自动部署：未开通（运行 --sandbox）"
+        fi
+    else
+        info "沙箱：未安装（$SANDBOX_DIR）"
+    fi
+}
+
+sandbox_installed() {
+    [[ -d $SANDBOX_DIR/releases ]] && systemctl cat "$SANDBOX_SERVICE" >/dev/null 2>&1
 }
 
 # endregion
@@ -294,6 +321,90 @@ prepare_dirs() {
     # compose 要读 .env：root 可读写，部署账号只读，其他人不可读
     chgrp "$DEPLOY_USER" "$MY_OJ_DIR/.env"
     chmod 640 "$MY_OJ_DIR/.env"
+}
+
+# 沙箱的自动部署：部署账号能放新版本、切换 current（目录归部署账号组、setgid），
+# 只能 sudo 重启沙箱服务；健康检查地址按沙箱的监听地址和端口写进配置文件
+prepare_sandbox() {
+    local systemctl_path rule address port host
+    if ! sandbox_installed; then
+        warn "没装沙箱（$SANDBOX_DIR 和 $SANDBOX_SERVICE 服务），跳过沙箱自动部署。先按沙箱仓库的部署手册装一次，再运行 --sandbox"
+        return 0
+    fi
+    command -v visudo >/dev/null || die "缺少命令 visudo（sudo 软件包）"
+    command -v curl >/dev/null || die "缺少命令 curl（部署后检查沙箱要用）"
+    chgrp "$DEPLOY_USER" "$SANDBOX_DIR" "$SANDBOX_DIR/releases"
+    chmod 2775 "$SANDBOX_DIR" "$SANDBOX_DIR/releases"
+
+    systemctl_path=$(command -v systemctl)
+    rule=$(mktemp)
+    printf '# MyOJ 自动部署：部署账号只能重启沙箱服务（setup-server.sh 生成）\n%s ALL=(root) NOPASSWD: %s restart %s\n' \
+        "$DEPLOY_USER" "$systemctl_path" "$SANDBOX_SERVICE" >"$rule"
+    visudo -cqf "$rule" || { rm -f "$rule"; die "生成的 sudo 规则没通过 visudo 检查"; }
+    install -m 440 -o root -g root "$rule" "$SUDOERS_FILE"
+    rm -f "$rule"
+
+    address=$(sed -n 's/^SERVER_ADDRESS=//p' "$SANDBOX_ENV_FILE" 2>/dev/null | tail -n 1)
+    port=$(sed -n 's/^SERVER_PORT=//p' "$SANDBOX_ENV_FILE" 2>/dev/null | tail -n 1)
+    host=${address:-127.0.0.1}
+    [[ $host != 0.0.0.0 ]] || host=127.0.0.1
+    sed -i '/^SANDBOX_HEALTH_URL=/d' "$CONFIG_FILE"
+    printf 'SANDBOX_HEALTH_URL=http://%s:%s/health\n' "$host" "${port:-8100}" >>"$CONFIG_FILE"
+    install -d -m 755 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$MY_OJ_DIR/.deploy/sandbox"
+
+    runuser -u "$DEPLOY_USER" -- test -w "$SANDBOX_DIR/releases" || die "部署账号还是写不了 $SANDBOX_DIR/releases"
+    runuser -u "$DEPLOY_USER" -- sudo -n -l "$systemctl_path" restart "$SANDBOX_SERVICE" >/dev/null ||
+        die "部署账号还是不能重启 $SANDBOX_SERVICE"
+    say "沙箱自动部署已开通：部署账号能放新版本、切换 current，只能 sudo 重启 $SANDBOX_SERVICE（规则在 $SUDOERS_FILE）"
+}
+
+# 沙箱仓库自己的部署钥匙：authorized_keys 里限定成 deploy.sh --only sandbox，只能部署、回滚沙箱
+setup_sandbox_key() {
+    local home ssh_dir auth tmp
+    home=$(getent passwd "$DEPLOY_USER" | cut -d: -f6)
+    ssh_dir=$home/.ssh
+    auth=$ssh_dir/authorized_keys
+    if grep -qs "$SANDBOX_KEY_COMMENT" "$auth" && ! $ROTATE_KEY; then
+        say "沙箱仓库的部署钥匙已经配置过（要换新钥匙，加 --rotate-key 重新运行）"
+        return
+    fi
+    tmp=$(mktemp -d)
+    chmod 700 "$tmp"
+    ssh-keygen -q -t ed25519 -N '' -C "$SANDBOX_KEY_COMMENT" -f "$tmp/key"
+    {
+        if [[ -f $auth ]]; then
+            grep -v "$SANDBOX_KEY_COMMENT" "$auth" || true
+        fi
+        printf 'command="%s --only sandbox",restrict %s\n' "$INSTALL_DIR/deploy.sh" "$(cat "$tmp/key.pub")"
+    } >"$tmp/authorized_keys"
+    install -d -m 755 -o root -g root "$ssh_dir"
+    install -m 644 -o root -g root "$tmp/authorized_keys" "$auth"
+    if command -v restorecon >/dev/null; then
+        restorecon -R "$ssh_dir" || true
+    fi
+    PRIVATE_KEY=$(cat "$tmp/key")
+    rm -rf -- "$tmp"
+    say "给沙箱仓库生成了部署钥匙，只能部署、回滚沙箱"
+}
+
+# 已经按完整流程准备过的服务器：只换 deploy.sh、开通沙箱的自动部署、给沙箱仓库一把自己的钥匙
+run_sandbox_setup() {
+    local host port
+    id "$DEPLOY_USER" >/dev/null 2>&1 && [[ -f $CONFIG_FILE ]] ||
+        die "这台服务器还没按完整流程准备过，先不带 --sandbox 运行一次"
+    sandbox_installed || die "没装沙箱（$SANDBOX_DIR 和 $SANDBOX_SERVICE 服务），先按沙箱仓库的部署手册装一次"
+    host=${PUBLIC_HOST:-$(detect_public_ip)}
+    while [[ -z $host ]]; do
+        read -r -p "读不到公网 IP，请输入服务器公网 IP（阿里云控制台的实例列表里有）：" host
+    done
+    port=$(detect_ssh_port)
+    install_script
+    prepare_sandbox
+    setup_sandbox_key
+    say "用部署账号试运行一次 deploy.sh status"
+    runuser -u "$DEPLOY_USER" -- "$INSTALL_DIR/deploy.sh" status
+    print_secrets "$host" "$port" "沙箱仓库"
+    say "好了。把上面的值填进沙箱仓库后，合进 master、在 Actions 里批准 production 就会部署沙箱。"
 }
 
 record_backend() {
@@ -414,9 +525,9 @@ check_sshd_access() {
 }
 
 print_secrets() {
-    local host=$1 port=$2 prefix file
+    local host=$1 port=$2 repos=${3:-前端、后端两个仓库} prefix file
     if [[ $port == 22 ]]; then prefix=$host; else prefix="[$host]:$port"; fi
-    printf '\n\033[1;36m%s\033[0m\n' "======== 把下面的值填进 GitHub（前端、后端两个仓库的 production 环境）========"
+    printf '\n\033[1;36m%s\033[0m\n' "======== 把下面的值填进 GitHub（${repos}的 production 环境）========"
     printf '\nDEPLOY_HOST\n%s\n' "$host"
     printf '\nDEPLOY_PORT\n%s\n' "$port"
     printf '\nDEPLOY_KNOWN_HOSTS（多行，整段复制）\n'
@@ -449,6 +560,7 @@ run_setup() {
     grant_traverse "$MY_OJ_DIR"
     install_script
     prepare_dirs
+    prepare_sandbox
     record_backend
     migrate_frontend
     switch_config
@@ -468,6 +580,9 @@ preflight
 if [[ $MODE == check ]]; then
     report
     printf '\n只做了检查，服务器没有任何改动。\n'
+elif [[ $MODE == sandbox ]]; then
+    report
+    run_sandbox_setup
 else
     report
     run_setup

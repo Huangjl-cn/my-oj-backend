@@ -11,16 +11,19 @@ import com.hjl.oj.judge.codesandbox.model.ExecuteCodeResponse;
 import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
 import com.hjl.oj.judge.strategy.model.JudgeContext;
 import com.hjl.oj.model.dto.question.JudgeCaseConfig;
+import com.hjl.oj.model.dto.question.JudgeConfig;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.QuestionSubmit;
 import com.hjl.oj.model.enums.ExecuteStatusEnum;
 import com.hjl.oj.model.enums.JudgeInfoMessageEnum;
+import com.hjl.oj.model.enums.QuestionSubmitLanguageEnum;
 import com.hjl.oj.model.enums.QuestionSubmitStatusEnum;
 import com.hjl.oj.service.JudgeCaseDataService;
 import com.hjl.oj.service.QuestionService;
 import com.hjl.oj.service.QuestionSubmitService;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -95,6 +98,7 @@ public class JudgeServiceImpl implements JudgeService {
                 .code(code)
                 .language(language)
                 .cases(judgeInputEncoder.encode(judgeCaseConfig))
+                .timeLimit(sandboxTimeLimit(question, language))
                 .build();
         //调用代码沙箱执行代码，获取结果
         ExecuteCodeResponse executeCodeResponse = codeSandbox.executeCode(executeCodeRequest);
@@ -122,7 +126,23 @@ public class JudgeServiceImpl implements JudgeService {
                 accepted);
     }
 
-    private void markFailed(long questionSubmitId) {
+    /**
+     * 沙箱每个用例的 CPU 时间上限；题目没配时间限制时不传，用沙箱默认值
+     */
+    private Long sandboxTimeLimit(Question question, String language) {
+        QuestionSubmitLanguageEnum languageEnum = QuestionSubmitLanguageEnum.getEnumByValue(language);
+        if (languageEnum == null || StringUtils.isBlank(question.getJudgeConfig())) {
+            return null;
+        }
+        Long timeLimit = JSONUtil.toBean(question.getJudgeConfig(), JudgeConfig.class).getTimeLimit();
+        if (timeLimit == null || timeLimit <= 0L) {
+            return null;
+        }
+        long limit = judgeManager.sandboxTimeLimit(languageEnum, timeLimit);
+        return limit > 0L ? limit : null;
+    }
+
+        private void markFailed(long questionSubmitId) {
         JudgeInfo judgeInfo = new JudgeInfo();
         judgeInfo.setMessage(JudgeInfoMessageEnum.SYSTEM_ERROR.getValue());
         markFailed(questionSubmitId, JSONUtil.toJsonStr(judgeInfo));

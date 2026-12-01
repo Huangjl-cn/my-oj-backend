@@ -63,7 +63,7 @@ class RemoteCodeSandboxTest {
             ExecuteCodeRequest request = ExecuteCodeRequest.builder()
                     .code("print(input())")
                     .language(QuestionSubmitLanguageEnum.PYTHON.getValue())
-                    .cases(List.of(ExecuteCaseRequest.builder().args(List.of("1")).build()))
+                    .cases(List.of(ExecuteCaseRequest.builder().input("1\n").build()))
                     .build();
 
             ExecuteCodeResponse response = codeSandbox.executeCode(request);
@@ -74,8 +74,9 @@ class RemoteCodeSandboxTest {
             assertNotNull(requestHeaders.get().getFirst(SandboxAuthSigner.HEADER_TIMESTAMP));
             assertNotNull(requestHeaders.get().getFirst(SandboxAuthSigner.HEADER_NONCE));
             assertNotNull(requestHeaders.get().getFirst(SandboxAuthSigner.HEADER_SIGNATURE));
-            assertTrue(requestBody.get().contains("\"cases\":[{\"args\":[\"1\"]}]"));
-            // 旧协议按 inputList 传整段输入，已改为 cases[].args[]，防止回退
+            assertTrue(requestBody.get().contains("\"cases\":[{\"input\":\"1\\n\"}]"));
+            // 用例的输入走标准输入，不再用命令行参数，也不用更早的 inputList
+            assertFalse(requestBody.get().contains("\"args\""));
             assertFalse(requestBody.get().contains("inputList"));
         } finally {
             server.stop(0);
@@ -111,7 +112,7 @@ class RemoteCodeSandboxTest {
             ExecuteCodeRequest request = ExecuteCodeRequest.builder()
                     .code("class Main {}")
                     .language(QuestionSubmitLanguageEnum.JAVA.getValue())
-                    .cases(List.of(ExecuteCaseRequest.builder().args(List.of("1")).build()))
+                    .cases(List.of(ExecuteCaseRequest.builder().input("1\n").build()))
                     .build();
 
             BusinessException exception = assertThrows(

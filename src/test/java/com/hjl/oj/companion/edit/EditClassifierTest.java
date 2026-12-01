@@ -1,6 +1,14 @@
 package com.hjl.oj.companion.edit;
 
+import com.hjl.oj.model.dto.question.JudgeCaseConfig;
+import com.hjl.oj.model.dto.question.JudgeParameterDefinition;
+import com.hjl.oj.model.enums.JudgeValueTypeEnum;
+import com.hjl.oj.model.enums.QuestionSubmitLanguageEnum;
+import com.hjl.oj.utils.QuestionStarterCodeDefaults;
 import org.junit.jupiter.api.Test;
+
+import java.util.Arrays;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -178,5 +186,30 @@ class EditClassifierTest {
 
     private static String replace(String code, String target, String replacement) {
         return code.replace(target, replacement);
+    }
+
+    @Test
+    void readingInputLikeTheStarterTemplatesIsSkeleton() {
+        JudgeCaseConfig withInputs = new JudgeCaseConfig();
+        withInputs.setInputDefinitions(Arrays.stream(JudgeValueTypeEnum.values())
+                .map(type -> parameter(type.name().toLowerCase(), type.name()))
+                .toList());
+        JudgeCaseConfig withoutInputs = new JudgeCaseConfig();
+        withoutInputs.setInputDefinitions(List.of());
+        for (QuestionSubmitLanguageEnum language : QuestionSubmitLanguageEnum.values()) {
+            String template = QuestionStarterCodeDefaults.getDefaultStarterCode(language, withInputs);
+            // 只看读输入的那些行：没有输入的模板里已有的行（引入、输出答案）当作用户写过的
+            String rest = QuestionStarterCodeDefaults.getDefaultStarterCode(language, withoutInputs);
+
+            assertEquals(java.util.Optional.empty(), EditClassifier.firstLogicLine(template, language.getValue(), rest),
+                    language.getValue());
+        }
+    }
+
+    private static JudgeParameterDefinition parameter(String name, String type) {
+        JudgeParameterDefinition definition = new JudgeParameterDefinition();
+        definition.setName(name);
+        definition.setType(type);
+        return definition;
     }
 }

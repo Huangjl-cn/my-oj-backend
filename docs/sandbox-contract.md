@@ -22,21 +22,24 @@
 {
   "code": "用户提交的完整代码",
   "language": "java",
+  "timeLimit": 3000,
   "cases": [
-    { "args": ["[2,7,11,15]", "9"] },
-    { "args": ["[3,2,4]", "6"] }
+    { "input": "[2,7,11,15]\n9\n" },
+    { "input": "[3,2,4]\n6\n" }
   ]
 }
 ```
 
 - `language`：`java`、`cpp`、`go`、`python`、`javascript`。两边各有一份语言枚举，增减语言时要同时修改。
-- `cases`：每个元素是一次程序运行，`args` 的每个元素是一个完整、独立的进程参数。后端用 `JudgeInputEncoder` 把结构化用例编码成 `args`（数组、矩阵用 JSON 文本）。
+- `cases`：每个元素是一次程序运行，`input` 原样作为程序的标准输入。后端用 `JudgeInputEncoder` 把结构化用例编码成一个参数一行、每个值写成 JSON（字符串带引号转义，数组、矩阵是 JSON 数组），各语言的初始代码模板（`QuestionStarterCodeDefaults`）按行读。
+- `timeLimit`：每个用例的 CPU 时间上限，毫秒，已经加上语言补偿（`JudgeStrategy.timeLimitWithAllowance`）。不传时沙箱用 8000，最大 10000。
+- 旧字段 `cases[].args`（追加在运行命令后的参数）沙箱仍然接受，后端已不再发送。
 
 沙箱必须遵守：
 
-1. 一次请求只编译一次，按 `cases` 顺序逐条运行。
-2. 用进程参数列表传参，不拼接 shell 命令；包含空格的字符串、空字符串、JSON 数组和 `$(command)` 这类文本都要原样传给程序。
-3. 参数只追加在程序参数末尾。各语言读取参数的下标由语言本身决定（Java 从 `args[0]` 开始，C++、Python、Go 从 1 开始，Node.js 从 2 开始），由后端生成的初始代码模板处理。
+1. 一次请求只编译一次，按 `cases` 顺序逐条运行，一个用例没通过就停下。
+2. 标准输入原样交给程序：空格、换行、引号、`$(command)` 这类文本和中文都不变；空输入就是直接读到 EOF。
+3. CPU 时间超过 `timeLimit` 就结束程序；墙钟时间（`timeLimit × 2 + 1` 秒）兜住只睡眠、不占 CPU 的程序。
 
 ## 响应
 
@@ -58,9 +61,9 @@
 | `status` | `1` 执行成功、`2` 编译错误、`3` 运行错误（含超时和输出超限）、`4` 系统错误 |
 | `outputList` | 每条用例的原始标准输出，顺序与 `cases` 一致；沙箱不得修改空格、换行或格式 |
 | `message` | 执行流程的简短说明，不用于判题 |
-| `judgeInfo.message` | 失败时的诊断信息（编译错误、运行错误输出等，已清洗掉宿主机路径） |
-| `judgeInfo.time` | 所有用例中的最大耗时，单位毫秒 |
-| `judgeInfo.memory` | 所有用例中的最大内存，单位 KB |
+| `judgeInfo.message` | 失败时第一行是结论，后面是诊断（已清洗掉宿主机路径）：`Compile Error`、`Runtime Error`、`Time Limit Exceeded`、`Memory Limit Exceeded`、`Output Limit Exceeded`、`System Error` |
+| `judgeInfo.time` | 所有用例中最大的 CPU 时间（用户态加内核态），单位毫秒；不含睡眠和等待 |
+| `judgeInfo.memory` | 所有用例中最大的常驻内存峰值，单位 KB；不含页缓存 |
 
 请求参数不合法（如语言不支持、`cases` 为空）时，沙箱同样返回 HTTP 200 和 `status = 4`。
 
@@ -76,7 +79,7 @@
 
 ## 执行环境中的 JSON 库
 
-初始代码模板用 JSON 解析参数、输出答案。Python、JavaScript、Go 使用标准库；Java 和 C++ 依赖沙箱镜像内置的库：
+初始代码模板用 JSON 解析每行输入、输出答案。Python、JavaScript、Go 使用标准库；Java 和 C++ 依赖沙箱镜像内置的库：
 
 | 语言 | 库 | 位置 |
 |---|---|---|
@@ -87,4 +90,4 @@
 
 ## 资源限制
 
-内存、CPU、编译和运行超时、输出大小等限制由沙箱统一设定，具体数值见沙箱仓库。后端的 `codesandbox.timeout` 必须大于沙箱处理一次请求的最长时间（编译超时加上用例数乘以单用例运行超时），否则沙箱还在执行时后端就已判为失败。
+CPU 时间上限由请求的 `timeLimit` 决定；内存（512MB，用光时判内存超限）、进程数、编译超时（30 秒）、输出大小（每个用例 1MB）等由沙箱统一设定，具体数值见沙箱仓库。后端的 `codesandbox.timeout` 必须大于沙箱处理一次请求的最长时间（编译超时加上用例数乘以单用例的墙钟上限），否则沙箱还在执行时后端就已判为失败。

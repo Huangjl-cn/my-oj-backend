@@ -9,8 +9,13 @@ import java.util.List;
 
 /**
  * 根据题目输入、输出定义生成各语言初始代码模板。
+ *
+ * <p>输入从标准输入读：一个参数一行，每个值是 JSON（见 JudgeInputEncoder）。各语言都用一个 readLine 读一行，
+ * 数字直接转换，字符串、布尔值、数组按 JSON 解析；答案按 JSON 打印。
  */
 public final class QuestionStarterCodeDefaults {
+
+    private static final String INPUT_COMMENT = "Input: one value per line (JSON)";
 
     private QuestionStarterCodeDefaults() {
     }
@@ -46,20 +51,28 @@ public final class QuestionStarterCodeDefaults {
         return valueType == null ? JudgeValueTypeEnum.INTEGER : valueType;
     }
 
+    // region Java
+
     private static String javaTemplate(List<JudgeParameterDefinition> definitions,
                                        JudgeValueTypeEnum outputType) {
         StringBuilder code = new StringBuilder();
         code.append("import com.google.gson.Gson;\n");
+        code.append("import java.io.*;\n");
         code.append("import java.util.*;\n\n");
         code.append("public class Main {\n");
         code.append("    private static final Gson JSON = new Gson();\n\n");
-        code.append("    public static void main(String[] args) {\n");
-        for (int i = 0; i < definitions.size(); i++) {
-            code.append("        // args[").append(i).append("] -> ")
-                    .append(variableName(definitions.get(i), i)).append("\n");
-            code.append("        ").append(javaInputLine(definitions.get(i), i)).append("\n");
+        if (definitions.isEmpty()) {
+            code.append("    public static void main(String[] args) {\n");
+        } else {
+            code.append("    public static void main(String[] args) throws IOException {\n");
+            code.append("        // ").append(INPUT_COMMENT).append("\n");
+            code.append("        BufferedReader in = new BufferedReader(new InputStreamReader(System.in));\n");
+            for (int i = 0; i < definitions.size(); i++) {
+                code.append("        ").append(javaInputLine(definitions.get(i), i)).append("\n");
+            }
+            code.append("\n");
         }
-        code.append("\n        // Write your solution here.\n");
+        code.append("        // Write your solution here.\n");
         code.append("        ").append(javaType(outputType)).append(" answer = ")
                 .append(javaDefault(outputType)).append(";\n");
         code.append("        System.out.print(JSON.toJson(answer));\n");
@@ -70,16 +83,15 @@ public final class QuestionStarterCodeDefaults {
 
     private static String javaInputLine(JudgeParameterDefinition definition, int index) {
         String variable = variableName(definition, index);
-        String argument = "args[" + index + "]";
         return switch (getType(definition.getType())) {
-            case INTEGER -> "int " + variable + " = Integer.parseInt(" + argument + ");";
-            case LONG -> "long " + variable + " = Long.parseLong(" + argument + ");";
-            case DOUBLE -> "double " + variable + " = Double.parseDouble(" + argument + ");";
-            case BOOLEAN -> "boolean " + variable + " = Boolean.parseBoolean(" + argument + ");";
-            case STRING -> "String " + variable + " = " + argument + ";";
-            case INTEGER_ARRAY -> "int[] " + variable + " = JSON.fromJson(" + argument + ", int[].class);";
-            case INTEGER_MATRIX -> "int[][] " + variable + " = JSON.fromJson(" + argument + ", int[][].class);";
-            case STRING_ARRAY -> "String[] " + variable + " = JSON.fromJson(" + argument + ", String[].class);";
+            case INTEGER -> "int " + variable + " = Integer.parseInt(in.readLine().trim());";
+            case LONG -> "long " + variable + " = Long.parseLong(in.readLine().trim());";
+            case DOUBLE -> "double " + variable + " = Double.parseDouble(in.readLine().trim());";
+            case BOOLEAN -> "boolean " + variable + " = Boolean.parseBoolean(in.readLine().trim());";
+            case STRING -> "String " + variable + " = JSON.fromJson(in.readLine(), String.class);";
+            case INTEGER_ARRAY -> "int[] " + variable + " = JSON.fromJson(in.readLine(), int[].class);";
+            case INTEGER_MATRIX -> "int[][] " + variable + " = JSON.fromJson(in.readLine(), int[][].class);";
+            case STRING_ARRAY -> "String[] " + variable + " = JSON.fromJson(in.readLine(), String[].class);";
         };
     }
 
@@ -107,6 +119,10 @@ public final class QuestionStarterCodeDefaults {
         };
     }
 
+    // endregion
+
+    // region C++
+
     private static String cppTemplate(List<JudgeParameterDefinition> definitions,
                                       JudgeValueTypeEnum outputType) {
         StringBuilder code = new StringBuilder();
@@ -115,13 +131,22 @@ public final class QuestionStarterCodeDefaults {
         code.append("#include <vector>\n");
         code.append("#include <nlohmann/json.hpp>\n\n");
         code.append("using json = nlohmann::json;\n\n");
-        code.append("int main(int argc, char* argv[]) {\n");
+        if (!definitions.isEmpty()) {
+            code.append("// ").append(INPUT_COMMENT).append("\n");
+            code.append("std::string readLine() {\n");
+            code.append("    std::string line;\n");
+            code.append("    std::getline(std::cin, line);\n");
+            code.append("    return line;\n");
+            code.append("}\n\n");
+        }
+        code.append("int main() {\n");
         for (int i = 0; i < definitions.size(); i++) {
-            code.append("    // argv[").append(i + 1).append("] -> ")
-                    .append(variableName(definitions.get(i), i)).append("\n");
             code.append("    ").append(cppInputLine(definitions.get(i), i)).append("\n");
         }
-        code.append("\n    // Write your solution here.\n");
+        if (!definitions.isEmpty()) {
+            code.append("\n");
+        }
+        code.append("    // Write your solution here.\n");
         code.append("    ").append(cppType(outputType)).append(" answer = ")
                 .append(cppDefault(outputType)).append(";\n");
         code.append("    std::cout << json(answer).dump();\n");
@@ -132,19 +157,18 @@ public final class QuestionStarterCodeDefaults {
 
     private static String cppInputLine(JudgeParameterDefinition definition, int index) {
         String variable = variableName(definition, index);
-        String argument = "argv[" + (index + 1) + "]";
         return switch (getType(definition.getType())) {
-            case INTEGER -> "int " + variable + " = std::stoi(" + argument + ");";
-            case LONG -> "long long " + variable + " = std::stoll(" + argument + ");";
-            case DOUBLE -> "double " + variable + " = std::stod(" + argument + ");";
-            case BOOLEAN -> "bool " + variable + " = std::string(" + argument + ") == \"true\";";
-            case STRING -> "std::string " + variable + " = " + argument + ";";
+            case INTEGER -> "int " + variable + " = std::stoi(readLine());";
+            case LONG -> "long long " + variable + " = std::stoll(readLine());";
+            case DOUBLE -> "double " + variable + " = std::stod(readLine());";
+            case BOOLEAN -> "bool " + variable + " = json::parse(readLine()).get<bool>();";
+            case STRING -> "std::string " + variable + " = json::parse(readLine()).get<std::string>();";
             case INTEGER_ARRAY -> "std::vector<int> " + variable
-                    + " = json::parse(" + argument + ").get<std::vector<int>>();";
+                    + " = json::parse(readLine()).get<std::vector<int>>();";
             case INTEGER_MATRIX -> "std::vector<std::vector<int>> " + variable
-                    + " = json::parse(" + argument + ").get<std::vector<std::vector<int>>>();";
+                    + " = json::parse(readLine()).get<std::vector<std::vector<int>>>();";
             case STRING_ARRAY -> "std::vector<std::string> " + variable
-                    + " = json::parse(" + argument + ").get<std::vector<std::string>>();";
+                    + " = json::parse(readLine()).get<std::vector<std::string>>();";
         };
     }
 
@@ -172,61 +196,49 @@ public final class QuestionStarterCodeDefaults {
         };
     }
 
+    // endregion
+
+    // region Go
+
     private static String goTemplate(List<JudgeParameterDefinition> definitions,
                                      JudgeValueTypeEnum outputType) {
         StringBuilder code = new StringBuilder();
         code.append("package main\n\n");
         code.append("import (\n");
+        if (!definitions.isEmpty()) {
+            code.append("    \"bufio\"\n");
+        }
         code.append("    \"encoding/json\"\n");
         code.append("    \"fmt\"\n");
         if (!definitions.isEmpty()) {
             code.append("    \"os\"\n");
         }
-        if (definitions.stream().map(JudgeParameterDefinition::getType)
-                .map(QuestionStarterCodeDefaults::getType)
-                .anyMatch(QuestionStarterCodeDefaults::usesGoStrconv)) {
-            code.append("    \"strconv\"\n");
-        }
         code.append(")\n\n");
-        code.append("func main() {\n");
-        for (int i = 0; i < definitions.size(); i++) {
-            String variable = variableName(definitions.get(i), i);
-            code.append("    // os.Args[").append(i + 1).append("] -> ").append(variable).append("\n");
-            code.append("    ").append(goInputLine(definitions.get(i), i)).append("\n");
-            code.append("    _ = ").append(variable).append("\n");
+        if (!definitions.isEmpty()) {
+            code.append("// ").append(INPUT_COMMENT).append("\n");
+            code.append("func readLine(in *bufio.Reader) []byte {\n");
+            code.append("    line, _ := in.ReadBytes('\\n')\n");
+            code.append("    return line\n");
+            code.append("}\n\n");
         }
-        code.append("\n    // Write your solution here.\n");
+        code.append("func main() {\n");
+        if (!definitions.isEmpty()) {
+            code.append("    in := bufio.NewReader(os.Stdin)\n");
+            for (int i = 0; i < definitions.size(); i++) {
+                String variable = variableName(definitions.get(i), i);
+                code.append("    var ").append(variable).append(" ")
+                        .append(goType(getType(definitions.get(i).getType()))).append("\n");
+                code.append("    _ = json.Unmarshal(readLine(in), &").append(variable).append(")\n");
+            }
+            code.append("\n");
+        }
+        code.append("    // Write your solution here.\n");
         code.append("    var answer ").append(goType(outputType)).append(" = ")
                 .append(goDefault(outputType)).append("\n");
         code.append("    output, _ := json.Marshal(answer)\n");
         code.append("    fmt.Print(string(output))\n");
         code.append("}\n");
         return code.toString();
-    }
-
-    private static boolean usesGoStrconv(JudgeValueTypeEnum type) {
-        return switch (type) {
-            case INTEGER, LONG, DOUBLE, BOOLEAN -> true;
-            case STRING, INTEGER_ARRAY, INTEGER_MATRIX, STRING_ARRAY -> false;
-        };
-    }
-
-    private static String goInputLine(JudgeParameterDefinition definition, int index) {
-        String variable = variableName(definition, index);
-        String argument = "os.Args[" + (index + 1) + "]";
-        return switch (getType(definition.getType())) {
-            case INTEGER -> variable + ", _ := strconv.Atoi(" + argument + ")";
-            case LONG -> variable + ", _ := strconv.ParseInt(" + argument + ", 10, 64)";
-            case DOUBLE -> variable + ", _ := strconv.ParseFloat(" + argument + ", 64)";
-            case BOOLEAN -> variable + ", _ := strconv.ParseBool(" + argument + ")";
-            case STRING -> variable + " := " + argument;
-            case INTEGER_ARRAY ->
-                    "var " + variable + " []int; _ = json.Unmarshal([]byte(" + argument + "), &" + variable + ")";
-            case INTEGER_MATRIX ->
-                    "var " + variable + " [][]int; _ = json.Unmarshal([]byte(" + argument + "), &" + variable + ")";
-            case STRING_ARRAY ->
-                    "var " + variable + " []string; _ = json.Unmarshal([]byte(" + argument + "), &" + variable + ")";
-        };
     }
 
     private static String goType(JudgeValueTypeEnum type) {
@@ -252,17 +264,22 @@ public final class QuestionStarterCodeDefaults {
         };
     }
 
+    // endregion
+
+    // region Python
+
     private static String pythonTemplate(List<JudgeParameterDefinition> definitions,
                                          JudgeValueTypeEnum outputType) {
         StringBuilder code = new StringBuilder();
-        code.append("import json\n");
-        code.append("import sys\n\n");
-        for (int i = 0; i < definitions.size(); i++) {
-            code.append("# sys.argv[").append(i + 1).append("] -> ")
-                    .append(variableName(definitions.get(i), i)).append("\n");
-            code.append(pythonInputLine(definitions.get(i), i)).append("\n");
+        code.append("import json\n\n");
+        if (!definitions.isEmpty()) {
+            code.append("# ").append(INPUT_COMMENT).append("\n");
+            for (int i = 0; i < definitions.size(); i++) {
+                code.append(pythonInputLine(definitions.get(i), i)).append("\n");
+            }
+            code.append("\n");
         }
-        code.append("\n# Write your solution here.\n");
+        code.append("# Write your solution here.\n");
         code.append("answer = ").append(pythonDefault(outputType)).append("\n");
         code.append("print(json.dumps(answer, separators=(\",\", \":\")), end=\"\")\n");
         return code.toString();
@@ -270,13 +287,11 @@ public final class QuestionStarterCodeDefaults {
 
     private static String pythonInputLine(JudgeParameterDefinition definition, int index) {
         String variable = variableName(definition, index);
-        String argument = "sys.argv[" + (index + 1) + "]";
         return switch (getType(definition.getType())) {
-            case INTEGER, LONG -> variable + " = int(" + argument + ")";
-            case DOUBLE -> variable + " = float(" + argument + ")";
-            case BOOLEAN -> variable + " = " + argument + ".lower() == \"true\"";
-            case STRING -> variable + " = " + argument;
-            case INTEGER_ARRAY, INTEGER_MATRIX, STRING_ARRAY -> variable + " = json.loads(" + argument + ")";
+            case INTEGER, LONG -> variable + " = int(input())";
+            case DOUBLE -> variable + " = float(input())";
+            case BOOLEAN, STRING, INTEGER_ARRAY, INTEGER_MATRIX, STRING_ARRAY ->
+                    variable + " = json.loads(input())";
         };
     }
 
@@ -290,6 +305,10 @@ public final class QuestionStarterCodeDefaults {
         };
     }
 
+    // endregion
+
+    // region JavaScript
+
     private static String javascriptTemplate(List<JudgeParameterDefinition> definitions,
                                              JudgeValueTypeEnum outputType) {
         StringBuilder code = new StringBuilder();
@@ -297,12 +316,17 @@ public final class QuestionStarterCodeDefaults {
         code.append("    return JSON.stringify(value, (_, item) =>\n");
         code.append("        typeof item === \"bigint\" ? item.toString() : item);\n");
         code.append("}\n\n");
-        for (int i = 0; i < definitions.size(); i++) {
-            code.append("// process.argv[").append(i + 2).append("] -> ")
-                    .append(variableName(definitions.get(i), i)).append("\n");
-            code.append(javascriptInputLine(definitions.get(i), i)).append("\n");
+        if (!definitions.isEmpty()) {
+            code.append("// ").append(INPUT_COMMENT).append("\n");
+            code.append("const lines = require(\"fs\").readFileSync(0, \"utf8\").split(\"\\n\");\n");
+            code.append("let lineIndex = 0;\n");
+            code.append("const readLine = () => lines[lineIndex++];\n\n");
+            for (int i = 0; i < definitions.size(); i++) {
+                code.append(javascriptInputLine(definitions.get(i), i)).append("\n");
+            }
+            code.append("\n");
         }
-        code.append("\n// Write your solution here.\n");
+        code.append("// Write your solution here.\n");
         code.append("let answer = ").append(javascriptDefault(outputType)).append(";\n");
         code.append("process.stdout.write(toJson(answer));\n");
         return code.toString();
@@ -310,14 +334,11 @@ public final class QuestionStarterCodeDefaults {
 
     private static String javascriptInputLine(JudgeParameterDefinition definition, int index) {
         String variable = variableName(definition, index);
-        String argument = "process.argv[" + (index + 2) + "]";
         return switch (getType(definition.getType())) {
-            case INTEGER, DOUBLE -> "const " + variable + " = Number(" + argument + ");";
-            case LONG -> "const " + variable + " = BigInt(" + argument + ");";
-            case BOOLEAN -> "const " + variable + " = " + argument + " === \"true\";";
-            case STRING -> "const " + variable + " = " + argument + ";";
-            case INTEGER_ARRAY, INTEGER_MATRIX, STRING_ARRAY ->
-                    "const " + variable + " = JSON.parse(" + argument + ");";
+            case INTEGER, DOUBLE -> "const " + variable + " = Number(readLine());";
+            case LONG -> "const " + variable + " = BigInt(readLine());";
+            case BOOLEAN, STRING, INTEGER_ARRAY, INTEGER_MATRIX, STRING_ARRAY ->
+                    "const " + variable + " = JSON.parse(readLine());";
         };
     }
 
@@ -331,6 +352,8 @@ public final class QuestionStarterCodeDefaults {
             case INTEGER_ARRAY, INTEGER_MATRIX, STRING_ARRAY -> "[]";
         };
     }
+
+    // endregion
 
     private static String variableName(JudgeParameterDefinition definition, int index) {
         String name = definition == null || definition.getName() == null

@@ -71,6 +71,23 @@ class JudgeStrategyTest {
     }
 
     @Test
+    void javaScriptGetsRoomForItsLargerRuntime() {
+        // Node 空程序就要 50MB 左右，补偿 64MB；Python 只补 32MB
+        JudgeContext context = buildContext(
+                ExecuteStatusEnum.ACCEPTED.getValue(),
+                null,
+                60 * 1024L,
+                20L,
+                16 * 1024L,
+                1000L);
+
+        assertEquals(JudgeInfoMessageEnum.ACCEPTED.getValue(),
+                new JavaScriptLanguageJudgeStrategy().evaluate(context).getMessage());
+        assertEquals(JudgeInfoMessageEnum.MEMORY_LIMIT_EXCEEDED.getValue(),
+                new PythonLanguageJudgeStrategy().evaluate(context).getMessage());
+    }
+
+    @Test
     void interpretedLanguagesApplyTheirTimeAllowance() {
         JudgeContext context = buildContext(
                 ExecuteStatusEnum.ACCEPTED.getValue(),

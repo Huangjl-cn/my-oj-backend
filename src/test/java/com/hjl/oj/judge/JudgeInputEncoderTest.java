@@ -16,7 +16,7 @@ class JudgeInputEncoderTest {
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Test
-    void eachLogicalInputKeepsItsOwnArgumentBoundary() {
+    void writesOneJsonValuePerLine() {
         JudgeCaseConfig config = new JudgeCaseConfig();
         config.setInputDefinitions(List.of(
                 definition("label", "STRING"),
@@ -31,8 +31,31 @@ class JudgeInputEncoderTest {
 
         List<ExecuteCaseRequest> result = new JudgeInputEncoder().encode(config);
 
-        assertEquals(List.of("hello world", "[1,2,3]", "[[1,2],[3,4]]"),
-                result.getFirst().getArgs());
+        assertEquals("\"hello world\"\n[1,2,3]\n[[1,2],[3,4]]\n", result.getFirst().getInput());
+    }
+
+    @Test
+    void scalarsAreWrittenAsJsonAndStringsStayOnOneLine() {
+        JudgeCaseConfig config = new JudgeCaseConfig();
+        config.setInputDefinitions(List.of(
+                definition("n", "INTEGER"),
+                definition("big", "LONG"),
+                definition("rate", "DOUBLE"),
+                definition("flag", "BOOLEAN"),
+                definition("text", "STRING")));
+        JudgeCase judgeCase = new JudgeCase();
+        judgeCase.setInputs(List.of(
+                objectMapper.valueToTree(-3),
+                objectMapper.valueToTree(9007199254740993L),
+                objectMapper.valueToTree(1.5),
+                objectMapper.valueToTree(true),
+                objectMapper.valueToTree("a \"quoted\"\nline")));
+        config.setCases(List.of(judgeCase));
+
+        String input = new JudgeInputEncoder().encode(config).getFirst().getInput();
+
+        assertEquals("-3\n9007199254740993\n1.5\ntrue\n\"a \\\"quoted\\\"\\nline\"\n", input);
+        assertEquals(5, input.split("\n").length);
     }
 
     private JudgeParameterDefinition definition(String name, String type) {

@@ -149,6 +149,6 @@ class JudgeServiceImplTest {
         JudgeCaseConfig judgeCaseConfig = new JudgeCaseConfig();
         when(judgeCaseDataService.deserialize(question.getJudgeCase())).thenReturn(judgeCaseConfig);
         when(judgeInputEncoder.encode(judgeCaseConfig)).thenReturn(List.of(
-                ExecuteCaseRequest.builder().args(List.of("1")).build()));
+                ExecuteCaseRequest.builder().input("1\n").build()));
     }
 }

@@ -29,21 +29,23 @@ class CodeSandboxTest {
 
     @Test
     void executeCode() {
-        String code = "public class Main {\n"
-                + "    public static void main(String[] args) {\n"
-                + "        System.out.print(args.length + \":\" + args[0] + \":\" + args[1]);\n"
+        String code = "import java.io.*;\n"
+                + "public class Main {\n"
+                + "    public static void main(String[] args) throws IOException {\n"
+                + "        BufferedReader in = new BufferedReader(new InputStreamReader(System.in));\n"
+                + "        System.out.print(in.readLine() + \":\" + in.readLine());\n"
                 + "    }\n"
                 + "}\n";
         ExecuteCodeRequest executeCodeRequest = ExecuteCodeRequest.builder()
                 .code(code)
                 .language(QuestionSubmitLanguageEnum.JAVA.getValue())
                 .cases(List.of(
-                        ExecuteCaseRequest.builder().args(List.of("1", "2")).build(),
-                        ExecuteCaseRequest.builder().args(List.of("3", "4")).build()))
+                        ExecuteCaseRequest.builder().input("1\n2\n").build(),
+                        ExecuteCaseRequest.builder().input("3\n4\n").build()))
                 .build();
         ExecuteCodeResponse executeCodeResponse = remoteCodeSandbox.executeCode(executeCodeRequest);
 
         Assertions.assertEquals(ExecuteStatusEnum.ACCEPTED.getValue(), executeCodeResponse.getStatus());
-        Assertions.assertEquals(List.of("2:1:2", "2:3:4"), executeCodeResponse.getOutputList());
+        Assertions.assertEquals(List.of("1:2", "3:4"), executeCodeResponse.getOutputList());
     }
 }

@@ -10,8 +10,12 @@
 #   frontend <提交号>           从标准输入读前端包（dist/ 和 nginx.conf 的 tar.gz），部署为新版本
 #   backend <提交号>            从标准输入读后端包（my-oj.jar、Dockerfile、docker-compose.yml 的 tar.gz）。
 #                               表结构由后端启动时的 Flyway 迁移负责，这里不执行 SQL；旧包里多带的 create_table.sql 不理会
-#   rollback frontend|backend   切回上一个版本
+#   sandbox <提交号>            从标准输入读沙箱的离线部署包（jar、Java 8、oj-runner、SHA256SUMS 的 tar.gz），
+#                               放进 /opt/oj-code-sandbox/releases、切换 current、重启 systemd 服务（只有这一条 sudo）
+#   rollback frontend|backend|sandbox   切回上一个版本
 #   status                      显示当前版本和最近的部署记录
+#
+# 沙箱仓库用自己的钥匙，authorized_keys 里写的是 deploy.sh --only sandbox：这把钥匙只能部署、回滚沙箱和看状态。
 #
 # 仓库是公开的，GitHub Actions 的日志所有人都能看到：脚本输出只写版本号和步骤，
 # 不输出容器日志、配置内容和任何秘密；排查用的容器日志只写进服务器上的部署日志（.deploy/deploy.log）。
@@ -54,7 +58,8 @@ usage() {
 用法：
   deploy.sh frontend <提交号>    < 前端包.tar.gz
   deploy.sh backend <提交号>     < 后端包.tar.gz
-  deploy.sh rollback frontend|backend
+  deploy.sh sandbox <提交号>     < 沙箱包.tar.gz
+  deploy.sh rollback frontend|backend|sandbox
   deploy.sh status
 EOF
     exit 2
@@ -81,6 +86,17 @@ readonly WWW_DIR=$MY_OJ_DIR/oj-frontend/www
 readonly RELEASES_DIR=$WWW_DIR/releases
 readonly NGINX_CONF=$MY_OJ_DIR/oj-frontend/nginx.conf
 
+# 沙箱：systemd 服务，装在 /opt/oj-code-sandbox（第一次由沙箱仓库的 install.sh 装好）。
+# setup-server.sh 让部署账号能写 releases/ 和切换 current，并且只能 sudo 重启这个服务。
+readonly SANDBOX_SERVICE=oj-code-sandbox
+SANDBOX_DIR=$(sed -n 's/^SANDBOX_DIR=//p' "$config_file" | tail -n 1)
+readonly SANDBOX_DIR=${SANDBOX_DIR:-/opt/oj-code-sandbox}
+readonly SANDBOX_RELEASES=$SANDBOX_DIR/releases
+readonly SANDBOX_STATE=$STATE_DIR/sandbox
+SANDBOX_HEALTH_URL=$(sed -n 's/^SANDBOX_HEALTH_URL=//p' "$config_file" | tail -n 1)
+readonly SANDBOX_HEALTH_URL=${SANDBOX_HEALTH_URL:-http://127.0.0.1:8100/health}
+readonly SANDBOX_HEALTH_TIMEOUT_SECONDS=90
+
 compose() {
     docker compose --project-directory "$MY_OJ_DIR" -f "$COMPOSE_FILE" "$@"
 }
@@ -89,7 +105,7 @@ cleanup() {
     if [[ -n $WORK_DIR && -d $WORK_DIR ]]; then
         rm -rf -- "$WORK_DIR"
     fi
-    rm -f -- "$WWW_DIR/.nginx-candidate.conf" "$WWW_DIR/.current.tmp" 2>/dev/null || true
+    rm -f -- "$WWW_DIR/.nginx-candidate.conf" "$WWW_DIR/.current.tmp" "$SANDBOX_DIR/.current.tmp" 2>/dev/null || true
 }
 
 trap cleanup EXIT
@@ -439,11 +455,154 @@ rollback_backend() {
 
 # endregion
 
+# region 沙箱
+
+sandbox_current() {
+    local link
+    link=$(readlink -- "$SANDBOX_DIR/current" 2>/dev/null) || return 0
+    printf '%s\n' "${link##*/}"
+}
+
+# 按放进来的时间排（install.sh 装的版本名是「jar 哈希-时间」，按名字排不出先后）
+list_sandbox_releases() {
+    find "$SANDBOX_RELEASES" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%T@ %f\n' | sort -n | cut -d' ' -f2-
+}
+
+# 原子地把 current 指到 releases/$1
+switch_sandbox() {
+    ln -sfn -- "releases/$1" "$SANDBOX_DIR/.current.tmp"
+    mv -Tf -- "$SANDBOX_DIR/.current.tmp" "$SANDBOX_DIR/current"
+}
+
+restart_sandbox() {
+    sudo -n systemctl restart "$SANDBOX_SERVICE"
+}
+
+wait_sandbox_healthy() {
+    local deadline=$((SECONDS + SANDBOX_HEALTH_TIMEOUT_SECONDS))
+    log "等沙箱启动并通过健康检查（最多 $SANDBOX_HEALTH_TIMEOUT_SECONDS 秒）"
+    sleep 3
+    while ((SECONDS < deadline)); do
+        if ! systemctl is-active --quiet "$SANDBOX_SERVICE"; then
+            # 刚重启时可能还在 activating，等一会儿；failed 就不用等了
+            if [[ $(systemctl is-active "$SANDBOX_SERVICE" 2>/dev/null || true) == failed ]]; then
+                break
+            fi
+        elif [[ $(curl -fsS --max-time 3 "$SANDBOX_HEALTH_URL" 2>/dev/null || true) == ok ]]; then
+            log "沙箱健康检查通过"
+            return 0
+        fi
+        sleep 3
+    done
+    log "沙箱没有通过健康检查（服务状态：$(systemctl is-active "$SANDBOX_SERVICE" 2>/dev/null || true)）"
+    if [[ -n $LOG_FILE ]]; then
+        {
+            printf -- '---- %s journalctl -u %s -n 200 ----\n' "$(date '+%F %T')" "$SANDBOX_SERVICE"
+            journalctl -u "$SANDBOX_SERVICE" -n 200 --no-pager 2>&1 || true
+        } >>"$LOG_FILE"
+        log "服务日志只写进了服务器上的 $LOG_FILE（读不到时在服务器上用 journalctl -u $SANDBOX_SERVICE 看）"
+    fi
+    return 1
+}
+
+# 只删部署脚本放的旧版本；install.sh 装的属于 root，删不掉就留着
+prune_sandbox() {
+    local current name total
+    local -a releases
+    current=$(sandbox_current)
+    mapfile -t releases < <(list_sandbox_releases)
+    total=${#releases[@]}
+    if ((total <= KEEP_RELEASES)); then
+        return 0
+    fi
+    for name in "${releases[@]:0:total-KEEP_RELEASES}"; do
+        if [[ $name == "$current" ]]; then
+            continue
+        fi
+        if rm -rf -- "${SANDBOX_RELEASES:?}/$name" 2>/dev/null; then
+            log "删除沙箱旧版本 $name"
+        else
+            log "沙箱旧版本 $name 删不掉（多半是 install.sh 装的，属于 root），需要时在服务器上手动删"
+        fi
+    done
+}
+
+deploy_sandbox() {
+    local sha=$1 package=$WORK_DIR/package previous name staging
+    local -a jars
+    [[ -d $SANDBOX_RELEASES && -w $SANDBOX_RELEASES && -w $SANDBOX_DIR ]] ||
+        fail "部署账号不能写 $SANDBOX_RELEASES（先在服务器上运行新版 setup-server.sh --sandbox）"
+    sudo -n -l systemctl restart "$SANDBOX_SERVICE" >/dev/null 2>&1 ||
+        fail "部署账号不能重启 $SANDBOX_SERVICE（先在服务器上运行新版 setup-server.sh --sandbox）"
+    receive_package "$package"
+    [[ -f $package/SHA256SUMS ]] || fail "部署包里没有 SHA256SUMS"
+    (cd -- "$package" && sha256sum --check --strict --quiet SHA256SUMS) || fail "部署包的校验和对不上"
+    mapfile -t jars < <(find "$package" -maxdepth 1 -type f -name '*.jar')
+    ((${#jars[@]} == 1)) || fail "部署包里应该正好有一个 jar，实际 ${#jars[@]} 个"
+    [[ -f $package/runtime/java8/bin/java ]] || fail "部署包里没有 Java 8（runtime/java8）"
+    [[ -f $package/runner/oj-runner ]] || fail "部署包里没有 runner/oj-runner"
+
+    previous=$(sandbox_current)
+    name="$(date '+%Y%m%d-%H%M%S')-$sha"
+    rm -rf -- "$SANDBOX_RELEASES"/.staging-*
+    staging=$SANDBOX_RELEASES/.staging-$name
+    mkdir -p -- "$staging/runner"
+    cp -- "${jars[0]}" "$staging/oj-code-sandbox.jar"
+    cp -a -- "$package/runtime" "$staging/runtime"
+    cp -- "$package/runner/oj-runner" "$staging/runner/oj-runner"
+    # 服务以 oj-sandbox 身份读这些文件；oj-runner 只读挂进运行容器，在容器里执行
+    chmod -R a+rX -- "$staging"
+    chmod 755 -- "$staging/runner/oj-runner" "$staging/runtime/java8/bin/java"
+    mv -T -- "$staging" "$SANDBOX_RELEASES/$name"
+
+    log "切换沙箱到 $name"
+    switch_sandbox "$name"
+    if restart_sandbox && wait_sandbox_healthy; then
+        printf '%s deploy %s\n' "$(date '+%F %T')" "$name" >>"$SANDBOX_STATE/history"
+        log "沙箱已切换到 $name（上一版本：${previous:-无}）"
+        prune_sandbox
+        return 0
+    fi
+
+    if [[ -n $previous && -d $SANDBOX_RELEASES/$previous ]]; then
+        log "切回上一版本 $previous"
+        switch_sandbox "$previous"
+        if restart_sandbox && wait_sandbox_healthy; then
+            log "已切回 $previous，判题恢复正常"
+        else
+            log "上一版本也没有起来，需要登录服务器排查"
+        fi
+    fi
+    fail "沙箱新版本 $sha 部署失败"
+}
+
+rollback_sandbox() {
+    local current target="" name
+    local -a releases
+    current=$(sandbox_current)
+    mapfile -t releases < <(list_sandbox_releases)
+    for name in "${releases[@]}"; do
+        if [[ $name == "$current" ]]; then
+            break
+        fi
+        target=$name
+    done
+    [[ -n $target ]] || fail "没有可以切回的沙箱旧版本"
+    log "切回沙箱版本 $target"
+    switch_sandbox "$target"
+    restart_sandbox && wait_sandbox_healthy || fail "切回 $target 后没有通过健康检查"
+    printf '%s rollback %s\n' "$(date '+%F %T')" "$target" >>"$SANDBOX_STATE/history"
+    log "沙箱已切回 $target（原来是 $current）"
+}
+
+# endregion
+
 show_status() {
     log "前端当前版本：$(current_release)"
     log "后端当前版本：$(backend_current)（容器状态：$(backend_state)）"
+    log "沙箱当前版本：$(sandbox_current)（服务状态：$(systemctl is-active "$SANDBOX_SERVICE" 2>/dev/null || true)）"
     local file
-    for file in "$FRONTEND_STATE/history" "$BACKEND_STATE/history"; do
+    for file in "$FRONTEND_STATE/history" "$BACKEND_STATE/history" "$SANDBOX_STATE/history"; do
         if [[ -f $file ]]; then
             log "最近的记录（${file#"$STATE_DIR"/}）："
             tail -n 5 -- "$file"
@@ -453,7 +612,13 @@ show_status() {
 
 main() {
     local -a args
-    local arg
+    local arg only=""
+    # --only 只能写在 authorized_keys 的 command= 里（钥匙持有人改不了），不从 SSH_ORIGINAL_COMMAND 读
+    if [[ ${1:-} == --only ]]; then
+        only=${2:-}
+        [[ $only == sandbox ]] || usage
+        shift 2
+    fi
     if [[ -n ${SSH_ORIGINAL_COMMAND+x} ]]; then
         read -r -a args <<<"$SSH_ORIGINAL_COMMAND"
     else
@@ -463,9 +628,12 @@ main() {
     for arg in "${args[@]}"; do
         [[ $arg =~ ^[a-z0-9-]{1,40}$ ]] || usage
     done
+    if [[ -n $only && ${args[0]} != status && ${args[0]} != "$only" && "${args[*]}" != "rollback $only" ]]; then
+        fail "这把钥匙只能部署和回滚 $only"
+    fi
     [[ $(id -u) -ne 0 ]] || fail "不要用 root 执行，请用：sudo -u deploy $0 ${args[*]}"
     [[ -d $STATE_DIR ]] || fail "没有 $STATE_DIR（先在服务器上运行 setup-server.sh）"
-    mkdir -p -- "$FRONTEND_STATE" "$BACKEND_STATE"
+    mkdir -p -- "$FRONTEND_STATE" "$BACKEND_STATE" "$SANDBOX_STATE"
     LOG_FILE=$STATE_DIR/deploy.log
 
     exec 9>>"$STATE_DIR/deploy.lock"
@@ -473,7 +641,7 @@ main() {
     WORK_DIR=$(mktemp -d "$STATE_DIR/work.XXXXXX")
 
     case "${args[0]}" in
-        frontend | backend)
+        frontend | backend | sandbox)
             [[ ${#args[@]} -eq 2 && ${args[1]} =~ ^[0-9a-f]{7,40}$ ]] || usage
             log "开始部署 ${args[0]} ${args[1]}"
             "deploy_${args[0]}" "${args[1]}"
@@ -482,6 +650,7 @@ main() {
             case "${args[1]:-}" in
                 frontend) rollback_frontend ;;
                 backend) rollback_backend ;;
+                sandbox) rollback_sandbox ;;
                 *) usage ;;
             esac
             ;;
