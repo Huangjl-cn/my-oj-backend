@@ -156,12 +156,15 @@ public class JudgeOutputComparator {
 
     private String wrongAnswerMessage(int index, JudgeTestCase judgeCase, String actualOutput) {
         return "Wrong Answer\n用例: " + (index + 1)
-                + "\n输入:\n" + clip(judgeCase.input())
-                + "\n预期输出:\n" + clip(judgeCase.expectedOutput().toString())
-                + "\n实际输出:\n" + clip(StringUtils.defaultIfBlank(actualOutput, NO_OUTPUT));
+                + "\n输入:\n" + clipForMessage(judgeCase.input())
+                + "\n预期输出:\n" + clipForMessage(judgeCase.expectedOutput().toString())
+                + "\n实际输出:\n" + clipForMessage(StringUtils.defaultIfBlank(actualOutput, NO_OUTPUT));
     }
 
-    private static String clip(String text) {
+    /**
+     * 判题信息里一段内容最多显示 1000 个字符，大用例只给开头和总长度
+     */
+    public static String clipForMessage(String text) {
         if (text.length() <= MESSAGE_PART_CHARS) {
             return text;
         }
