@@ -148,8 +148,9 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 - **`server/deploy.sh`**：服务器上的部署脚本，前后端共用，装在 `/opt/my-oj-deploy/`，部署钥匙在 authorized_keys 里被限定为只能执行它（参数来自 `SSH_ORIGINAL_COMMAND`）。
   - 后端：构建 `my-oj-backend:<提交号>` → 标成 `current` 并重建容器（新后端启动时执行表结构迁移） → 等 healthcheck 通过 → reload nginx（容器 IP 可能变）；不通过就切回上一版本。
   - 前端：放进 `oj-frontend/www/releases/<时间-提交号>/`（补上上一版本自己的 js/assets，防止开着的旧页面加载失败）→ 原子切换 `www/current` → nginx.conf 原地写入并 reload（单文件挂载，不能换 inode）。
-  - 各保留最近 5 个版本，`rollback frontend|backend` 切回上一个。仓库公开、Actions 日志所有人可见，所以脚本输出不含容器日志和任何配置值，容器日志只写进服务器的 `.deploy/deploy.log`。
-- **`server/setup-server.sh`**：服务器一次性准备（建 `deploy` 账号、钥匙、版本目录，把正在运行的后端记为 `initial`），可重复执行，`--check` 只检查不改。
+  - 各保留最近 5 个版本，`rollback frontend|backend|sandbox` 切回上一个。仓库公开、Actions 日志所有人可见，所以脚本输出不含容器日志和任何配置值，容器日志只写进服务器的 `.deploy/deploy.log`。
+  - 沙箱（`sandbox <提交号>`，由沙箱仓库的 deploy.yml 调用）：校验离线包的 `SHA256SUMS` → 放进 `/opt/oj-code-sandbox/releases/<时间-提交号>` → 切换 `current` → `sudo systemctl restart oj-code-sandbox`（部署账号只有这一条 sudo）→ 等 `/health`；不通过就切回上一版。
+- **`server/setup-server.sh`**：服务器一次性准备（建 `deploy` 账号、钥匙、版本目录，把正在运行的后端记为 `initial`），可重复执行，`--check` 只检查不改；`--sandbox` 只更新 deploy.sh 并开通沙箱的自动部署（沙箱目录归部署账号组，sudo 规则在 `/etc/sudoers.d/my-oj-deploy-sandbox`）。
 - `oj-backend/Dockerfile`：amazoncorretto:21-alpine，固定 `SPRING_PROFILES_ACTIVE=prod`，以非 root 用户运行。
 - `docker-compose.yml`：MySQL 8.4（宿主机 127.0.0.1:3307）+ 后端（127.0.0.1:8101，镜像固定 `my-oj-backend:current`，不写 build，healthcheck 打 `/api/actuator/health`）+ 前端 nginx（挂载 `oj-frontend/www`，nginx.conf 来自前端仓库）。只通过环境变量传值，变量模板见 `deploy/.env.example`。应用使用 `oj_app` 账号，root 只允许容器内登录；这两项只在首次初始化数据卷时生效。
 - 健康检查：actuator 只开放 `health`，不返回组件明细（`application.yml` 的 `management.*`，见 `ActuatorEndpointTest`）；nginx 对外屏蔽 `/api/actuator/`。
