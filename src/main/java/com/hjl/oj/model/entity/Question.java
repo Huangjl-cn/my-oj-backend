@@ -75,9 +75,17 @@ public class Question implements Serializable {
      */
     private String judgeConfig;
     /**
-     * 判题用例（json 对象）
+     * 输入参数定义和输出类型（json 对象）；用例在 question_judge_case 表
      */
     private String judgeCase;
+    /**
+     * 标程的语言
+     */
+    private String standardLanguage;
+    /**
+     * 标程代码：用来生成和校验预期输出，不给做题的人看
+     */
+    private String standardCode;
     /**
      * 创建时间
      */

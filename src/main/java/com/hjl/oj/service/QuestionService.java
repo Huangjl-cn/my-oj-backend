@@ -28,18 +28,20 @@ public interface QuestionService extends IService<Question> {
     void validQuestion(Question question, boolean add);
 
     /**
-     * 创建题目及其初始代码模板。
+     * 创建题目及其初始代码模板、判题用例。
      */
     long createQuestionWithStarterCodes(Question question,
                                         List<QuestionStarterCodeSaveRequest> starterCodeList,
-                                        JudgeCaseConfig judgeCaseConfig);
+                                        JudgeCaseConfig judgeCaseConfig,
+                                        QuestionJudgeCaseService.SavePlan casePlan);
 
     /**
-     * 更新题目及其初始代码模板。
+     * 更新题目及其初始代码模板、判题用例。casePlan 为 null 表示不改用例
      */
     boolean updateQuestionWithStarterCodes(Question question,
                                            List<QuestionStarterCodeSaveRequest> starterCodeList,
-                                           JudgeCaseConfig judgeCaseConfig);
+                                           JudgeCaseConfig judgeCaseConfig,
+                                           QuestionJudgeCaseService.SavePlan casePlan);
 
     /**
      * 原子更新题目的提交数和通过数。
@@ -82,14 +84,15 @@ public interface QuestionService extends IService<Question> {
 
     /**
      * 作者改题时定审核状态（写进 update，管理员改不影响）：
-     * 已通过的题改了题面、答案、判题配置、用例或初始代码要重新审核（只改标签不用）；待审核、没通过的题改了就（重新）提交审核。
+     * 已通过的题改了题面、答案、判题配置、用例或初始代码要重新审核（只改标签、标程不用）；待审核、没通过的题改了就（重新）提交审核。
      *
-     * @param old    改之前的题
-     * @param update 要写进去的改动，题目字段为 null 表示不改
+     * @param old          改之前的题
+     * @param update       要写进去的改动，题目字段为 null 表示不改
+     * @param casesChanged 用例的内容、个数或顺序有没有变
      * @return 改完是不是待审核
      */
     boolean reviewAfterEdit(Question old, Question update, List<QuestionStarterCodeSaveRequest> starterCodeList,
-                            JudgeCaseConfig judgeCaseConfig, User editor);
+                            JudgeCaseConfig judgeCaseConfig, boolean casesChanged, User editor);
 
     /**
      * 管理员审核：通过，或者写上理由驳回（已通过的也可以驳回，相当于下架）

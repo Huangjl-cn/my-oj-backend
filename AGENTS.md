@@ -40,7 +40,14 @@ mvn clean package            # 构建，产物 target/my-oj.jar
    - `RemoteCodeSandbox`：调用真实沙箱的 `/executeCode`，所有语言走同一个接口；每个请求用 ECDSA 签名（`SandboxAuthSigner`，协议见 `docs/sandbox-auth/README.md`）；
    - `ExampleCodeSandbox`：本地模拟，不联网，判题结果是假的，只用于跑通流程。
 5. **策略**（策略模式 + 模板方法）：`AbstractJudgeStrategy.evaluate` 统一处理执行错误和资源限制；`JudgeManager` 用语言枚举注册表选择策略，再由共享的 `JudgeOutputComparator` 解析模板输出的 JSON 并按声明的类型比较。C++ 使用题目的基准限制，Go 额外 16 MB，Java 额外 64 MB / 2000 ms，Python 额外 32 MB / 2000 ms，JavaScript 额外 64 MB / 1000 ms（Node 空程序就要 50 MB 左右）。时间补偿也加在交给沙箱的 CPU 时间上限里（`JudgeStrategy.timeLimitWithAllowance`，判题请求的 `timeLimit`）。沙箱返回的时间是 CPU 时间、内存是常驻内存峰值。
-6. **结构化用例**：题目的 `judgeCase` 保存参数定义、输出定义和结构化用例。`JudgeInputEncoder` 把每条用例编码成程序的标准输入 `cases[].input`：一个参数一行，每个值写成 JSON（字符串带引号转义）；各语言的初始代码模板（`QuestionStarterCodeDefaults`）用一个 `readLine` 按行读。沙箱只把输入交给程序并返回 stdout，不理解 OJ 的值类型，也不接收预期答案。
+6. **用例**：题目的 `judgeCase` 只存输入参数定义和输出类型；用例在 `question_judge_case` 表，一行一个，存**原文**：`input` 就是程序的标准输入（一个参数一行，每个值写成 JSON，字符串带引号），`expectedOutput` 是一个 JSON 值。判题时 `input` 加上末尾换行原样交给沙箱，`expectedOutput` 读成 JSON 交给比较器；各语言的初始代码模板（`QuestionStarterCodeDefaults`）用一个 `readLine` 按行读。沙箱只把输入交给程序并返回 stdout，不理解 OJ 的值类型，也不接收预期答案。
+
+### 出题：用例和标程（`QuestionJudgeCaseServiceImpl`、`StandardRunService`，前端对接见 `docs/frontend/judge-cases.md`）
+
+- **保存**：题目的 add / edit / update 请求带 `judgeCases`（全部用例，按顺序）。已保存且没改的用例只带 `id`，改了的带内容，新的不带 `id`，列表里没有的旧用例删掉；`QuestionJudgeCaseService.plan` 先把每个用例检查一遍（行数等于参数个数、每行和预期输出的类型，`JudgeCaseDataService.checkInputText` / `checkValueText` 边读边查，不建整棵树），算出增删改，任何一个不合格整次保存都不动；`apply` 在题目的事务里执行。改了参数定义时必须一起传用例，没改内容的旧用例从库里取出来按新定义再查一遍。
+- **上限**：一道题最多 200 个用例；单个输入 8MB，单个预期输出 1MB（沙箱每个用例的输出上限），全部加起来 16MB（每次判题都把全部输入发给沙箱）。nginx 的请求体上限要比 16MB 大。
+- **编辑页**：`/question/get` 的 `judgeCases` 里，2 万字符以内的内容带全文，更长的只带开头 200 个字符和字节数（SQL 里截，不读全文到后端）；全文用 `GET /question/judge-case/get` 单独取。
+- **标程**：题目表 `standardLanguage` / `standardCode`，只给作者和管理员看（`QuestionVO` 不带）。`POST /question/judge-case/standard-run` 用标程跑用例：`generate` 生成预期输出，`verify` 和已有的预期输出核对；用例可以是页面上还没保存的（带内容），已保存没改的只带 `id`。任务在内存里排队（单线程，同时只跑一个，不和判题抢沙箱），每批最多 5 个用例或 4MB 输入交给沙箱，某个用例出错就从下一个继续；页面用 `GET /question/judge-case/standard-run/get?from=` 轮询，只拿新结果。任务半小时后丢掉，后端重启就没了。
 
 ### 提交归档与统计（`QuestionSubmitServiceImpl` + `QuestionSubmitMapper.xml`）
 
@@ -54,7 +61,7 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 
 - `question.reviewStatus`：0 待审核 / 1 已通过 / 2 未通过（`QuestionReviewStatusEnum`），`reviewMessage` 是驳回理由，`reviewerId` / `reviewTime` 记谁什么时候审的。管理员发的题直接通过（`initReview`），其他人发的待审核。
 - **可见范围**：已通过的所有人可见，其余只有作者和管理员可见（`isVisibleTo`）。按 id 取题凡是面向用户的（题目详情、题解、初始代码、提交、鸭鸭、加进题单、挂笔记）都走 `getVisibleQuestion`，看不到的当作不存在（NOT_FOUND）。列表和统计在查询里只取已通过的：题库列表、标签、做题进度、学习统计、公开提交（`list/page` 的 `notInSql`、`group/page` 的 JOIN）；题单的 `selectActiveItems` 带 `viewerId`，别人没通过的题不显示。
-- **改题**（`reviewAfterEdit`）：作者改已通过的题，改了标题、题面、答案、判题配置、用例或初始代码就回到待审核（只改标签不用）；待审核、没通过的改了就（重新）提交。管理员改不影响。
+- **改题**（`reviewAfterEdit`）：作者改已通过的题，改了标题、题面、答案、判题配置、参数定义、用例（内容、个数、顺序）或初始代码就回到待审核（只改标签、标程不用）；待审核、没通过的改了就（重新）提交。管理员改不影响。
 - **审核**：`POST /question/review`（管理员）通过或驳回（驳回要理由，200 字以内；已通过的也能驳回，相当于下架），用 `UpdateWrapper` 写，不改 `updateTime`；`GET /question/review/count` 是待审核数。前端对接见 `docs/frontend/question-review.md`。
 
 ### 题单和收藏（`QuestionListServiceImpl`，接口 `/question_list/*`）
@@ -101,7 +108,7 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 ### 重要约定
 
 - **提交相关接口都在 `QuestionController`**：`/question/question_submit/do`、`list/page`、`group/page`、`rank`、`get`、`queue/status`、`my/list/page`、`my/get`。
-- **JSON 以文本存库**：`question.tags` / `judgeCase` / `judgeConfig` 和 `question_submit.judgeInfo` 是 text 列存 JSON 字符串；结构化 `judgeCase` 统一经 `JudgeCaseDataService` 校验和转换，其他字段沿用 Hutool `JSONUtil`。
+- **JSON 以文本存库**：`question.tags` / `judgeCase` / `judgeConfig` 和 `question_submit.judgeInfo` 是 text 列存 JSON 字符串；`judgeCase`（参数定义）和用例文本统一经 `JudgeCaseDataService` 校验和转换，其他字段沿用 Hutool `JSONUtil`。
 - **Long 精度**：`JsonConfig` 全局把 Long 序列化为字符串（防止前端 JS 精度丢失）。
 - **`map-underscore-to-camel-case: false`**：实体字段名必须与数据库列名完全一致（如 `userAccount`）。
 - **逻辑删除**：全局 `isDelete` 字段（MyBatis-Plus 全局配置）。

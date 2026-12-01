@@ -119,9 +119,9 @@ class QuestionServiceImplReviewTest {
         Question update = new Question();
         update.setTags("[\"数组\",\"easy\"]");
         update.setTitle("两数之和");
-        update.setJudgeCase("{\"cases\":[]}");
+        update.setJudgeCase("{\"inputDefinitions\":[]}");
 
-        assertFalse(service.reviewAfterEdit(question(APPROVED), update, null, null, author));
+        assertFalse(service.reviewAfterEdit(question(APPROVED), update, null, null, false, author));
         assertNull(update.getReviewStatus());
     }
 
@@ -129,12 +129,25 @@ class QuestionServiceImplReviewTest {
     void changingTheStatementOrCasesOfAnApprovedQuestionNeedsReviewAgain() {
         Question titled = new Question();
         titled.setTitle("两数之和（加强版）");
-        assertTrue(service.reviewAfterEdit(question(APPROVED), titled, null, null, author));
+        assertTrue(service.reviewAfterEdit(question(APPROVED), titled, null, null, false, author));
         assertEquals(PENDING, titled.getReviewStatus());
 
+        Question definitions = new Question();
+        definitions.setJudgeCase("{\"inputDefinitions\":[{\"name\":\"n\",\"type\":\"INTEGER\"}]}");
+        assertTrue(service.reviewAfterEdit(question(APPROVED), definitions, null, null, false, author));
+
         Question cases = new Question();
-        cases.setJudgeCase("{\"cases\":[1]}");
-        assertTrue(service.reviewAfterEdit(question(APPROVED), cases, null, null, author));
+        assertTrue(service.reviewAfterEdit(question(APPROVED), cases, null, null, true, author));
+        assertEquals(PENDING, cases.getReviewStatus());
+    }
+
+    @Test
+    void changingOnlyTheStandardSolutionNeedsNoReview() {
+        Question update = new Question();
+        update.setStandardLanguage("python");
+        update.setStandardCode("print(1)");
+
+        assertFalse(service.reviewAfterEdit(question(APPROVED), update, null, null, false, author));
     }
 
     @Test
@@ -144,23 +157,23 @@ class QuestionServiceImplReviewTest {
 
         when(starterCodeService.normalizeStarterCodes(requests, null))
                 .thenReturn(List.of(starterCode("java", "class Main {}")));
-        assertFalse(service.reviewAfterEdit(question(APPROVED), new Question(), requests, null, author));
+        assertFalse(service.reviewAfterEdit(question(APPROVED), new Question(), requests, null, false, author));
 
         when(starterCodeService.normalizeStarterCodes(requests, null))
                 .thenReturn(List.of(starterCode("java", "class Main { int x; }")));
-        assertTrue(service.reviewAfterEdit(question(APPROVED), new Question(), requests, null, author));
+        assertTrue(service.reviewAfterEdit(question(APPROVED), new Question(), requests, null, false, author));
     }
 
     @Test
     void editingARejectedQuestionSubmitsItAgainButAdminsChangeNothing() {
         Question update = new Question();
         update.setTags("[\"数组\"]");
-        assertTrue(service.reviewAfterEdit(question(REJECTED), update, null, null, author));
+        assertTrue(service.reviewAfterEdit(question(REJECTED), update, null, null, false, author));
         assertEquals(PENDING, update.getReviewStatus());
 
         Question byAdmin = new Question();
         byAdmin.setTitle("管理员改的标题");
-        assertFalse(service.reviewAfterEdit(question(APPROVED), byAdmin, null, null, admin));
+        assertFalse(service.reviewAfterEdit(question(APPROVED), byAdmin, null, null, false, admin));
         assertNull(byAdmin.getReviewStatus());
     }
 
@@ -218,7 +231,7 @@ class QuestionServiceImplReviewTest {
         question.setTitle("两数之和");
         question.setContent("给定数组");
         question.setTags("[\"数组\"]");
-        question.setJudgeCase("{\"cases\":[]}");
+        question.setJudgeCase("{\"inputDefinitions\":[]}");
         question.setReviewStatus(status);
         return question;
     }

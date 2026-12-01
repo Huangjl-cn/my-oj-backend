@@ -10,7 +10,7 @@ import java.util.List;
 /**
  * 根据题目输入、输出定义生成各语言初始代码模板。
  *
- * <p>输入从标准输入读：一个参数一行，每个值是 JSON（见 JudgeInputEncoder）。各语言都用一个 readLine 读一行，
+ * <p>输入从标准输入读：一个参数一行，每个值是 JSON（就是用例表里存的输入原文）。各语言都用一个 readLine 读一行，
  * 数字直接转换，字符串、布尔值、数组按 JSON 解析；答案按 JSON 打印。
  */
 public final class QuestionStarterCodeDefaults {

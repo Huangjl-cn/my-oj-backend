@@ -3,7 +3,7 @@ package com.hjl.oj.judge.strategy.comparator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
 import com.hjl.oj.judge.strategy.model.JudgeContext;
-import com.hjl.oj.model.dto.question.JudgeCase;
+import com.hjl.oj.judge.strategy.model.JudgeTestCase;
 import com.hjl.oj.model.dto.question.JudgeCaseConfig;
 import com.hjl.oj.model.dto.question.JudgeValueDefinition;
 import com.hjl.oj.model.enums.JudgeInfoMessageEnum;
@@ -14,6 +14,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class JudgeOutputComparatorTest {
 
@@ -26,7 +27,7 @@ class JudgeOutputComparatorTest {
     void arrayComparisonUsesJsonValuesInsteadOfRawFormatting() {
         JudgeContext context = context(
                 "INTEGER_ARRAY",
-                List.of(judgeCase(List.of(1, 2, 3), List.of(1, 2, 3))),
+                List.of(judgeCase("[1,2,3]", List.of(1, 2, 3))),
                 List.of("[1, 2, 3]"));
 
         JudgeInfo result = comparator.compare(context, acceptedInfo());
@@ -38,12 +39,12 @@ class JudgeOutputComparatorTest {
     void wrongAnswerContainsOnlyTheFirstFailedCase() {
         JudgeContext context = context(
                 "INTEGER",
-                List.of(judgeCase(1, 3), judgeCase(5, 11)),
+                List.of(judgeCase("1", 3), judgeCase("5", 11)),
                 List.of("4", "12"));
 
         JudgeInfo result = comparator.compare(context, acceptedInfo());
 
-        assertEquals("Wrong Answer\n用例: 1\n输入:\n[1]\n预期输出:\n3\n实际输出:\n4",
+        assertEquals("Wrong Answer\n用例: 1\n输入:\n1\n预期输出:\n3\n实际输出:\n4",
                 result.getMessage());
         assertFalse(result.getMessage().contains("11"));
         assertFalse(result.getMessage().contains("12"));
@@ -53,33 +54,41 @@ class JudgeOutputComparatorTest {
     void extraDebugOutputIsWrongAnswer() {
         JudgeContext context = context(
                 "INTEGER_ARRAY",
-                List.of(judgeCase(List.of(1), List.of(1))),
+                List.of(judgeCase("[1]", List.of(1))),
                 List.of("debug\n[1]"));
 
         JudgeInfo result = comparator.compare(context, acceptedInfo());
 
-        assertEquals("Wrong Answer\n用例: 1\n输入:\n[[1]]\n预期输出:\n[1]\n实际输出:\ndebug\n[1]",
+        assertEquals("Wrong Answer\n用例: 1\n输入:\n[1]\n预期输出:\n[1]\n实际输出:\ndebug\n[1]",
                 result.getMessage());
     }
 
-    private JudgeContext context(String outputType, List<JudgeCase> cases, List<String> outputList) {
+    @Test
+    void largeInputsAreClippedInTheMessage() {
+        String bigInput = "[" + "1,".repeat(5000) + "1]";
+        JudgeContext context = context("INTEGER", List.of(judgeCase(bigInput, 1)), List.of("2"));
+
+        String message = comparator.compare(context, acceptedInfo()).getMessage();
+
+        assertTrue(message.contains("…（共 " + bigInput.length() + " 个字符）"));
+        assertTrue(message.length() < 1200);
+    }
+
+    private JudgeContext context(String outputType, List<JudgeTestCase> cases, List<String> outputList) {
         JudgeValueDefinition outputDefinition = new JudgeValueDefinition();
         outputDefinition.setType(outputType);
         JudgeCaseConfig config = new JudgeCaseConfig();
         config.setOutputDefinition(outputDefinition);
-        config.setCases(cases);
 
         JudgeContext context = new JudgeContext();
         context.setJudgeCaseConfig(config);
+        context.setJudgeCases(cases);
         context.setOutputList(outputList);
         return context;
     }
 
-    private JudgeCase judgeCase(Object input, Object expectedOutput) {
-        JudgeCase judgeCase = new JudgeCase();
-        judgeCase.setInputs(List.of(objectMapper.valueToTree(input)));
-        judgeCase.setExpectedOutput(objectMapper.valueToTree(expectedOutput));
-        return judgeCase;
+    private JudgeTestCase judgeCase(String input, Object expectedOutput) {
+        return new JudgeTestCase(input, objectMapper.valueToTree(expectedOutput));
     }
 
     private JudgeInfo acceptedInfo() {

@@ -27,7 +27,7 @@ flowchart LR
     C --> D{"原子抢占<br/>WAITING → RUNNING"}
     D -- "抢占失败" --> X["丢弃任务<br/>防止重复判题"]
     D -- "抢占成功" --> E["CodeSandboxFactory<br/>remote / example"]
-    E --> F["沙箱编译执行<br/>cases[].args[]"]
+    E --> F["沙箱编译执行<br/>用例原文作标准输入"]
     F --> G["JudgeManager<br/>按语言选择策略"]
     G --> H["AbstractJudgeStrategy<br/>执行错误 / 资源限制检查"]
     H --> I["JudgeOutputComparator<br/>JSON 输出类型化比较"]

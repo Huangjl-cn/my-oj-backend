@@ -21,6 +21,11 @@ public class JudgeContext {
 
     private JudgeCaseConfig judgeCaseConfig;
 
+    /**
+     * 用例，顺序和 outputList 一致
+     */
+    private List<JudgeTestCase> judgeCases;
+
     private Question question;
 
     private QuestionSubmit questionSubmit;

@@ -3,22 +3,27 @@ package com.hjl.oj.judge;
 import cn.hutool.json.JSONUtil;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.exception.BusinessException;
+import com.hjl.oj.exception.ThrowUtils;
 import com.hjl.oj.judge.codesandbox.CodeSandbox;
 import com.hjl.oj.judge.codesandbox.CodeSandboxFactory;
 import com.hjl.oj.judge.codesandbox.CodeSandboxProxy;
+import com.hjl.oj.judge.codesandbox.model.ExecuteCaseRequest;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCodeRequest;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCodeResponse;
 import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
 import com.hjl.oj.judge.strategy.model.JudgeContext;
+import com.hjl.oj.judge.strategy.model.JudgeTestCase;
 import com.hjl.oj.model.dto.question.JudgeCaseConfig;
 import com.hjl.oj.model.dto.question.JudgeConfig;
 import com.hjl.oj.model.entity.Question;
+import com.hjl.oj.model.entity.QuestionJudgeCase;
 import com.hjl.oj.model.entity.QuestionSubmit;
 import com.hjl.oj.model.enums.ExecuteStatusEnum;
 import com.hjl.oj.model.enums.JudgeInfoMessageEnum;
 import com.hjl.oj.model.enums.QuestionSubmitLanguageEnum;
 import com.hjl.oj.model.enums.QuestionSubmitStatusEnum;
 import com.hjl.oj.service.JudgeCaseDataService;
+import com.hjl.oj.service.QuestionJudgeCaseService;
 import com.hjl.oj.service.QuestionService;
 import com.hjl.oj.service.QuestionSubmitService;
 import jakarta.annotation.Resource;
@@ -46,7 +51,7 @@ public class JudgeServiceImpl implements JudgeService {
     private JudgeCaseDataService judgeCaseDataService;
 
     @Resource
-    private JudgeInputEncoder judgeInputEncoder;
+    private QuestionJudgeCaseService questionJudgeCaseService;
 
     @Value("${codesandbox.type:example}")
     private String type;
@@ -94,10 +99,18 @@ public class JudgeServiceImpl implements JudgeService {
         String judgeCaseStr = question.getJudgeCase();
         JudgeCaseConfig judgeCaseConfig = judgeCaseDataService.deserialize(judgeCaseStr);
         judgeCaseDataService.validate(judgeCaseConfig);
+        List<QuestionJudgeCase> storedCases = questionJudgeCaseService.listByQuestionId(question.getId());
+        ThrowUtils.throwIf(storedCases.isEmpty(), ErrorCode.SYSTEM_ERROR, "题目没有判题用例");
+        List<JudgeTestCase> judgeCases = storedCases.stream()
+                .map(stored -> new JudgeTestCase(stored.getInput(),
+                        judgeCaseDataService.readValue(stored.getExpectedOutput())))
+                .toList();
         ExecuteCodeRequest executeCodeRequest = ExecuteCodeRequest.builder()
                 .code(code)
                 .language(language)
-                .cases(judgeInputEncoder.encode(judgeCaseConfig))
+                .cases(judgeCases.stream()
+                        .map(judgeCase -> ExecuteCaseRequest.builder().input(judgeCase.input() + "\n").build())
+                        .toList())
                 .timeLimit(sandboxTimeLimit(question, language))
                 .build();
         //调用代码沙箱执行代码，获取结果
@@ -109,6 +122,7 @@ public class JudgeServiceImpl implements JudgeService {
         judgeContext.setJudgeInfo(executeCodeResponse.getJudgeInfo());
         judgeContext.setOutputList(outputList);
         judgeContext.setJudgeCaseConfig(judgeCaseConfig);
+        judgeContext.setJudgeCases(judgeCases);
         judgeContext.setQuestion(question);
         judgeContext.setQuestionSubmit(questionSubmit);
         //根据语言属性来获取执行哪个判题策略

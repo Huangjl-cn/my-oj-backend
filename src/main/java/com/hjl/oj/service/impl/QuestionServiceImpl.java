@@ -25,6 +25,7 @@ import com.hjl.oj.model.vo.QuestionStarterCodeVO;
 import com.hjl.oj.model.vo.QuestionTagVO;
 import com.hjl.oj.model.vo.QuestionVO;
 import com.hjl.oj.model.vo.UserVO;
+import com.hjl.oj.service.QuestionJudgeCaseService;
 import com.hjl.oj.service.QuestionService;
 import com.hjl.oj.service.QuestionStarterCodeService;
 import com.hjl.oj.service.UserService;
@@ -61,6 +62,9 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
 
     @Resource
     private QuestionStarterCodeService questionStarterCodeService;
+
+    @Resource
+    private QuestionJudgeCaseService questionJudgeCaseService;
 
     /**
      * 判断传入的用例参数是否合法
@@ -106,12 +110,15 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
     @Transactional(rollbackFor = Exception.class)
     public long createQuestionWithStarterCodes(Question question,
                                                List<QuestionStarterCodeSaveRequest> starterCodeList,
-                                               JudgeCaseConfig judgeCaseConfig) {
+                                               JudgeCaseConfig judgeCaseConfig,
+                                               QuestionJudgeCaseService.SavePlan casePlan) {
+        ThrowUtils.throwIf(casePlan == null, ErrorCode.PARAMS_ERROR, "判题用例不能为空");
         List<QuestionStarterCode> starterCodes = questionStarterCodeService
                 .normalizeStarterCodes(starterCodeList, judgeCaseConfig);
         boolean saved = this.save(question);
         ThrowUtils.throwIf(!saved, ErrorCode.OPERATION_ERROR, "题目保存失败");
         questionStarterCodeService.replaceStarterCodes(question.getId(), starterCodes);
+        questionJudgeCaseService.apply(question.getId(), casePlan);
         return question.getId();
     }
 
@@ -119,7 +126,8 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
     @Transactional(rollbackFor = Exception.class)
     public boolean updateQuestionWithStarterCodes(Question question,
                                                   List<QuestionStarterCodeSaveRequest> starterCodeList,
-                                                  JudgeCaseConfig judgeCaseConfig) {
+                                                  JudgeCaseConfig judgeCaseConfig,
+                                                  QuestionJudgeCaseService.SavePlan casePlan) {
         List<QuestionStarterCode> starterCodes = null;
         if (starterCodeList != null) {
             starterCodes = questionStarterCodeService.normalizeStarterCodes(starterCodeList, judgeCaseConfig);
@@ -131,8 +139,10 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
                 question.getAnswer(),
                 question.getJudgeConfig(),
                 question.getJudgeCase(),
+                question.getStandardLanguage(),
+                question.getStandardCode(),
                 question.getReviewStatus());
-        ThrowUtils.throwIf(!hasQuestionUpdates && starterCodes == null,
+        ThrowUtils.throwIf(!hasQuestionUpdates && starterCodes == null && casePlan == null,
                 ErrorCode.PARAMS_ERROR, "没有需要更新的内容");
         if (hasQuestionUpdates) {
             boolean updated = this.updateById(question);
@@ -140,6 +150,9 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
         }
         if (starterCodes != null) {
             questionStarterCodeService.replaceStarterCodes(question.getId(), starterCodes);
+        }
+        if (casePlan != null) {
+            questionJudgeCaseService.apply(question.getId(), casePlan);
         }
         return true;
     }
@@ -318,12 +331,12 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
 
     @Override
     public boolean reviewAfterEdit(Question old, Question update, List<QuestionStarterCodeSaveRequest> starterCodeList,
-                                   JudgeCaseConfig judgeCaseConfig, User editor) {
+                                   JudgeCaseConfig judgeCaseConfig, boolean casesChanged, User editor) {
         if (userService.isAdmin(editor)) {
             return Objects.equals(old.getReviewStatus(), QuestionReviewStatusEnum.PENDING.getValue());
         }
         // 已通过的只有改了要紧的内容才重新审；待审核、没通过的改了就是（重新）提交
-        if (QuestionReviewStatusEnum.isApproved(old.getReviewStatus())
+        if (QuestionReviewStatusEnum.isApproved(old.getReviewStatus()) && !casesChanged
                 && !contentChanged(old, update, starterCodeList, judgeCaseConfig)) {
             return false;
         }
@@ -332,7 +345,7 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
     }
 
     /**
-     * 题面、答案、判题配置、用例、初始代码有没有改（标签不算）。update 里为 null 的字段表示不改
+     * 题面、答案、判题配置、参数定义、初始代码有没有改（标签、标程不算；用例由调用方另算）。update 里为 null 的字段表示不改
      */
     private boolean contentChanged(Question old, Question update, List<QuestionStarterCodeSaveRequest> starterCodeList,
                                    JudgeCaseConfig judgeCaseConfig) {
