@@ -1,15 +1,20 @@
 package com.hjl.oj.judge.strategy.impl;
 
 import cn.hutool.json.JSONUtil;
+import com.fasterxml.jackson.databind.node.IntNode;
 import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
 import com.hjl.oj.judge.strategy.model.JudgeContext;
+import com.hjl.oj.judge.strategy.model.JudgeTestCase;
 import com.hjl.oj.model.dto.question.JudgeConfig;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.enums.ExecuteStatusEnum;
 import com.hjl.oj.model.enums.JudgeInfoMessageEnum;
+import com.hjl.oj.service.QuestionJudgeCaseService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -29,6 +34,38 @@ class JudgeStrategyTest {
         JudgeInfo result = new DefaultJudgeStrategy().evaluate(context);
 
         assertEquals("sandbox stack trace", result.getMessage());
+    }
+
+    @Test
+    void runtimeFailuresNameTheCaseTheSandboxStoppedAt() {
+        JudgeContext context = buildContext(3, "Time Limit Exceeded\nCPU time exceeded 3000 ms", 0L, 3000L,
+                1024L, 1000L);
+        context.setJudgeCases(List.of(
+                new JudgeTestCase("[2,7]\n9", IntNode.valueOf(0)),
+                new JudgeTestCase("[1,2]\n3", IntNode.valueOf(0)),
+                new JudgeTestCase("[5]\n5", IntNode.valueOf(0))));
+        // 第 1 个用例的输出加上出错的第 2 个用例的输出
+        context.setOutputList(List.of("[0,1]", ""));
+
+        JudgeInfo timeout = new DefaultJudgeStrategy().evaluate(context);
+        assertEquals("Time Limit Exceeded\n用例: 2\n输入:\n[1,2]\n3\n详情:\nCPU time exceeded 3000 ms",
+                timeout.getMessage());
+        assertEquals(2, timeout.getCaseIndex());
+        assertEquals(QuestionJudgeCaseService.fingerprint("[1,2]\n3", "0"), timeout.getCaseHash());
+
+        context.getJudgeInfo().setMessage("Runtime Error");
+        context.setOutputList(List.of());
+        assertEquals("Runtime Error\n用例: 1\n输入:\n[2,7]\n9",
+                new DefaultJudgeStrategy().evaluate(context).getMessage());
+    }
+
+    @Test
+    void compileErrorsDoNotNameACase() {
+        JudgeContext context = buildContext(2, "Compile Error\nMain.java:1: error", 0L, 0L, 1024L, 1000L);
+        context.setJudgeCases(List.of(new JudgeTestCase("1", IntNode.valueOf(1))));
+        context.setOutputList(List.of());
+
+        assertEquals("Compile Error\nMain.java:1: error", new DefaultJudgeStrategy().evaluate(context).getMessage());
     }
 
     @Test

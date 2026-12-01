@@ -9,6 +9,7 @@ import com.hjl.oj.judge.strategy.model.JudgeTestCase;
 import com.hjl.oj.model.enums.JudgeInfoMessageEnum;
 import com.hjl.oj.model.enums.JudgeValueTypeEnum;
 import com.hjl.oj.service.JudgeCaseDataService;
+import com.hjl.oj.service.QuestionJudgeCaseService;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Component;
 
@@ -52,6 +53,7 @@ public class JudgeOutputComparator {
             String actualOutput = outputList.get(i);
             if (!matchesExpected(outputType, judgeCase.expectedOutput(), actualOutput)) {
                 result.setMessage(wrongAnswerMessage(i, judgeCase, actualOutput));
+                recordFailedCase(result, i, judgeCase);
                 return result;
             }
         }
@@ -59,6 +61,7 @@ public class JudgeOutputComparator {
         if (outputList.size() < judgeCases.size()) {
             int failedIndex = outputList.size();
             result.setMessage(wrongAnswerMessage(failedIndex, judgeCases.get(failedIndex), NO_OUTPUT));
+            recordFailedCase(result, failedIndex, judgeCases.get(failedIndex));
             return result;
         }
         if (outputList.size() > judgeCases.size()) {
@@ -156,12 +159,26 @@ public class JudgeOutputComparator {
 
     private String wrongAnswerMessage(int index, JudgeTestCase judgeCase, String actualOutput) {
         return "Wrong Answer\n用例: " + (index + 1)
-                + "\n输入:\n" + clip(judgeCase.input())
-                + "\n预期输出:\n" + clip(judgeCase.expectedOutput().toString())
-                + "\n实际输出:\n" + clip(StringUtils.defaultIfBlank(actualOutput, NO_OUTPUT));
+                + "\n输入:\n" + clipForMessage(judgeCase.input())
+                + "\n预期输出:\n" + clipForMessage(judgeCase.expectedOutput().toString())
+                + "\n实际输出:\n" + clipForMessage(StringUtils.defaultIfBlank(actualOutput, NO_OUTPUT));
     }
 
-    private static String clip(String text) {
+    /**
+     * 在判题信息里记下出错的用例：第几个、id、内容指纹，以及输入或预期输出有没有只显示开头
+     */
+    public static void recordFailedCase(JudgeInfo result, int index, JudgeTestCase judgeCase) {
+        result.setCaseIndex(index + 1);
+        result.setCaseId(judgeCase.id());
+        result.setCaseHash(QuestionJudgeCaseService.fingerprint(judgeCase.input(), judgeCase.expectedText()));
+        result.setCaseTruncated(judgeCase.input().length() > MESSAGE_PART_CHARS
+                || judgeCase.expectedText().length() > MESSAGE_PART_CHARS);
+    }
+
+    /**
+     * 判题信息里一段内容最多显示 1000 个字符，大用例只给开头和总长度
+     */
+    public static String clipForMessage(String text) {
         if (text.length() <= MESSAGE_PART_CHARS) {
             return text;
         }
