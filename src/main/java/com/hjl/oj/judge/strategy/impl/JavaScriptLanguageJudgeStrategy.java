@@ -10,7 +10,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class JavaScriptLanguageJudgeStrategy extends AbstractJudgeStrategy implements LanguageJudgeStrategy {
 
-    private static final long ADDITIONAL_MEMORY_KB = 32 * 1024L;
+    private static final long ADDITIONAL_MEMORY_KB = 64 * 1024L;
     private static final long ADDITIONAL_TIME_MS = 1000L;
 
     @Override
