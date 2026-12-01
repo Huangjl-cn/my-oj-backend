@@ -31,6 +31,23 @@ GET /api/question/question_submit/my/get?id=提交ID
 
 成功时 `data` 为 `QuestionSubmitVO`，包含提交代码、语言、状态、时间以及对象形式的 `judgeInfo`。提交不属于当前用户时统一返回 `40400`，不要区分记录不存在与无权访问。
 
+## 没通过时出错的用例
+
+答案错误、运行出错、超时、内存超限、输出超限时，`judgeInfo.message` 第一行是结论，接着是「用例: N」和这个用例的输入（答案错误还有预期输出和实际输出），内容超过 1000 个字符只给开头。`judgeInfo` 里另有：
+
+| 字段 | 说明 |
+|---|---|
+| `caseIndex` | 判题时是第几个用例（从 1 开始） |
+| `caseId` | 用例 id |
+| `caseHash` | 用例当时的内容指纹 |
+| `caseTruncated` | 输入或预期输出只显示了开头，可以下载全文 |
+
+```http
+GET /api/question/question_submit/case?id=提交ID
+```
+
+登录即可，题目要看得到。`data`：`caseIndex`、`currentIndex`（现在是第几个）、`changed`（提交之后用例内容改过，下载的是现在的版本）、`input`、`expectedOutput`。用例删了返回 `40400`，`message` 为「这个用例已经删掉了」；这个功能之前的提交没有记下用例，也返回 `40400`。
+
 ## 前端交互
 
 1. 进入题目详情后请求第一页提交摘要。

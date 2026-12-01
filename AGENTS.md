@@ -39,7 +39,7 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 4. **沙箱**（工厂 + 代理模式）：`CodeSandboxFactory` 按 `codesandbox.type` 创建实现，`CodeSandboxProxy` 包一层，在 DEBUG 级别记录完整的请求和响应。两个实现：
    - `RemoteCodeSandbox`：调用真实沙箱的 `/executeCode`，所有语言走同一个接口；每个请求用 ECDSA 签名（`SandboxAuthSigner`，协议见 `docs/sandbox-auth/README.md`）；
    - `ExampleCodeSandbox`：本地模拟，不联网，判题结果是假的，只用于跑通流程。
-5. **策略**（策略模式 + 模板方法）：`AbstractJudgeStrategy.evaluate` 统一处理执行错误和资源限制；`JudgeManager` 用语言枚举注册表选择策略，再由共享的 `JudgeOutputComparator` 解析模板输出的 JSON 并按声明的类型比较。C++ 使用题目的基准限制，Go 额外 16 MB，Java 额外 64 MB / 2000 ms，Python 额外 32 MB / 2000 ms，JavaScript 额外 64 MB / 1000 ms（Node 空程序就要 50 MB 左右）。时间补偿也加在交给沙箱的 CPU 时间上限里（`JudgeStrategy.timeLimitWithAllowance`，判题请求的 `timeLimit`）。沙箱返回的时间是 CPU 时间、内存是常驻内存峰值。
+5. **策略**（策略模式 + 模板方法）：`AbstractJudgeStrategy.evaluate` 统一处理执行错误和资源限制（运行出错、超时、内存超限、输出超限时，在结论后写上沙箱停在第几个用例和它的输入，再接沙箱的诊断，格式和答案错误一样，大内容只给开头）；`JudgeManager` 用语言枚举注册表选择策略，再由共享的 `JudgeOutputComparator` 解析模板输出的 JSON 并按声明的类型比较。C++ 使用题目的基准限制，Go 额外 16 MB，Java 额外 64 MB / 2000 ms，Python 额外 32 MB / 2000 ms，JavaScript 额外 64 MB / 1000 ms（Node 空程序就要 50 MB 左右）。时间补偿也加在交给沙箱的 CPU 时间上限里（`JudgeStrategy.timeLimitWithAllowance`，判题请求的 `timeLimit`）。沙箱返回的时间是 CPU 时间、内存是常驻内存峰值。
 6. **用例**：题目的 `judgeCase` 只存输入参数定义和输出类型；用例在 `question_judge_case` 表，一行一个，存**原文**：`input` 就是程序的标准输入（一个参数一行，每个值写成 JSON，字符串带引号），`expectedOutput` 是一个 JSON 值。判题时 `input` 加上末尾换行原样交给沙箱，`expectedOutput` 读成 JSON 交给比较器；各语言的初始代码模板（`QuestionStarterCodeDefaults`）用一个 `readLine` 按行读。沙箱只把输入交给程序并返回 stdout，不理解 OJ 的值类型，也不接收预期答案。
 
 ### 出题：用例和标程（`QuestionJudgeCaseServiceImpl`、`StandardRunService`，前端对接见 `docs/frontend/judge-cases.md`）
@@ -107,7 +107,7 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 
 ### 重要约定
 
-- **提交相关接口都在 `QuestionController`**：`/question/question_submit/do`、`list/page`、`group/page`、`rank`、`get`、`queue/status`、`my/list/page`、`my/get`。
+- **提交相关接口都在 `QuestionController`**：`/question/question_submit/do`、`list/page`、`group/page`、`rank`、`get`、`queue/status`、`my/list/page`、`my/get`、`case`（没通过时出错用例的全文；判题信息记下 `caseIndex` / `caseId` / `caseHash`，用 `QuestionJudgeCaseService.fingerprint` 判断提交之后用例改过没有，前端对接见 `docs/frontend/my-submissions.md`）。
 - **JSON 以文本存库**：`question.tags` / `judgeCase` / `judgeConfig` 和 `question_submit.judgeInfo` 是 text 列存 JSON 字符串；`judgeCase`（参数定义）和用例文本统一经 `JudgeCaseDataService` 校验和转换，其他字段沿用 Hutool `JSONUtil`。
 - **Long 精度**：`JsonConfig` 全局把 Long 序列化为字符串（防止前端 JS 精度丢失）。
 - **`map-underscore-to-camel-case: false`**：实体字段名必须与数据库列名完全一致（如 `userAccount`）。
