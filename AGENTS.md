@@ -22,6 +22,7 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 - 在 IDE 里运行 `MainApplication` 时加 VM 参数 `-Dspring.profiles.active=dev`。
 - 接口文档（仅 dev）：`http://localhost:8102/api/doc.html`。
 - **数据库结构**由 Flyway 管，表结构的唯一来源是 `src/main/resources/db/migration/`：`V1__init.sql` 是 Flyway 接管前的全部表，之后每次改表加一个新版本（`V2__question_review.sql`、`V3__hint_levels.sql`……）。后端启动时按版本号执行还没执行过的，记录在 `flyway_schema_history`；已经有表、但没有记录的库（接管前建的）把现有结构记为第 1 版（`baseline-on-migrate`）。
+  - 要读写数据、靠 SQL 写不出来的迁移用 Java 写，放在 `src/main/java/db/migration/`（例如 `V5__starter_code_stdin`：把没人改过的初始代码换成标准输入的新模板，判断用冻结在旁边的旧生成逻辑 `LegacyArgsStarterCode`）。
   - **执行过的版本不能再改**（校验值对不上会拒绝启动），要调整就再加一个版本；MySQL 的表结构变更不能回滚，迁移失败时后端起不来、部署脚本会切回上一版，修好后再部署。新加的列要有默认值，让切回的旧版本照常能跑。
   - 开发用管理员 admin / 12345678 在 `db/dev/R__dev_admin.sql`，只在 dev 下执行（`application-dev.yml` 多加了这个目录），只在 user 表为空时插入；线上没有默认管理员。
   - 测试不连数据库，`application-test.yml` 关掉了 Flyway。
@@ -38,8 +39,8 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 4. **沙箱**（工厂 + 代理模式）：`CodeSandboxFactory` 按 `codesandbox.type` 创建实现，`CodeSandboxProxy` 包一层，在 DEBUG 级别记录完整的请求和响应。两个实现：
    - `RemoteCodeSandbox`：调用真实沙箱的 `/executeCode`，所有语言走同一个接口；每个请求用 ECDSA 签名（`SandboxAuthSigner`，协议见 `docs/sandbox-auth/README.md`）；
    - `ExampleCodeSandbox`：本地模拟，不联网，判题结果是假的，只用于跑通流程。
-5. **策略**（策略模式 + 模板方法）：`AbstractJudgeStrategy.evaluate` 统一处理执行错误和资源限制；`JudgeManager` 用语言枚举注册表选择策略，再由共享的 `JudgeOutputComparator` 解析模板输出的 JSON 并按声明的类型比较。C++ 使用题目的基准限制，Go 额外 16 MB，Java 额外 64 MB / 2000 ms，Python 额外 32 MB / 2000 ms，JavaScript 额外 32 MB / 1000 ms。
-6. **结构化用例**：题目的 `judgeCase` 保存参数定义、输出定义和结构化用例。`JudgeInputEncoder` 把每条用例编码为 `cases[].args[]`；沙箱只原样传递参数并返回 stdout，不理解 OJ 的值类型，也不接收预期答案。
+5. **策略**（策略模式 + 模板方法）：`AbstractJudgeStrategy.evaluate` 统一处理执行错误和资源限制；`JudgeManager` 用语言枚举注册表选择策略，再由共享的 `JudgeOutputComparator` 解析模板输出的 JSON 并按声明的类型比较。C++ 使用题目的基准限制，Go 额外 16 MB，Java 额外 64 MB / 2000 ms，Python 额外 32 MB / 2000 ms，JavaScript 额外 64 MB / 1000 ms（Node 空程序就要 50 MB 左右）。时间补偿也加在交给沙箱的 CPU 时间上限里（`JudgeStrategy.timeLimitWithAllowance`，判题请求的 `timeLimit`）。沙箱返回的时间是 CPU 时间、内存是常驻内存峰值。
+6. **结构化用例**：题目的 `judgeCase` 保存参数定义、输出定义和结构化用例。`JudgeInputEncoder` 把每条用例编码成程序的标准输入 `cases[].input`：一个参数一行，每个值写成 JSON（字符串带引号转义）；各语言的初始代码模板（`QuestionStarterCodeDefaults`）用一个 `readLine` 按行读。沙箱只把输入交给程序并返回 stdout，不理解 OJ 的值类型，也不接收预期答案。
 
 ### 提交归档与统计（`QuestionSubmitServiceImpl` + `QuestionSubmitMapper.xml`）
 
