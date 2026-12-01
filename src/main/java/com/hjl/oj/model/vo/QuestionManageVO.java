@@ -45,6 +45,15 @@ public class QuestionManageVO implements Serializable {
 
     private JudgeCaseConfig judgeCase;
 
+    @Schema(description = "判题用例，按顺序")
+    private List<QuestionJudgeCaseVO> judgeCases;
+
+    @Schema(description = "标程的语言")
+    private String standardLanguage;
+
+    @Schema(description = "标程代码")
+    private String standardCode;
+
     private Date createTime;
 
     private Date updateTime;

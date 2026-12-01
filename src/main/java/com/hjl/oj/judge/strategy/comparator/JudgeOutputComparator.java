@@ -5,8 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
 import com.hjl.oj.judge.strategy.model.JudgeContext;
-import com.hjl.oj.model.dto.question.JudgeCase;
-import com.hjl.oj.model.dto.question.JudgeCaseConfig;
+import com.hjl.oj.judge.strategy.model.JudgeTestCase;
 import com.hjl.oj.model.enums.JudgeInfoMessageEnum;
 import com.hjl.oj.model.enums.JudgeValueTypeEnum;
 import com.hjl.oj.service.JudgeCaseDataService;
@@ -28,6 +27,11 @@ public class JudgeOutputComparator {
 
     private static final double DOUBLE_TOLERANCE = 1e-6;
 
+    /**
+     * 错误信息里每段内容（输入、预期输出、实际输出）最多显示这么多字符，大用例只给开头
+     */
+    private static final int MESSAGE_PART_CHARS = 1000;
+
     private final ObjectMapper objectMapper;
 
     private final JudgeCaseDataService judgeCaseDataService;
@@ -38,18 +42,15 @@ public class JudgeOutputComparator {
     }
 
     public JudgeInfo compare(JudgeContext judgeContext, JudgeInfo result) {
-        JudgeCaseConfig config = judgeContext.getJudgeCaseConfig();
-        List<JudgeCase> judgeCases = config.getCases();
+        List<JudgeTestCase> judgeCases = judgeContext.getJudgeCases();
         List<String> outputList = Optional.ofNullable(judgeContext.getOutputList()).orElse(List.of());
         int comparableSize = Math.min(judgeCases.size(), outputList.size());
-        String outputType = config.getOutputDefinition().getType();
+        String outputType = judgeContext.getJudgeCaseConfig().getOutputDefinition().getType();
 
         for (int i = 0; i < comparableSize; i++) {
-            JudgeCase judgeCase = judgeCases.get(i);
+            JudgeTestCase judgeCase = judgeCases.get(i);
             String actualOutput = outputList.get(i);
-            JsonNode actualValue = parseOutput(actualOutput);
-            if (!judgeCaseDataService.matches(outputType, actualValue)
-                    || !equalsValue(outputType, judgeCase.getExpectedOutput(), actualValue)) {
+            if (!matchesExpected(outputType, judgeCase.expectedOutput(), actualOutput)) {
                 result.setMessage(wrongAnswerMessage(i, judgeCase, actualOutput));
                 return result;
             }
@@ -70,7 +71,18 @@ public class JudgeOutputComparator {
         return result;
     }
 
-    private JsonNode parseOutput(String output) {
+    /**
+     * 程序输出是不是一个合法的输出类型的值，并且和预期值相等
+     */
+    public boolean matchesExpected(String outputType, JsonNode expected, String actualOutput) {
+        JsonNode actualValue = parseOutput(actualOutput);
+        return judgeCaseDataService.matches(outputType, actualValue) && equalsValue(outputType, expected, actualValue);
+    }
+
+    /**
+     * 把程序输出读成一个 JSON 值；空的、不是 JSON、后面还有别的内容都返回 null
+     */
+    public JsonNode parseOutput(String output) {
         if (StringUtils.isBlank(output)) {
             return null;
         }
@@ -142,10 +154,17 @@ public class JudgeOutputComparator {
         return true;
     }
 
-    private String wrongAnswerMessage(int index, JudgeCase judgeCase, String actualOutput) {
+    private String wrongAnswerMessage(int index, JudgeTestCase judgeCase, String actualOutput) {
         return "Wrong Answer\n用例: " + (index + 1)
-                + "\n输入:\n" + judgeCase.getInputs()
-                + "\n预期输出:\n" + judgeCase.getExpectedOutput()
-                + "\n实际输出:\n" + StringUtils.defaultIfBlank(actualOutput, NO_OUTPUT);
+                + "\n输入:\n" + clip(judgeCase.input())
+                + "\n预期输出:\n" + clip(judgeCase.expectedOutput().toString())
+                + "\n实际输出:\n" + clip(StringUtils.defaultIfBlank(actualOutput, NO_OUTPUT));
+    }
+
+    private static String clip(String text) {
+        if (text.length() <= MESSAGE_PART_CHARS) {
+            return text;
+        }
+        return text.substring(0, MESSAGE_PART_CHARS) + "…（共 " + text.length() + " 个字符）";
     }
 }

@@ -30,7 +30,7 @@ public class QuestionAddRequest implements Serializable {
      */
     private String answer;
     /**
-     * 判题用例
+     * 输入参数定义和输出类型
      */
     private JudgeCaseConfig judgeCase;
     /**
@@ -42,4 +42,19 @@ public class QuestionAddRequest implements Serializable {
      * 各语言初始代码模板
      */
     private List<QuestionStarterCodeSaveRequest> starterCodeList;
+
+    /**
+     * 判题用例，按顺序；改了输入参数定义或输出类型时必须一起传
+     */
+    private List<QuestionJudgeCaseSaveRequest> judgeCases;
+
+    /**
+     * 标程的语言，不填就是没有标程
+     */
+    private String standardLanguage;
+
+    /**
+     * 标程代码
+     */
+    private String standardCode;
 }

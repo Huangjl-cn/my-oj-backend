@@ -25,12 +25,14 @@ import com.hjl.oj.model.enums.QuestionReviewStatusEnum;
 import com.hjl.oj.model.enums.QuestionSubmitLanguageEnum;
 import com.hjl.oj.model.vo.*;
 import com.hjl.oj.service.JudgeCaseDataService;
+import com.hjl.oj.service.QuestionJudgeCaseService;
 import com.hjl.oj.service.QuestionService;
 import com.hjl.oj.service.QuestionSubmitService;
 import com.hjl.oj.service.UserService;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.BeanUtils;
 import org.springframework.web.bind.annotation.*;
 
@@ -57,6 +59,14 @@ public class QuestionController {
 
     @Resource
     private JudgeCaseDataService judgeCaseDataService;
+
+    @Resource
+    private QuestionJudgeCaseService questionJudgeCaseService;
+
+    /**
+     * 标程代码的长度上限
+     */
+    private static final int MAX_STANDARD_CODE_CHARS = 64 * 1024;
 
     // region 增删改查
 
@@ -140,20 +150,22 @@ public class QuestionController {
             question.setTags(JSONUtil.toJsonStr(tags));
         }
         JudgeCaseConfig judgeCase = questionAddRequest.getJudgeCase();
-        if (judgeCase != null) {
-            question.setJudgeCase(judgeCaseDataService.validateAndSerialize(judgeCase));
-        }
+        ThrowUtils.throwIf(judgeCase == null, ErrorCode.PARAMS_ERROR, "输入参数定义不能为空");
         JudgeConfig judgeConfig = questionAddRequest.getJudgeConfig();
         if (judgeConfig != null) {
             question.setJudgeConfig(JSONUtil.toJsonStr(judgeConfig));
         }
+        QuestionJudgeCaseService.SavePlan casePlan = prepareJudgeCases(question, null, judgeCase,
+                questionAddRequest.getJudgeCases());
+        prepareStandardSolution(question, questionAddRequest.getStandardLanguage(),
+                questionAddRequest.getStandardCode());
         questionService.validQuestion(question, true);
         User loginUser = userService.getLoginUser(request);
         question.setUserId(loginUser.getId());
         // 管理员发的直接进题库，其他人的等管理员审核
         questionService.initReview(question, loginUser);
         long newQuestionId = questionService.createQuestionWithStarterCodes(question,
-                questionAddRequest.getStarterCodeList(), judgeCase);
+                questionAddRequest.getStarterCodeList(), judgeCase, casePlan);
         return ResultUtils.success(newQuestionId);
     }
 
@@ -193,22 +205,23 @@ public class QuestionController {
         if (tags != null) {
             question.setTags(JSONUtil.toJsonStr(tags));
         }
-        JudgeCaseConfig judgeCase = questionUpdateRequest.getJudgeCase();
-        if (judgeCase != null) {
-            question.setJudgeCase(judgeCaseDataService.validateAndSerialize(judgeCase));
-        }
         JudgeConfig judgeConfig = questionUpdateRequest.getJudgeConfig();
         if (judgeConfig != null) {
             question.setJudgeConfig(JSONUtil.toJsonStr(judgeConfig));
         }
-        // 参数校验
-        questionService.validQuestion(question, false);
         long id = questionUpdateRequest.getId();
         // 判断是否存在
         Question oldQuestion = questionService.getById(id);
         ThrowUtils.throwIf(oldQuestion == null, ErrorCode.NOT_FOUND_ERROR);
+        JudgeCaseConfig judgeCase = questionUpdateRequest.getJudgeCase();
+        QuestionJudgeCaseService.SavePlan casePlan = prepareJudgeCases(question, oldQuestion, judgeCase,
+                questionUpdateRequest.getJudgeCases());
+        prepareStandardSolution(question, questionUpdateRequest.getStandardLanguage(),
+                questionUpdateRequest.getStandardCode());
+        // 参数校验
+        questionService.validQuestion(question, false);
         boolean result = questionService.updateQuestionWithStarterCodes(question,
-                questionUpdateRequest.getStarterCodeList(), judgeCase);
+                questionUpdateRequest.getStarterCodeList(), judgeCase, casePlan);
         return ResultUtils.success(result);
     }
 
@@ -234,6 +247,10 @@ public class QuestionController {
         questionManageVO.setTags(JSONUtil.toList(question.getTags(), String.class));
         questionManageVO.setJudgeConfig(JSONUtil.toBean(question.getJudgeConfig(), JudgeConfig.class));
         questionManageVO.setJudgeCase(judgeCaseDataService.deserialize(question.getJudgeCase()));
+        questionManageVO.setJudgeCases(questionJudgeCaseService.listSummaries(id));
+        questionManageVO.setStandardLanguage(StringUtils.trimToNull(question.getStandardLanguage()));
+        questionManageVO.setStandardCode(StringUtils.trimToNull(question.getStandardLanguage()) == null
+                ? null : question.getStandardCode());
         return ResultUtils.success(questionManageVO);
     }
 
@@ -356,16 +373,10 @@ public class QuestionController {
         if (tags != null) {
             question.setTags(JSONUtil.toJsonStr(tags));
         }
-        JudgeCaseConfig judgeCase = questionEditRequest.getJudgeCase();
-        if (judgeCase != null) {
-            question.setJudgeCase(judgeCaseDataService.validateAndSerialize(judgeCase));
-        }
         JudgeConfig judgeConfig = questionEditRequest.getJudgeConfig();
         if (judgeConfig != null) {
             question.setJudgeConfig(JSONUtil.toJsonStr(judgeConfig));
         }
-        // 参数校验
-        questionService.validQuestion(question, false);
         User loginUser = userService.getLoginUser(request);
         long id = questionEditRequest.getId();
         // 判断是否存在
@@ -375,11 +386,18 @@ public class QuestionController {
         if (!oldQuestion.getUserId().equals(loginUser.getId()) && !userService.isAdmin(loginUser)) {
             throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
         }
+        JudgeCaseConfig judgeCase = questionEditRequest.getJudgeCase();
+        QuestionJudgeCaseService.SavePlan casePlan = prepareJudgeCases(question, oldQuestion, judgeCase,
+                questionEditRequest.getJudgeCases());
+        prepareStandardSolution(question, questionEditRequest.getStandardLanguage(),
+                questionEditRequest.getStandardCode());
+        // 参数校验
+        questionService.validQuestion(question, false);
         // 作者改了要紧的内容要重新审核，没通过的改了就重新提交
         questionService.reviewAfterEdit(oldQuestion, question, questionEditRequest.getStarterCodeList(), judgeCase,
-                loginUser);
+                casePlan != null && casePlan.contentChanged(), loginUser);
         boolean result = questionService.updateQuestionWithStarterCodes(question,
-                questionEditRequest.getStarterCodeList(), judgeCase);
+                questionEditRequest.getStarterCodeList(), judgeCase, casePlan);
         return ResultUtils.success(result);
     }
 
@@ -547,5 +565,50 @@ public class QuestionController {
         // 登录即可查看（与提交浏览一致）
         userService.getLoginUser(request);
         return ResultUtils.success(questionSubmitService.getQuestionSubmitQueueStatus(id));
+    }
+
+    /**
+     * 把参数定义放进 question，检查要保存的用例，算出用例要怎么增删改。
+     *
+     * @param old 已有题目；新建时为 null
+     * @return 用例的保存计划；没传用例（只改别的）时为 null
+     */
+    private QuestionJudgeCaseService.SavePlan prepareJudgeCases(Question question, Question old,
+                                                                JudgeCaseConfig judgeCase,
+                                                                List<QuestionJudgeCaseSaveRequest> judgeCases) {
+        boolean definitionsChanged = false;
+        if (judgeCase != null) {
+            question.setJudgeCase(judgeCaseDataService.validateAndSerialize(judgeCase));
+            definitionsChanged = old == null || !judgeCase.equals(judgeCaseDataService.deserialize(old.getJudgeCase()));
+        }
+        if (judgeCases == null) {
+            // 新题目必须有用例；改了参数定义，旧用例可能不再合法，要一起提交
+            ThrowUtils.throwIf(old == null || definitionsChanged, ErrorCode.PARAMS_ERROR, "判题用例不能为空");
+            return null;
+        }
+        JudgeCaseConfig config = judgeCase != null ? judgeCase : judgeCaseDataService.deserialize(old.getJudgeCase());
+        return questionJudgeCaseService.plan(old == null ? null : old.getId(), config, definitionsChanged, judgeCases);
+    }
+
+    /**
+     * 检查标程放进 question。language 为 null 表示不改；为空串表示去掉标程
+     */
+    private void prepareStandardSolution(Question question, String language, String code) {
+        question.setStandardLanguage(null);
+        question.setStandardCode(null);
+        if (language == null) {
+            return;
+        }
+        if (StringUtils.isBlank(language)) {
+            question.setStandardLanguage("");
+            question.setStandardCode("");
+            return;
+        }
+        ThrowUtils.throwIf(QuestionSubmitLanguageEnum.getEnumByValue(language) == null,
+                ErrorCode.PARAMS_ERROR, "标程的语言不对");
+        ThrowUtils.throwIf(StringUtils.isBlank(code), ErrorCode.PARAMS_ERROR, "标程代码是空的");
+        ThrowUtils.throwIf(code.length() > MAX_STANDARD_CODE_CHARS, ErrorCode.PARAMS_ERROR, "标程代码太长");
+        question.setStandardLanguage(language);
+        question.setStandardCode(code);
     }
 }
