@@ -31,7 +31,7 @@
 ```
 
 - `language`：`java`、`cpp`、`go`、`python`、`javascript`。两边各有一份语言枚举，增减语言时要同时修改。
-- `cases`：每个元素是一次程序运行，`input` 原样作为程序的标准输入。后端用 `JudgeInputEncoder` 把结构化用例编码成一个参数一行、每个值写成 JSON（字符串带引号转义，数组、矩阵是 JSON 数组），各语言的初始代码模板（`QuestionStarterCodeDefaults`）按行读。
+- `cases`：每个元素是一次程序运行，`input` 原样作为程序的标准输入。后端把用例表里存的输入原文（一个参数一行、每个值写成 JSON，字符串带引号转义，数组、矩阵是 JSON 数组）加上末尾换行放进来，各语言的初始代码模板（`QuestionStarterCodeDefaults`）按行读。出题时用标程生成预期输出也走这个接口。
 - `timeLimit`：每个用例的 CPU 时间上限，毫秒，已经加上语言补偿（`JudgeStrategy.timeLimitWithAllowance`）。不传时沙箱用 8000，最大 10000。
 - 旧字段 `cases[].args`（追加在运行命令后的参数）沙箱仍然接受，后端已不再发送。
 
