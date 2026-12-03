@@ -95,11 +95,12 @@ public final class EditClassifier {
                     + "parse(?:Int|Long|Double|Float)|Integer\\.valueOf|Long\\.valueOf|\\binput\\s*\\(|sys\\.stdin|\\bcin\\b|"
                     + "scanf|getline|fmt\\.F?[Ss]can|bufio\\.|os\\.Stdin|process\\.stdin|BufferedReader|InputStreamReader|"
                     + "ReadBytes|ReadString|StreamTokenizer|sync_with_stdio|cin\\.tie|JSON\\.(?:fromJson|parse)|json\\.loads|new\\s+Gson|"
-                    + "\\bstoi\\b|\\bstoll\\b|\\batoi\\b|strconv\\.Atoi");
+                    + "\\bstoi\\b|\\bstoll\\b|\\batoi\\b|strconv\\.Atoi|\\boj::read\\b");
 
     private static final Pattern PRINT = Pattern.compile(
             "^(?:System\\.(?:out|err)\\.print(?:ln|f)?|print|println|printf|puts|fmt\\.F?Print(?:ln|f)?|console\\.(?:log|error)"
-                    + "|(?:std::)?(?:cout|cerr)|out\\.print(?:ln)?|writer\\.(?:write|print)|bw\\.write|sys\\.stdout\\.write)\\b");
+                    + "|(?:std::)?(?:cout|cerr)|out\\.print(?:ln)?|writer\\.(?:write|print)|bw\\.write|sys\\.stdout\\.write"
+                    + "|oj::write)\\b");
 
     private static final Pattern FLUSH = Pattern.compile("^[\\w$.]+\\.(?:flush|Flush|close)\\s*\\(\\)$");
 

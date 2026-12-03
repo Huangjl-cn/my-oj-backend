@@ -28,11 +28,27 @@ public class RemoteCodeSandbox implements CodeSandbox {
 
     private static final String EXECUTE_CODE_PATH = "/executeCode";
 
+    /**
+     * 请求没带时间上限时沙箱用的每个用例 CPU 时间上限，和沙箱能设的最大值（沙箱 DockerExecutionEngine 的常量）
+     */
+    private static final long SANDBOX_DEFAULT_TIME_LIMIT_MILLIS = 8_000L;
+
+    private static final long SANDBOX_MAX_TIME_LIMIT_MILLIS = 10_000L;
+
     @Value("${codesandbox.url}")
     private String codesandboxUrl;
 
-    @Value("${codesandbox.timeout:60000}")
+    /**
+     * 连接超时，也是读取超时里和用例数无关的部分，见 readTimeoutMillis
+     */
+    @Value("${codesandbox.timeout:70000}")
     private int timeout;
+
+    /**
+     * 判题中的提交超过这么久会被当作进程中断遗留、重新排队；读取超时不能比它长，否则同一个提交会被判两次
+     */
+    @Value("${judge.queue.stale-running-minutes:10}")
+    private int staleRunningMinutes;
 
     @Resource
     private SandboxAuthSigner sandboxAuthSigner;
@@ -47,7 +63,8 @@ public class RemoteCodeSandbox implements CodeSandbox {
         try (HttpResponse response = HttpUtil.createPost(url)
                 .addHeaders(authHeaders)
                 .body(json)
-                .timeout(timeout)
+                .setConnectionTimeout(timeout)
+                .setReadTimeout(readTimeoutMillis(executeCodeRequest, timeout, staleRunningMinutes))
                 .execute()) {
 
             String responseStr = response.body();
@@ -64,5 +81,23 @@ public class RemoteCodeSandbox implements CodeSandbox {
             throw new BusinessException(ErrorCode.API_REQUEST_ERROR,
                     "executeCode error, path=" + EXECUTE_CODE_PATH + ": " + e.getMessage());
         }
+    }
+
+    /**
+     * 等沙箱返回最多等多久：沙箱处理一次请求最长要「等编译名额 30 秒 + 编译超时 30 秒 + 用例数 × (墙钟上限 + 1 秒)」，
+     * 墙钟上限是每个用例 CPU 时间上限的两倍加 1 秒（数值见沙箱仓库的 DockerExecutionEngine）。
+     * 和用例数无关的部分（再加建删容器的余量）配在 codesandbox.timeout，这里按用例数加上后面一项；
+     * 不超过判题卡死回收的时间（stale-running-minutes 减 1 分钟，0 表示不回收、不限）。
+     */
+    public static int readTimeoutMillis(ExecuteCodeRequest request, int baseMillis, int staleRunningMinutes) {
+        Long requested = request.getTimeLimit();
+        long timeLimit = requested == null || requested <= 0L
+                ? SANDBOX_DEFAULT_TIME_LIMIT_MILLIS : Math.min(requested, SANDBOX_MAX_TIME_LIMIT_MILLIS);
+        long caseCount = request.getCases() == null ? 0L : request.getCases().size();
+        long millis = baseMillis + caseCount * (timeLimit * 2L + 1_000L + 1_000L);
+        if (staleRunningMinutes > 1) {
+            millis = Math.min(millis, (staleRunningMinutes - 1) * 60_000L);
+        }
+        return (int) Math.min(Integer.MAX_VALUE, Math.max(baseMillis, millis));
     }
 }

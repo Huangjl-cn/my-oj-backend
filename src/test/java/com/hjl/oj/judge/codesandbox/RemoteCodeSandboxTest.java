@@ -17,6 +17,7 @@ import java.net.InetSocketAddress;
 import java.security.KeyPairGenerator;
 import java.security.spec.ECGenParameterSpec;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -109,10 +110,11 @@ class RemoteCodeSandboxTest {
                     "http://127.0.0.1:" + server.getAddress().getPort());
             ReflectionTestUtils.setField(codeSandbox, "timeout", 100);
             ReflectionTestUtils.setField(codeSandbox, "sandboxAuthSigner", newTestSigner());
+            // 没有用例时读取超时就是配置的 timeout（有用例时会按用例数加上墙钟上限）
             ExecuteCodeRequest request = ExecuteCodeRequest.builder()
                     .code("class Main {}")
                     .language(QuestionSubmitLanguageEnum.JAVA.getValue())
-                    .cases(List.of(ExecuteCaseRequest.builder().input("1\n").build()))
+                    .cases(List.of())
                     .build();
 
             BusinessException exception = assertThrows(
@@ -124,5 +126,31 @@ class RemoteCodeSandboxTest {
             server.stop(0);
             serverExecutor.close();
         }
+    }
+
+    @Test
+    void readTimeoutCoversEveryCaseUpToTheStaleJudgeLimit() {
+        ExecuteCodeRequest nineteenCases = ExecuteCodeRequest.builder()
+                .cases(Collections.nCopies(19, ExecuteCaseRequest.builder().input("1\n").build()))
+                .timeLimit(5_000L)
+                .build();
+        // 70 秒 + 19 × (5 秒 × 2 + 1 秒 + 1 秒)
+        assertEquals(70_000 + 19 * 12_000, RemoteCodeSandbox.readTimeoutMillis(nineteenCases, 70_000, 10));
+
+        // 没带时间上限按沙箱默认的 8 秒，超过沙箱上限的按 10 秒算
+        ExecuteCodeRequest oneCase = ExecuteCodeRequest.builder()
+                .cases(List.of(ExecuteCaseRequest.builder().input("1\n").build()))
+                .build();
+        assertEquals(70_000 + 18_000, RemoteCodeSandbox.readTimeoutMillis(oneCase, 70_000, 10));
+        oneCase.setTimeLimit(60_000L);
+        assertEquals(70_000 + 22_000, RemoteCodeSandbox.readTimeoutMillis(oneCase, 70_000, 10));
+
+        // 不超过判题卡死回收的时间（减 1 分钟），回收关闭时不限
+        ExecuteCodeRequest manyCases = ExecuteCodeRequest.builder()
+                .cases(Collections.nCopies(200, ExecuteCaseRequest.builder().input("1\n").build()))
+                .timeLimit(10_000L)
+                .build();
+        assertEquals(9 * 60_000, RemoteCodeSandbox.readTimeoutMillis(manyCases, 70_000, 10));
+        assertEquals(70_000 + 200 * 22_000, RemoteCodeSandbox.readTimeoutMillis(manyCases, 70_000, 0));
     }
 }

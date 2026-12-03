@@ -85,6 +85,7 @@ class EditClassifierTest {
         assertEquals(EditKind.SKELETON, added("java", "System.out.println(\"mid = \" + mid);"));
         assertEquals(EditKind.SKELETON, added("python", "a = list(map(int, input().split()))\nprint(a)"));
         assertEquals(EditKind.SKELETON, added("cpp", "ios::sync_with_stdio(false);\nint n; cin >> n;"));
+        assertEquals(EditKind.SKELETON, added("cpp", "auto grid = oj::read<std::vector<std::string>>();\noj::write(grid);"));
         assertEquals(EditKind.SKELETON, added("go", "var n int\nfmt.Scan(&n)\nm := make(map[int]int)"));
     }
 

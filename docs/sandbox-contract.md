@@ -11,7 +11,7 @@
 | 地址 | `POST {codesandbox.url}/executeCode`，`codesandbox.url` 不带 `/executeCode` 后缀 |
 | 请求体 | JSON，UTF-8 |
 | 鉴权 | 四个签名请求头，见 [沙箱调用鉴权](./sandbox-auth/README.md) |
-| 超时 | 后端 `codesandbox.timeout`（毫秒，同时用作连接和读取超时） |
+| 超时 | 连接超时是 `codesandbox.timeout`（毫秒）；读取超时是它再加上用例数 ×（单用例墙钟上限 + 1 秒），见下面的「资源限制」 |
 | 探活 | `GET /health`，不需要鉴权 |
 
 后端实现：`judge/codesandbox/impl/RemoteCodeSandbox`；沙箱实现：`controller/MainController` → `sandbox/dispatch/DockerCodeSandboxDispatcher`。
@@ -84,10 +84,14 @@
 | 语言 | 库 | 位置 |
 |---|---|---|
 | Java | Gson | `/opt/libs/gson.jar`，编译和运行时都在 classpath 中 |
-| C++ | nlohmann/json | `/usr/local/include/nlohmann/json.hpp`，`#include <nlohmann/json.hpp>` |
+| C++ | 判题读写库 | `#include <oj/io.hpp>`，`oj::read<类型>()` 读一行、`oj::write(答案)` 打印；JSON 的解析和生成预先编译在镜像里 |
 
-库的版本和镜像构建方式以沙箱仓库的 Dockerfile 为准。镜像在构建时安装依赖，运行用户代码时禁止联网。
+C++ 读写库输出的格式和 nlohmann/json 一样，支持基本类型和由它们组合出来的数组（任意层）、可空值、对象，另有链表（`oj/list.hpp`）和二叉树（`oj/tree.hpp`）；加新的值类型时 C++ 一般只要在 `QuestionStarterCodeDefaults.cppType` 里写类型名。镜像里也还有 nlohmann/json（`#include <nlohmann/json.hpp>`），以前的代码照常能编译，只是慢。所有 C++ 代码编译时都强制带上 `bits/stdc++.h`（预编译好的），不写 include 也能用标准库。
+
+库的版本、支持的类型和镜像构建方式以沙箱仓库的 `docs/sandbox-images.md` 为准。镜像在构建时安装依赖，运行用户代码时禁止联网。
 
 ## 资源限制
 
-CPU 时间上限由请求的 `timeLimit` 决定；内存（512MB，用光时判内存超限）、进程数、编译超时（30 秒）、输出大小（每个用例 1MB）等由沙箱统一设定，具体数值见沙箱仓库。后端的 `codesandbox.timeout` 必须大于沙箱处理一次请求的最长时间（编译超时加上用例数乘以单用例的墙钟上限），否则沙箱还在执行时后端就已判为失败。
+CPU 时间上限由请求的 `timeLimit` 决定；内存（512MB，用光时判内存超限）、进程数、编译超时（30 秒）、输出大小（每个用例 1MB）等由沙箱统一设定，具体数值见沙箱仓库。沙箱同一时间最多编译 2 份代码（直接 include nlohmann/json 的 C++ 代码单独编译），等编译名额最多 30 秒，等不到返回系统错误。
+
+沙箱处理一次请求最长要「等编译名额 30 秒 + 编译超时 30 秒 + 用例数 ×（单用例墙钟上限 + 1 秒）」，墙钟上限是 CPU 时间上限的两倍加 1 秒。后端的读取超时按这个算（`RemoteCodeSandbox.readTimeoutMillis`）：和用例数无关的部分配在 `codesandbox.timeout`（70 秒，比 60 秒多出建删容器的余量），再按请求的用例数和时间上限加上后一项；但不超过判题卡死回收的时间（`judge.queue.stale-running-minutes` 减 1 分钟），否则同一个提交会被重新排队判两次。沙箱的这些数值改了，要一起改这里和 `readTimeoutMillis`。
