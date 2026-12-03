@@ -362,7 +362,11 @@ public final class EditClassifier {
         }
         int equals = assignmentIndex(line);
         if (equals < 0) {
-            return DECLARATION.matcher(line).matches() && !ARITHMETIC.matcher(line.replaceAll("<[^()]*>", "")).find();
+            // 类型里的指针、引用（Go 的 var root *TreeNode、[]*int，C++ 的 int *p、TreeNode* node）不是乘法
+            String withoutTypeMarks = line.replaceAll("<[^()]*>", "")
+                    .replaceAll("([\\s\\]])[*&]+(?=[A-Za-z_$])", "$1")
+                    .replaceAll("(?<=[\\w\\]])[*&]+(?=\\s)", "");
+            return DECLARATION.matcher(line).matches() && !ARITHMETIC.matcher(withoutTypeMarks).find();
         }
         String left = line.substring(0, equals).replaceAll(":$", "").strip();
         String right = line.substring(equals + 1).strip();
