@@ -115,11 +115,12 @@ public class JudgeCaseDataService {
         try (JsonParser parser = objectMapper.getFactory().createParser(text)) {
             JsonToken token = parser.nextToken();
             JudgeValueTypeEnum elementType = JudgeValueTypeEnum.getEnumByValue(valueType.getElementType());
-            String error = switch (valueType.getDimensions()) {
-                case 0 -> scalarError(valueType, parser, token);
-                case 1 -> arrayError(elementType, parser, token);
-                default -> matrixError(elementType, parser, token);
-            };
+            String error = valueType == JudgeValueTypeEnum.BINARY_TREE ? treeError(parser, token)
+                    : switch (valueType.getDimensions()) {
+                        case 0 -> scalarError(valueType, parser, token);
+                        case 1 -> arrayError(elementType, parser, token);
+                        default -> matrixError(elementType, parser, token);
+                    };
             if (error != null) {
                 return error;
             }
@@ -195,6 +196,40 @@ public class JudgeCaseDataService {
         return null;
     }
 
+    /**
+     * 二叉树的层序数组，规则见 isTree；边读边检查
+     */
+    private static String treeError(JsonParser parser, JsonToken token) throws IOException {
+        if (token != JsonToken.START_ARRAY) {
+            return "要写成数组，例如 [1,null,2,3]";
+        }
+        int index = 0;
+        long slots = 1;
+        for (JsonToken item = parser.nextToken(); item != JsonToken.END_ARRAY; item = parser.nextToken()) {
+            index++;
+            if (item == null) {
+                return "不完整";
+            }
+            boolean empty = item == JsonToken.VALUE_NULL;
+            if (!empty) {
+                String error = scalarError(JudgeValueTypeEnum.INTEGER, parser, item);
+                if (error != null) {
+                    return "第 " + index + " 个元素" + error;
+                }
+                if (slots == 0) {
+                    return "第 " + index + " 个元素没有父节点（前面的空位都用完了）";
+                }
+                slots += 2;
+            } else if (index == 1) {
+                return "根节点不能是 null（空树写 []）";
+            }
+            if (slots > 0) {
+                slots--;
+            }
+        }
+        return null;
+    }
+
     private static String matrixError(JudgeValueTypeEnum elementType, JsonParser parser, JsonToken token)
             throws IOException {
         if (token != JsonToken.START_ARRAY) {
@@ -250,7 +285,36 @@ public class JudgeCaseDataService {
             case INTEGER_ARRAY -> isArrayOf(value, this::isInteger);
             case INTEGER_MATRIX -> isMatrixOf(value, this::isInteger);
             case STRING_ARRAY -> isArrayOf(value, JsonNode::isTextual);
+            case LINKED_LIST -> isArrayOf(value, this::isInteger);
+            case BINARY_TREE -> isTree(value);
         };
+    }
+
+    /**
+     * 二叉树的层序数组：元素是整数或 null；从根开始数空位，每个非空节点再带来左右两个空位，
+     * 空位用完了还有元素就说明有节点没有父节点（例如 [1,null,null,2]）。末尾多写的 null 不算错
+     */
+    private boolean isTree(JsonNode value) {
+        if (!value.isArray()) {
+            return false;
+        }
+        long slots = 1;
+        for (JsonNode item : value) {
+            boolean empty = item.isNull();
+            if (!empty && !isInteger(item)) {
+                return false;
+            }
+            if (!empty) {
+                if (slots == 0) {
+                    return false;
+                }
+                slots += 2;
+            }
+            if (slots > 0) {
+                slots--;
+            }
+        }
+        return value.isEmpty() || !value.get(0).isNull();
     }
 
     private void requireType(String type, String message) {

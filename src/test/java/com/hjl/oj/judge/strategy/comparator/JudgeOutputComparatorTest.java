@@ -37,6 +37,27 @@ class JudgeOutputComparatorTest {
     }
 
     @Test
+    void treesCompareByStructureIgnoringTrailingNulls() throws Exception {
+        assertTrue(comparator.matchesExpected("BINARY_TREE", objectMapper.readTree("[1,null,2,null,null]"),
+                "[1,null,2]"));
+        assertTrue(comparator.matchesExpected("BINARY_TREE", objectMapper.readTree("[1,null,2]"),
+                "[1, null, 2, null]"));
+        assertFalse(comparator.matchesExpected("BINARY_TREE", objectMapper.readTree("[1,null,2]"), "[1,2]"));
+        assertFalse(comparator.matchesExpected("BINARY_TREE", objectMapper.readTree("[1,null,2]"), "[1,null,3]"));
+        // 不是合法的层序数组：第 4 个节点没有父节点
+        assertFalse(comparator.matchesExpected("BINARY_TREE", objectMapper.readTree("[1]"), "[1,null,null,2]"));
+    }
+
+    @Test
+    void emptyListsAndTreesMayBePrintedAsNull() throws Exception {
+        assertTrue(comparator.matchesExpected("BINARY_TREE", objectMapper.readTree("[]"), "null"));
+        assertTrue(comparator.matchesExpected("LINKED_LIST", objectMapper.readTree("[]"), "null"));
+        assertTrue(comparator.matchesExpected("LINKED_LIST", objectMapper.readTree("[3,2,1]"), "[3,2,1]"));
+        assertFalse(comparator.matchesExpected("LINKED_LIST", objectMapper.readTree("[1]"), "null"));
+        assertFalse(comparator.matchesExpected("INTEGER_ARRAY", objectMapper.readTree("[]"), "null"));
+    }
+
+    @Test
     void wrongAnswerContainsOnlyTheFirstFailedCase() {
         JudgeContext context = context(
                 "INTEGER",

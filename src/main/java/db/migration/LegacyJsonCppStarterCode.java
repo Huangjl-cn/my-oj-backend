@@ -9,6 +9,7 @@ import java.util.List;
 /**
  * C++ 初始代码改用判题读写库（oj/io.hpp）之前、用 nlohmann/json 读写的生成逻辑，原样冻结在这里，只给 V8 迁移判断
  * 「数据库里存的是不是当时自动生成、没人改过的模板」。不要再改它，也不要在别处用。
+ * 当时只有 8 种值类型，之后加的类型走 default（当时的模板里不可能有）。
  */
 final class LegacyJsonCppStarterCode {
 
@@ -87,6 +88,7 @@ final class LegacyJsonCppStarterCode {
                     + " = json::parse(readLine()).get<std::vector<std::vector<int>>>();";
             case STRING_ARRAY -> "std::vector<std::string> " + variable
                     + " = json::parse(readLine()).get<std::vector<std::string>>();";
+            default -> throw new IllegalArgumentException("当时没有这个类型：" + definition.getType());
         };
     }
 
@@ -100,6 +102,7 @@ final class LegacyJsonCppStarterCode {
             case INTEGER_ARRAY -> "std::vector<int>";
             case INTEGER_MATRIX -> "std::vector<std::vector<int>>";
             case STRING_ARRAY -> "std::vector<std::string>";
+            default -> throw new IllegalArgumentException("当时没有这个类型：" + type);
         };
     }
 
@@ -111,6 +114,7 @@ final class LegacyJsonCppStarterCode {
             case BOOLEAN -> "false";
             case STRING -> "\"\"";
             case INTEGER_ARRAY, INTEGER_MATRIX, STRING_ARRAY -> "{}";
+            default -> throw new IllegalArgumentException("当时没有这个类型：" + type);
         };
     }
 

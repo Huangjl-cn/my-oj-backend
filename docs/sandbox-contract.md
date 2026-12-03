@@ -85,8 +85,9 @@
 |---|---|---|
 | Java | Gson | `/opt/libs/gson.jar`，编译和运行时都在 classpath 中 |
 | C++ | 判题读写库 | `#include <oj/io.hpp>`，`oj::read<类型>()` 读一行、`oj::write(答案)` 打印；JSON 的解析和生成预先编译在镜像里 |
+| 五种语言 | 判题读写库：链表、二叉树 | 和 LeetCode 一样的 `ListNode` / `TreeNode`，和用例里的数组互相转换。C++ `oj/list.hpp`、`oj/tree.hpp`；Java `oj.io.*`（`Json.gson()`）；Python `from oj import ...`；JavaScript `require("oj")`；Go `import "oj"` |
 
-C++ 读写库输出的格式和 nlohmann/json 一样，支持基本类型和由它们组合出来的数组（任意层）、可空值、对象，另有链表（`oj/list.hpp`）和二叉树（`oj/tree.hpp`）；加新的值类型时 C++ 一般只要在 `QuestionStarterCodeDefaults.cppType` 里写类型名。镜像里也还有 nlohmann/json（`#include <nlohmann/json.hpp>`），以前的代码照常能编译，只是慢。所有 C++ 代码编译时都强制带上 `bits/stdc++.h`（预编译好的），不写 include 也能用标准库。
+C++ 读写库输出的格式和 nlohmann/json 一样，支持基本类型和由它们组合出来的数组（任意层）、可空值、对象，另有链表和二叉树；加新的值类型时 C++ 一般只要在 `QuestionStarterCodeDefaults.cppType` 里写类型名。C++ 模板写了 `using namespace std;`，类型写成 `vector<int>`、`string`。镜像里也还有 nlohmann/json（`#include <nlohmann/json.hpp>`），以前的代码照常能编译，只是慢。所有 C++ 代码编译时都强制带上 `bits/stdc++.h`（预编译好的），不写 include 也能用标准库。
 
 库的版本、支持的类型和镜像构建方式以沙箱仓库的 `docs/sandbox-images.md` 为准。镜像在构建时安装依赖，运行用户代码时禁止联网。
 

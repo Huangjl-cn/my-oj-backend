@@ -47,6 +47,11 @@ public final class EditClassifier {
 
     private static final Pattern IMPORT = Pattern.compile("^(import|from|package|using|#include)\\b");
 
+    /**
+     * JavaScript 的引入：const { TreeNode } = require("oj")（字符串已经遮掉）
+     */
+    private static final Pattern REQUIRE = Pattern.compile("^(?:const|let|var)\\s+[^=]+=\\s*require\\s*\\(\\s*(?:\"\"|'')\\s*\\)$");
+
     private static final Pattern ANNOTATION_LINE = Pattern.compile("^@[\\w.]+(\\(.*\\))?$");
 
     private static final Pattern CONTROL = Pattern.compile(
@@ -95,7 +100,7 @@ public final class EditClassifier {
                     + "parse(?:Int|Long|Double|Float)|Integer\\.valueOf|Long\\.valueOf|\\binput\\s*\\(|sys\\.stdin|\\bcin\\b|"
                     + "scanf|getline|fmt\\.F?[Ss]can|bufio\\.|os\\.Stdin|process\\.stdin|BufferedReader|InputStreamReader|"
                     + "ReadBytes|ReadString|StreamTokenizer|sync_with_stdio|cin\\.tie|JSON\\.(?:fromJson|parse)|json\\.loads|new\\s+Gson|"
-                    + "\\bstoi\\b|\\bstoll\\b|\\batoi\\b|strconv\\.Atoi|\\boj::read\\b");
+                    + "\\bstoi\\b|\\bstoll\\b|\\batoi\\b|strconv\\.Atoi|\\boj::read\\b|\\bJson\\.gson\\s*\\(");
 
     private static final Pattern PRINT = Pattern.compile(
             "^(?:System\\.(?:out|err)\\.print(?:ln|f)?|print|println|printf|puts|fmt\\.F?Print(?:ln|f)?|console\\.(?:log|error)"
@@ -283,7 +288,7 @@ public final class EditClassifier {
         if (NO_WORDS.matcher(line).matches()) {
             return true;
         }
-        if (IMPORT.matcher(line).find() || ANNOTATION_LINE.matcher(line).matches()) {
+        if (IMPORT.matcher(line).find() || REQUIRE.matcher(line).matches() || ANNOTATION_LINE.matcher(line).matches()) {
             return true;
         }
         if (PYTHON.equals(language) && (PYTHON_MAIN.matcher(line).matches() || PLACEHOLDER.matcher(line).matches()
