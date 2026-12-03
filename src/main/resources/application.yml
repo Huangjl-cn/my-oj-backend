@@ -54,8 +54,9 @@ knife4j:
     language: zh_cn
 # 远程代码沙箱公共配置
 codesandbox:
-  # 同时作为连接和读取超时，单位毫秒
-  timeout: 60000
+  # 毫秒。连接超时，也是读取超时里和用例数无关的部分：沙箱等编译名额最多 30 秒 + 编译超时 30 秒 + 余量；
+  # 读取超时再按用例数加上每个用例的墙钟上限（见 RemoteCodeSandbox.readTimeoutMillis）
+  timeout: 70000
 # 判题任务调度：question_submit 表即队列，轮询派发 + 有界并发削峰填谷（见 JudgeTaskDispatcher）
 judge:
   queue:

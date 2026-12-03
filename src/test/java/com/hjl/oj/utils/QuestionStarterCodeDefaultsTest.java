@@ -3,9 +3,11 @@ package com.hjl.oj.utils;
 import com.hjl.oj.model.dto.question.JudgeCaseConfig;
 import com.hjl.oj.model.dto.question.JudgeParameterDefinition;
 import com.hjl.oj.model.dto.question.JudgeValueDefinition;
+import com.hjl.oj.model.enums.JudgeValueTypeEnum;
 import com.hjl.oj.model.enums.QuestionSubmitLanguageEnum;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -40,18 +42,35 @@ class QuestionStarterCodeDefaultsTest {
     }
 
     @Test
-    void cppTemplateUsesNlohmannJsonForStructuredInputAndOutput() {
+    void cppTemplateUsesTheSandboxIoLibrary() {
         String code = QuestionStarterCodeDefaults.getDefaultStarterCode(
                 QuestionSubmitLanguageEnum.CPLUSPLUS, config);
 
-        assertTrue(code.contains("#include <nlohmann/json.hpp>"));
-        assertTrue(code.contains("std::getline(std::cin, line);"));
-        assertTrue(code.contains("json::parse(readLine()).get<std::vector<int>>()"));
-        assertTrue(code.contains("int targetInput1 = std::stoi(readLine());"));
+        assertTrue(code.contains("#include <oj/io.hpp>"));
+        // 不再每次提交都编译 nlohmann/json
+        assertFalse(code.contains("nlohmann"));
+        assertTrue(code.contains("std::vector<int> numsInput0 = oj::read<std::vector<int>>();"));
+        assertTrue(code.contains("int targetInput1 = oj::read<int>();"));
+        assertTrue(code.indexOf("numsInput0") < code.indexOf("targetInput1"));
         assertTrue(code.contains("int main() {"));
         assertFalse(code.contains("argv"));
         assertTrue(code.contains("std::vector<int> answer = {};"));
-        assertTrue(code.contains("std::cout << json(answer).dump();"));
+        assertTrue(code.contains("oj::write(answer);"));
+    }
+
+    @Test
+    void cppReadsEveryTypeTheSameWay() {
+        JudgeCaseConfig everyType = new JudgeCaseConfig();
+        everyType.setInputDefinitions(Arrays.stream(JudgeValueTypeEnum.values())
+                .map(type -> definition("value", type.name()))
+                .toList());
+        String code = QuestionStarterCodeDefaults.getDefaultStarterCode(
+                QuestionSubmitLanguageEnum.CPLUSPLUS, everyType);
+
+        assertTrue(code.contains("long long valueInput1 = oj::read<long long>();"));
+        assertTrue(code.contains("std::string valueInput4 = oj::read<std::string>();"));
+        assertTrue(code.contains(
+                "std::vector<std::vector<int>> valueInput6 = oj::read<std::vector<std::vector<int>>>();"));
     }
 
     @Test
@@ -86,7 +105,8 @@ class QuestionStarterCodeDefaultsTest {
         noInputs.setInputDefinitions(List.of());
         for (QuestionSubmitLanguageEnum language : QuestionSubmitLanguageEnum.values()) {
             String code = QuestionStarterCodeDefaults.getDefaultStarterCode(language, noInputs);
-            assertFalse(code.contains("readLine") || code.contains("input()") || code.contains("bufio"),
+            assertFalse(code.contains("readLine") || code.contains("input()") || code.contains("bufio")
+                            || code.contains("oj::read"),
                     language.getValue());
         }
     }

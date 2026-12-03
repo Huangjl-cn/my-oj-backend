@@ -12,6 +12,10 @@ import java.util.List;
  *
  * <p>输入从标准输入读：一个参数一行，每个值是 JSON（就是用例表里存的输入原文）。各语言都用一个 readLine 读一行，
  * 数字直接转换，字符串、布尔值、数组按 JSON 解析；答案按 JSON 打印。
+ *
+ * <p>C++ 用沙箱镜像里的判题读写库（oj/io.hpp）：所有类型都是 {@code oj::read<类型>()} 读一行、{@code oj::write(答案)} 打印，
+ * JSON 的解析和生成在镜像里预先编译好（直接 include nlohmann/json 每次提交都要编译它，慢且吃内存）。
+ * 读写库支持哪些类型见沙箱仓库的 docs/sandbox-images.md。
  */
 public final class QuestionStarterCodeDefaults {
 
@@ -126,50 +130,29 @@ public final class QuestionStarterCodeDefaults {
     private static String cppTemplate(List<JudgeParameterDefinition> definitions,
                                       JudgeValueTypeEnum outputType) {
         StringBuilder code = new StringBuilder();
-        code.append("#include <iostream>\n");
         code.append("#include <string>\n");
         code.append("#include <vector>\n");
-        code.append("#include <nlohmann/json.hpp>\n\n");
-        code.append("using json = nlohmann::json;\n\n");
-        if (!definitions.isEmpty()) {
-            code.append("// ").append(INPUT_COMMENT).append("\n");
-            code.append("std::string readLine() {\n");
-            code.append("    std::string line;\n");
-            code.append("    std::getline(std::cin, line);\n");
-            code.append("    return line;\n");
-            code.append("}\n\n");
-        }
+        code.append("#include <oj/io.hpp>\n\n");
         code.append("int main() {\n");
-        for (int i = 0; i < definitions.size(); i++) {
-            code.append("    ").append(cppInputLine(definitions.get(i), i)).append("\n");
-        }
         if (!definitions.isEmpty()) {
+            code.append("    // ").append(INPUT_COMMENT).append("\n");
+            for (int i = 0; i < definitions.size(); i++) {
+                code.append("    ").append(cppInputLine(definitions.get(i), i)).append("\n");
+            }
             code.append("\n");
         }
         code.append("    // Write your solution here.\n");
         code.append("    ").append(cppType(outputType)).append(" answer = ")
                 .append(cppDefault(outputType)).append(";\n");
-        code.append("    std::cout << json(answer).dump();\n");
+        code.append("    oj::write(answer);\n");
         code.append("    return 0;\n");
         code.append("}\n");
         return code.toString();
     }
 
     private static String cppInputLine(JudgeParameterDefinition definition, int index) {
-        String variable = variableName(definition, index);
-        return switch (getType(definition.getType())) {
-            case INTEGER -> "int " + variable + " = std::stoi(readLine());";
-            case LONG -> "long long " + variable + " = std::stoll(readLine());";
-            case DOUBLE -> "double " + variable + " = std::stod(readLine());";
-            case BOOLEAN -> "bool " + variable + " = json::parse(readLine()).get<bool>();";
-            case STRING -> "std::string " + variable + " = json::parse(readLine()).get<std::string>();";
-            case INTEGER_ARRAY -> "std::vector<int> " + variable
-                    + " = json::parse(readLine()).get<std::vector<int>>();";
-            case INTEGER_MATRIX -> "std::vector<std::vector<int>> " + variable
-                    + " = json::parse(readLine()).get<std::vector<std::vector<int>>>();";
-            case STRING_ARRAY -> "std::vector<std::string> " + variable
-                    + " = json::parse(readLine()).get<std::vector<std::string>>();";
-        };
+        String type = cppType(getType(definition.getType()));
+        return type + " " + variableName(definition, index) + " = oj::read<" + type + ">();";
     }
 
     private static String cppType(JudgeValueTypeEnum type) {

@@ -22,7 +22,7 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 - 在 IDE 里运行 `MainApplication` 时加 VM 参数 `-Dspring.profiles.active=dev`。
 - 接口文档（仅 dev）：`http://localhost:8102/api/doc.html`。
 - **数据库结构**由 Flyway 管，表结构的唯一来源是 `src/main/resources/db/migration/`：`V1__init.sql` 是 Flyway 接管前的全部表，之后每次改表加一个新版本（`V2__question_review.sql`、`V3__hint_levels.sql`……）。后端启动时按版本号执行还没执行过的，记录在 `flyway_schema_history`；已经有表、但没有记录的库（接管前建的）把现有结构记为第 1 版（`baseline-on-migrate`）。
-  - 要读写数据、靠 SQL 写不出来的迁移用 Java 写，放在 `src/main/java/db/migration/`（例如 `V5__starter_code_stdin`：把没人改过的初始代码换成标准输入的新模板，判断用冻结在旁边的旧生成逻辑 `LegacyArgsStarterCode`）。
+  - 要读写数据、靠 SQL 写不出来的迁移用 Java 写，放在 `src/main/java/db/migration/`（例如 `V5__starter_code_stdin`：把没人改过的初始代码换成标准输入的新模板，判断用冻结在旁边的旧生成逻辑 `LegacyArgsStarterCode`；`V8__cpp_starter_oj_io` 同样把没人改过的 C++ 初始代码换成用判题读写库的模板，旧逻辑冻结在 `LegacyJsonCppStarterCode`）。
   - **执行过的版本不能再改**（校验值对不上会拒绝启动），要调整就再加一个版本；MySQL 的表结构变更不能回滚，迁移失败时后端起不来、部署脚本会切回上一版，修好后再部署。新加的列要有默认值，让切回的旧版本照常能跑。
   - 开发用管理员 admin / 12345678 在 `db/dev/R__dev_admin.sql`，只在 dev 下执行（`application-dev.yml` 多加了这个目录），只在 user 表为空时插入；线上没有默认管理员。
   - 测试不连数据库，`application-test.yml` 关掉了 Flyway。
@@ -40,7 +40,7 @@ mvn clean package            # 构建，产物 target/my-oj.jar
    - `RemoteCodeSandbox`：调用真实沙箱的 `/executeCode`，所有语言走同一个接口；每个请求用 ECDSA 签名（`SandboxAuthSigner`，协议见 `docs/sandbox-auth/README.md`）；
    - `ExampleCodeSandbox`：本地模拟，不联网，判题结果是假的，只用于跑通流程。
 5. **策略**（策略模式 + 模板方法）：`AbstractJudgeStrategy.evaluate` 统一处理执行错误和资源限制（运行出错、超时、内存超限、输出超限时，在结论后写上沙箱停在第几个用例和它的输入，再接沙箱的诊断，格式和答案错误一样，大内容只给开头）；`JudgeManager` 用语言枚举注册表选择策略，再由共享的 `JudgeOutputComparator` 解析模板输出的 JSON 并按声明的类型比较。C++ 使用题目的基准限制，Go 额外 16 MB，Java 额外 64 MB / 2000 ms，Python 额外 32 MB / 2000 ms，JavaScript 额外 64 MB / 1000 ms（Node 空程序就要 50 MB 左右）。时间补偿也加在交给沙箱的 CPU 时间上限里（`JudgeStrategy.timeLimitWithAllowance`，判题请求的 `timeLimit`）。沙箱返回的时间是 CPU 时间、内存是常驻内存峰值。
-6. **用例**：题目的 `judgeCase` 只存输入参数定义和输出类型；用例在 `question_judge_case` 表，一行一个，存**原文**：`input` 就是程序的标准输入（一个参数一行，每个值写成 JSON，字符串带引号），`expectedOutput` 是一个 JSON 值。判题时 `input` 加上末尾换行原样交给沙箱，`expectedOutput` 读成 JSON 交给比较器；各语言的初始代码模板（`QuestionStarterCodeDefaults`）用一个 `readLine` 按行读。沙箱只把输入交给程序并返回 stdout，不理解 OJ 的值类型，也不接收预期答案。
+6. **用例**：题目的 `judgeCase` 只存输入参数定义和输出类型；用例在 `question_judge_case` 表，一行一个，存**原文**：`input` 就是程序的标准输入（一个参数一行，每个值写成 JSON，字符串带引号），`expectedOutput` 是一个 JSON 值。判题时 `input` 加上末尾换行原样交给沙箱，`expectedOutput` 读成 JSON 交给比较器；各语言的初始代码模板（`QuestionStarterCodeDefaults`）按行读（C++ 用沙箱镜像里的判题读写库 `oj::read` / `oj::write`，不再 include nlohmann/json）。沙箱只把输入交给程序并返回 stdout，不理解 OJ 的值类型，也不接收预期答案。
 
 ### 出题：用例和标程（`QuestionJudgeCaseServiceImpl`、`StandardRunService`，前端对接见 `docs/frontend/judge-cases.md`）
 
@@ -124,7 +124,7 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 - `src/test/resources/application-test.yml`：叠加在 dev 之上，只关闭判题调度器（`judge.queue.enabled=false`）。
 - AI 配置（`ai.*`，绑定到 `AiProperties`，启动时由 `AiConfig` 校验）：公共部分在 `application.yml`（DeepSeek 地址、可选模型及上下文窗口、超时、陪练参数）；dev 的 `ai.mode` 默认 `mock`（模拟模型，不需要任何 Key，`AI_MODE=live` 切到真实模型），并内置**开发专用**的 Key 加密主密钥；prod 为 `live`，主密钥从 `AI_KEY_ENCRYPTION_KEY` 读取，缺失时启动失败。用户 Key 用 AES-GCM 加密存进 `user_ai_setting`，接口只返回后 4 位。
 
-公共配置中的其他项：`codesandbox.timeout`（毫秒，同时用作 HTTP 连接和读取超时）；`codesandbox.url` 不带 `/executeCode` 后缀；`judge.queue.*`（`enabled`、`concurrency`、`poll-interval-ms`、`stale-running-minutes`）。`codesandbox.type` 只有 `remote` 和 `example` 两个取值。
+公共配置中的其他项：`codesandbox.timeout`（毫秒，HTTP 连接超时，也是读取超时里和用例数无关的部分；读取超时按用例数和时间上限加长，不超过 `stale-running-minutes` 减 1 分钟，见 `docs/sandbox-contract.md`）；`codesandbox.url` 不带 `/executeCode` 后缀；`judge.queue.*`（`enabled`、`concurrency`、`poll-interval-ms`、`stale-running-minutes`）。`codesandbox.type` 只有 `remote` 和 `example` 两个取值。
 
 日志由 `logback-spring.xml` 管理：dev 控制台、`com.hjl.oj` 为 DEBUG；prod 控制台 INFO + 滚动文件（`logs/`，按天滚动，保留 30 天）+ 单独的 ERROR 文件；其他情况（单独的 test、未指定 profile）只输出到控制台。
 
