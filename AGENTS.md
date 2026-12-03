@@ -45,6 +45,7 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 ### 出题：用例和标程（`QuestionJudgeCaseServiceImpl`、`StandardRunService`，前端对接见 `docs/frontend/judge-cases.md`）
 
 - **保存**：题目的 add / edit / update 请求带 `judgeCases`（全部用例，按顺序）。已保存且没改的用例只带 `id`，改了的带内容，新的不带 `id`，列表里没有的旧用例删掉；`QuestionJudgeCaseService.plan` 先把每个用例检查一遍（行数等于参数个数、每行和预期输出的类型，`JudgeCaseDataService.checkInputText` / `checkValueText` 边读边查，不建整棵树），算出增删改，任何一个不合格整次保存都不动；`apply` 在题目的事务里执行。改了参数定义时必须一起传用例，没改内容的旧用例从库里取出来按新定义再查一遍。
+- **题面和题解**：各最多 2 万字（`QuestionServiceImpl.MAX_TEXT_LENGTH`）。两列是 `TEXT`（65535 字节），全是中文也存得下；题解会原样放进鸭鸭的系统提示词，再放宽要考虑上下文占用，超过 2.1 万中文字还得先把列改成 `MEDIUMTEXT`。
 - **上限**：一道题最多 200 个用例；单个输入 8MB，单个预期输出 1MB（沙箱每个用例的输出上限），全部加起来 16MB（每次判题都把全部输入发给沙箱）。nginx 的请求体上限要比 16MB 大。
 - **编辑页**：`/question/get` 的 `judgeCases` 里，2 万字符以内的内容带全文，更长的只带开头 200 个字符和字节数（SQL 里截，不读全文到后端）；全文用 `GET /question/judge-case/get` 单独取。
 - **标程**：题目表 `standardLanguage` / `standardCode`，只给作者和管理员看（`QuestionVO` 不带）。`POST /question/judge-case/standard-run` 用标程跑用例：`generate` 生成预期输出，`verify` 和已有的预期输出核对；用例可以是页面上还没保存的（带内容），已保存没改的只带 `id`。任务在内存里排队（单线程，同时只跑一个，不和判题抢沙箱），每批最多 5 个用例或 4MB 输入交给沙箱，某个用例出错就从下一个继续；页面用 `GET /question/judge-case/standard-run/get?from=` 轮询，只拿新结果。任务半小时后丢掉，后端重启就没了。

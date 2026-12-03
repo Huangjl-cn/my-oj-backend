@@ -67,6 +67,12 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
     private QuestionJudgeCaseService questionJudgeCaseService;
 
     /**
+     * 题面、题解的字数上限。两列都是 TEXT（最多 65535 字节），全是中文（3 字节一个）也存得下；
+     * 题解还会原样放进鸭鸭的系统提示词，再长就太占上下文了
+     */
+    static final int MAX_TEXT_LENGTH = 20_000;
+
+    /**
      * 判断传入的用例参数是否合法
      */
     @Override
@@ -92,11 +98,11 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
         if (StringUtils.isNotBlank(title) && title.length() > 80) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "标题过长");
         }
-        if (StringUtils.isNotBlank(content) && content.length() > 8192) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "内容过长");
+        if (StringUtils.isNotBlank(content) && content.length() > MAX_TEXT_LENGTH) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "题面最多 " + MAX_TEXT_LENGTH / 10_000 + " 万字");
         }
-        if (StringUtils.isNotBlank(answer) && answer.length() > 8192) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "答案过长");
+        if (StringUtils.isNotBlank(answer) && answer.length() > MAX_TEXT_LENGTH) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "题解最多 " + MAX_TEXT_LENGTH / 10_000 + " 万字");
         }
         if (StringUtils.isNotBlank(judgeConfig) && judgeConfig.length() > 8192) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "判断配置过长");
