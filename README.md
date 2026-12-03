@@ -1,24 +1,119 @@
+<div align="center">
+
 # MyOJ 在线判题系统 · 后端
 
-> 一个像 LeetCode 一样的在线编程判题平台后端：用户提交代码，系统在远程沙箱中隔离执行，自动判定结果。
+**一个像 LeetCode 一样的在线编程判题平台的后端**
 
-![Java](https://img.shields.io/badge/Java-21-orange) ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5.16-green) ![MyBatis-Plus](https://img.shields.io/badge/MyBatis--Plus-3.5.17-blue) ![MySQL](https://img.shields.io/badge/MySQL-8.4-lightblue) ![Docker](https://img.shields.io/badge/Docker-ready-blue)
+用户提交代码，后端排队派发到远程沙箱隔离执行，按题目声明的类型比较输出；还有题单、笔记、学习统计和一只用你自己的 API Key 陪你做题的 AI 鸭鸭。
+
+[![CI](https://github.com/Huangjl-cn/my-oj-backend/actions/workflows/ci.yml/badge.svg)](https://github.com/Huangjl-cn/my-oj-backend/actions/workflows/ci.yml)
+![Java](https://img.shields.io/badge/Java-21-orange)
+![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5.16-6db33f)
+![MyBatis-Plus](https://img.shields.io/badge/MyBatis--Plus-3.5.17-blue)
+![MySQL](https://img.shields.io/badge/MySQL-8.4-4479a1)
+![LangChain4j](https://img.shields.io/badge/LangChain4j-1.24.0-8a2be2)
+[![License](https://img.shields.io/badge/License-MIT-lightgrey)](./LICENSE)
+
+[功能](#功能) · [快速开始](#快速开始) · [题目怎么写](#题目和用例怎么写) · [判题流程](#判题流程) · [部署](#部署) · [文档](#更多文档)
+
+</div>
 
 ---
 
-## 功能特性
+## 目录
 
-- **多语言判题**：支持 Java、C++、Go、Python、JavaScript，按语言自动选择资源限制策略
-- **远程沙箱隔离**：用户代码在独立沙箱中编译执行，后端永不接触用户代码的运行环境
-- **排队判题**：提交后立即返回，调度器按提交顺序派发，限制同时判题数保护沙箱，进程重启后自动续判
-- **结构化用例**：题目定义输入参数与输出类型，沙箱只做原始编译执行，判题结果由后端类型化比较
-- **安全鉴权**：沙箱调用采用 ECDSA 请求签名，防伪造、防重放
-- **防重复判题**：`WAITING → RUNNING → SUCCEED | FAILED` 状态机 + 条件更新，保证同一提交只判一次
-- **AI 陪练**：做题页的陪练伙伴（LangChain4j + DeepSeek，用户自带 API Key）。提交后结合进退步说话；分级提示分「找思路 / 找 bug」两条线，按用户选择的程度透露；能看用户代码、查提交记录、提出代码修改（用户预览后再应用）；记忆按上下文占用自动压缩
-- **完整的管理能力**：用户注册登录、题目增删改查、提交记录查询、管理员权限（`@AuthCheck` + AOP）
-- **开箱即用的接口文档**：Knife4j 在线文档（dev 环境）
+- [系统组成](#系统组成)
+- [功能](#功能)
+- [题目和用例怎么写](#题目和用例怎么写)
+- [判题流程](#判题流程)
+- [技术栈](#技术栈)
+- [快速开始](#快速开始)
+- [测试](#测试)
+- [部署](#部署)
+- [项目结构](#项目结构)
+- [相关仓库](#相关仓库)
+- [更多文档](#更多文档)
 
-## 判题架构
+## 系统组成
+
+```mermaid
+flowchart LR
+    U["浏览器"] --> F["my-oj-frontend<br/>Vue 3 + Monaco"]
+    F -- "/api" --> B["my-oj-backend（本仓库）<br/>题目、判题调度、AI 陪练"]
+    B -- "ECDSA 签名请求" --> S["my-oj-sandbox<br/>Docker 里编译、运行代码"]
+    B --> D[("MySQL 8.4")]
+    B -. "用户自己的 Key" .-> L["DeepSeek"]
+```
+
+后端不运行用户代码：编译和执行都交给[代码沙箱](https://github.com/Huangjl-cn/my-oj-sandbox)，后端只负责排队、比较结果和记录。
+
+## 功能
+
+**判题**
+
+- **五种语言**：Java、C++、Go、Python、JavaScript，各有自己的时间、内存补偿（例如 Java、Python 多给 2 秒）。
+- **排队判题**：提交后立即返回；提交表就是队列，调度器按提交顺序派发，限制同时判题的数量保护沙箱；进程重启后自动续判，卡住的提交会被回收重判。
+- **只判一次**：`WAITING → RUNNING → SUCCEED | FAILED` 状态机加条件更新，多实例、重复派发也不会重复判题。
+- **类型化比较**：按题目声明的输出类型比较（小数按 1e-6 的误差、二叉树比结构），不受空格、换行等格式影响。
+- **说清楚错在哪**：没通过时写明第几个用例、它的输入、预期和实际输出；大用例可以下载全文，用例之后改过会提示。
+- **排名**：通过后给出同题同语言里时间、内存超过了多少人。
+- **安全**：调用沙箱用 ECDSA 请求签名，防伪造、防重放。
+
+**出题**
+
+- 题目声明输入参数和输出类型，用例存原文（就是程序的标准输入），一道题最多 200 个用例。
+- 支持整数、长整数、小数、布尔值、字符串、各种数组，以及**链表**和**二叉树**（和 LeetCode 一样写成数组）。
+- 按参数定义自动生成五种语言的初始代码；标程可以一键生成或核对预期输出。
+- 普通用户发的题要管理员审核；改了题面或用例的已通过题目会回到待审核。
+
+**学习**
+
+- 题库按专题、难度筛选，做题进度；题单（我的收藏、自建、官方）；笔记（挂在题上或自由的，可搜索）。
+- 学习统计：做题日历、各专题进度、一次通过的题、提交结果分布、最常卡住的专题。
+
+**AI 陪练（LangChain4j + DeepSeek，用户自带 API Key）**
+
+- 提示分档：不插手、搭把手、手把手、看答案，按档位决定说到哪、能改代码到哪；改代码按内容判断是不是解题逻辑，不数行数。
+- 能看用户代码、查提交记录、读写笔记；改代码和改笔记都先给用户预览，接受了才生效。
+- 提交后结合进步、退步说话；记忆按上下文占用自动压缩；每一轮的模型和工具调用都记录成轨迹。
+
+## 题目和用例怎么写
+
+每个参数在标准输入里占一行，值写成 JSON；预期输出是一个 JSON 值。初始代码按参数定义自动生成，例如「两数之和」的 C++ 模板：
+
+```cpp
+#include <oj/io.hpp>
+
+using namespace std;
+
+int main() {
+    // Input: one value per line (JSON)
+    vector<int> numsInput0 = oj::read<vector<int>>();
+    int targetInput1 = oj::read<int>();
+
+    // Write your solution here.
+    vector<int> answer = {};
+    oj::write(answer);
+    return 0;
+}
+```
+
+| 类型 | 用例里的写法 | C++ | Java | Python | Go | JavaScript |
+|---|---|---|---|---|---|---|
+| 整数 `INTEGER` | `9` | `int` | `int` | `int` | `int` | `number` |
+| 长整数 `LONG` | `10000000000` | `long long` | `long` | `int` | `int64` | `bigint` |
+| 小数 `DOUBLE` | `3.14` | `double` | `double` | `float` | `float64` | `number` |
+| 布尔值 `BOOLEAN` | `true` | `bool` | `boolean` | `bool` | `bool` | `boolean` |
+| 字符串 `STRING` | `"abc"` | `string` | `String` | `str` | `string` | `string` |
+| 整数数组 `INTEGER_ARRAY` | `[2,7,11,15]` | `vector<int>` | `int[]` | `list` | `[]int` | 数组 |
+| 二维整数数组 `INTEGER_MATRIX` | `[[1,2],[3,4]]` | `vector<vector<int>>` | `int[][]` | `list` | `[][]int` | 数组 |
+| 字符串数组 `STRING_ARRAY` | `["a","b"]` | `vector<string>` | `String[]` | `list` | `[]string` | 数组 |
+| 链表 `LINKED_LIST` | `[1,2,3]` | `ListNode*` | `ListNode` | `ListNode` | `*ListNode` | `ListNode` |
+| 二叉树 `BINARY_TREE` | `[1,null,2,3]`（层序，空位写 `null`） | `TreeNode*` | `TreeNode` | `TreeNode` | `*TreeNode` | `TreeNode` |
+
+链表和二叉树的节点和 LeetCode 一样（`val`、`next` / `left`、`right`），由沙箱镜像里的判题读写库和数组互相转换；空链表、空树写 `[]`。保存用例时会检查每个值的类型（二叉树还检查层序是否合法），任何一个不对整次保存都不动。
+
+## 判题流程
 
 ```mermaid
 flowchart LR
@@ -34,21 +129,23 @@ flowchart LR
     I --> J{"终态更新<br/>RUNNING → SUCCEED / FAILED"}
 ```
 
-- **代码沙箱**：`CodeSandbox` 接口 + 工厂模式按配置切换实现 + 代理模式做日志增强
-- **判题策略**：策略模式管理各语言资源配额，`AbstractJudgeStrategy` 统一执行错误与超限检查
-- **结果语义**：提交状态 `SUCCEED` 表示判题流程完成；最终 verdict、首个失败用例或沙箱诊断保存在 `judgeInfo.message`
+- **代码沙箱**：`CodeSandbox` 接口 + 工厂模式按配置切换实现（`remote` 调真实沙箱，`example` 本地模拟）+ 代理模式做日志。
+- **判题策略**：策略模式管理各语言的资源补偿，`AbstractJudgeStrategy` 统一处理执行错误和超限。
+- **结果语义**：提交状态 `SUCCEED` 表示判题流程完成，不代表通过；最终结论、第一个没通过的用例或沙箱诊断在 `judgeInfo.message`。
+- **超时**：调用沙箱的读取超时按用例数和时间上限算，不超过卡住回收的时间，见[代码沙箱接口契约](./docs/sandbox-contract.md)。
 
 ## 技术栈
 
 | 技术 | 版本 | 用途 |
 |------|------|------|
-| Java | 21 | 开发语言（虚拟线程异步判题） |
+| Java | 21 | 开发语言（判题任务跑在虚拟线程上） |
 | Spring Boot | 3.5.16 | 基础框架 |
 | MyBatis-Plus | 3.5.17 | ORM |
-| MySQL | 8.4 | 数据库 |
+| MySQL + Flyway | 8.4 | 数据库；表结构由 Flyway 迁移管理，启动时自动执行 |
+| LangChain4j | 1.24.0 | AI 陪练（DeepSeek，OpenAI 兼容接口） |
 | Knife4j | 4.4.0 | 接口文档（OpenAPI 3） |
 | Hutool | 5.8.47 | 工具库 |
-| Docker | - | 一键部署（MySQL + 后端） |
+| Docker Compose | - | 部署（MySQL + 后端 + 前端 nginx） |
 
 ## 快速开始
 
@@ -63,8 +160,10 @@ docker compose -f deploy/docker-compose.dev.yml up -d
 mvn spring-boot:run
 ```
 
+再按 [my-oj-frontend](https://github.com/Huangjl-cn/my-oj-frontend) 的 README 启动前端（`npm ci && npm run serve`，http://localhost:8080），用 `admin` 登录就能出题、做题。
+
 - **没有 Docker**：自行安装 MySQL 8，建一个空库 `create database oj_db;`，表由后端启动时建；root 密码不是 `oj_dev` 时，用环境变量 `MYSQL_PASSWORD` 覆盖。
-- **改表结构**：在 `src/main/resources/db/migration/` 加一个新版本（`V3__xxx.sql`），后端启动时自动执行；执行过的版本不能再改。见 [AGENTS.md](./AGENTS.md) 的「数据库结构」。
+- **改表结构**：在 `src/main/resources/db/migration/` 加一个新版本（版本号接着往后排，如 `V10__xxx.sql`），后端启动时自动执行；执行过的版本不能再改。见 [AGENTS.md](./AGENTS.md) 的「数据库结构」。
 - **在 IDE 里运行** `MainApplication`：加 VM 参数 `-Dspring.profiles.active=dev`。
 - **联调真实沙箱**（[my-oj-sandbox](https://github.com/Huangjl-cn/my-oj-sandbox)）：`CODESANDBOX_TYPE=remote CODESANDBOX_URL=http://<沙箱地址>:8100 mvn spring-boot:run`。开发用的签名密钥对已内置，与沙箱的 dev 配置配对。
 - **AI 陪练**默认用模拟模型（不需要任何 Key，回复是固定话术）；要联调真实模型，用 `AI_MODE=live mvn spring-boot:run` 启动，再在页面的 AI 设置里保存自己的 DeepSeek Key。
@@ -175,12 +274,15 @@ src/main/java/com/hjl/oj/
 
 ## 相关仓库
 
-- [my-oj-sandbox](https://github.com/Huangjl-cn/my-oj-sandbox)：代码沙箱，在 Docker 容器中隔离编译、执行用户代码。本地联调见上面的“联调真实沙箱”。
-- 前端：单独的仓库，有自己的 CI 和部署流水线，部署时同样调用服务器上的 `deploy.sh`。
+| 仓库 | 说明 |
+|---|---|
+| [my-oj-frontend](https://github.com/Huangjl-cn/my-oj-frontend) | 前端：Vue 3 + Monaco，有自己的 CI 和部署流水线，部署时同样调用服务器上的 `deploy.sh` |
+| [my-oj-sandbox](https://github.com/Huangjl-cn/my-oj-sandbox) | 代码沙箱：在 Docker 容器里隔离编译、运行用户代码，每种语言的镜像里有判题读写库。本地联调见上面的「联调真实沙箱」 |
 
 ## 更多文档
 
-- [代码沙箱接口契约](./docs/sandbox-contract.md)
+- [代码沙箱接口契约](./docs/sandbox-contract.md)（请求和响应、各语言的判题读写库、超时）
+- [判题用例和标程](./docs/frontend/judge-cases.md)（值类型、链表和二叉树的写法与校验规则）
 - [沙箱调用鉴权](./docs/sandbox-auth/README.md)（ECDSA 签名、密钥生成与轮换）
 - [前端对接说明](./docs/frontend/)（含 [AI 陪练](./docs/frontend/ai-companion.md)）
 - [开发约定](./AGENTS.md)（架构、配置、测试、提交规范）

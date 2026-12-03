@@ -49,12 +49,14 @@ class QuestionStarterCodeDefaultsTest {
         assertTrue(code.contains("#include <oj/io.hpp>"));
         // 不再每次提交都编译 nlohmann/json
         assertFalse(code.contains("nlohmann"));
-        assertTrue(code.contains("std::vector<int> numsInput0 = oj::read<std::vector<int>>();"));
+        assertTrue(code.contains("using namespace std;"));
+        assertFalse(code.contains("std::"));
+        assertTrue(code.contains("vector<int> numsInput0 = oj::read<vector<int>>();"));
         assertTrue(code.contains("int targetInput1 = oj::read<int>();"));
         assertTrue(code.indexOf("numsInput0") < code.indexOf("targetInput1"));
         assertTrue(code.contains("int main() {"));
         assertFalse(code.contains("argv"));
-        assertTrue(code.contains("std::vector<int> answer = {};"));
+        assertTrue(code.contains("vector<int> answer = {};"));
         assertTrue(code.contains("oj::write(answer);"));
     }
 
@@ -68,9 +70,77 @@ class QuestionStarterCodeDefaultsTest {
                 QuestionSubmitLanguageEnum.CPLUSPLUS, everyType);
 
         assertTrue(code.contains("long long valueInput1 = oj::read<long long>();"));
-        assertTrue(code.contains("std::string valueInput4 = oj::read<std::string>();"));
-        assertTrue(code.contains(
-                "std::vector<std::vector<int>> valueInput6 = oj::read<std::vector<std::vector<int>>>();"));
+        assertTrue(code.contains("string valueInput4 = oj::read<string>();"));
+        assertTrue(code.contains("vector<vector<int>> valueInput6 = oj::read<vector<vector<int>>>();"));
+        assertTrue(code.contains("ListNode* valueInput8 = oj::read<ListNode*>();"));
+        assertTrue(code.contains("TreeNode* valueInput9 = oj::read<TreeNode*>();"));
+        assertTrue(code.contains("#include <oj/list.hpp>\n#include <oj/tree.hpp>"));
+    }
+
+    @Test
+    void listAndTreeTemplatesUseTheSandboxLibraryInEveryLanguage() {
+        JudgeCaseConfig config = new JudgeCaseConfig();
+        config.setInputDefinitions(List.of(definition("head", "LINKED_LIST"), definition("root", "BINARY_TREE")));
+        JudgeValueDefinition output = new JudgeValueDefinition();
+        output.setType("BINARY_TREE");
+        config.setOutputDefinition(output);
+
+        String cpp = QuestionStarterCodeDefaults.getDefaultStarterCode(QuestionSubmitLanguageEnum.CPLUSPLUS, config);
+        assertTrue(cpp.contains("// TreeNode: int val; TreeNode *left, *right;"));
+        assertTrue(cpp.contains("TreeNode* answer = nullptr;"));
+
+        String java = QuestionStarterCodeDefaults.getDefaultStarterCode(QuestionSubmitLanguageEnum.JAVA, config);
+        assertTrue(java.contains("import oj.io.Json;\nimport oj.io.ListNode;\nimport oj.io.TreeNode;"));
+        assertTrue(java.contains("// ListNode: int val; ListNode next;"));
+        assertTrue(java.contains("private static final Gson JSON = Json.gson();"));
+        assertTrue(java.contains("ListNode headInput0 = JSON.fromJson(in.readLine(), ListNode.class);"));
+        assertTrue(java.contains("TreeNode answer = null;"));
+        // 带上类型，答案是 null 时也写成 []
+        assertTrue(java.contains("System.out.print(JSON.toJson(answer, TreeNode.class));"));
+
+        String python = QuestionStarterCodeDefaults.getDefaultStarterCode(QuestionSubmitLanguageEnum.PYTHON, config);
+        assertTrue(python.contains("from oj import ListNode, TreeNode"));
+        assertTrue(python.contains("# TreeNode: val, left, right"));
+        assertTrue(python.contains("rootInput1 = TreeNode.from_list(json.loads(input()))"));
+        assertTrue(python.contains("print(json.dumps(TreeNode.to_list(answer), separators=(\",\", \":\")), end=\"\")"));
+
+        String javascript = QuestionStarterCodeDefaults.getDefaultStarterCode(
+                QuestionSubmitLanguageEnum.JAVASCRIPT, config);
+        assertTrue(javascript.contains("const { ListNode, TreeNode } = require(\"oj\");"));
+        assertTrue(javascript.contains("const headInput0 = ListNode.fromArray(JSON.parse(readLine()));"));
+        assertTrue(javascript.contains("process.stdout.write(toJson(TreeNode.toArray(answer)));"));
+
+        String go = QuestionStarterCodeDefaults.getDefaultStarterCode(QuestionSubmitLanguageEnum.GOLANG, config);
+        assertTrue(go.contains("    \"oj\"\n"));
+        // 全是链表、二叉树时用不到 encoding/json，引入了不用 Go 编译不过
+        assertFalse(go.contains("encoding/json"));
+        assertTrue(go.contains("type ListNode = oj.ListNode"));
+        assertTrue(go.contains("type TreeNode = oj.TreeNode"));
+        assertTrue(go.contains("    var rootInput1 *TreeNode\n    _ = oj.UnmarshalTree(readLine(in), &rootInput1)"));
+        assertTrue(go.contains("output, _ := oj.MarshalTree(answer)"));
+    }
+
+    @Test
+    void goKeepsEncodingJsonWhenOtherValuesNeedIt() {
+        JudgeCaseConfig config = new JudgeCaseConfig();
+        config.setInputDefinitions(List.of(definition("root", "BINARY_TREE")));
+        JudgeValueDefinition output = new JudgeValueDefinition();
+        output.setType("INTEGER");
+        config.setOutputDefinition(output);
+
+        String go = QuestionStarterCodeDefaults.getDefaultStarterCode(QuestionSubmitLanguageEnum.GOLANG, config);
+
+        assertTrue(go.contains("\"encoding/json\""));
+        assertTrue(go.contains("output, _ := json.Marshal(answer)"));
+    }
+
+    @Test
+    void templatesWithoutListsOrTreesStayAsTheyWere() {
+        for (QuestionSubmitLanguageEnum language : QuestionSubmitLanguageEnum.values()) {
+            String code = QuestionStarterCodeDefaults.getDefaultStarterCode(language, config);
+            assertFalse(code.contains("ListNode") || code.contains("TreeNode") || code.contains("oj.io")
+                    || code.contains("from oj") || code.contains("require(\"oj\")"), language.getValue());
+        }
     }
 
     @Test

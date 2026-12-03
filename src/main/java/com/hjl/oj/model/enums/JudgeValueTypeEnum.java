@@ -5,6 +5,9 @@ import org.apache.commons.lang3.ObjectUtils;
 
 /**
  * 判题用例支持的值类型。
+ *
+ * <p>链表、二叉树在用例里和 LeetCode 一样写成数组：链表 [1,2,3]，二叉树按层序、空位写 null，[1,null,2,3]，空的都是 []。
+ * 各语言用沙箱镜像里的判题读写库和 ListNode / TreeNode 互相转换（见 QuestionStarterCodeDefaults）。
  */
 @Getter
 public enum JudgeValueTypeEnum {
@@ -16,7 +19,9 @@ public enum JudgeValueTypeEnum {
     STRING("字符串", "STRING", "SCALAR", 0, null),
     INTEGER_ARRAY("整数数组", "INTEGER_ARRAY", "ARRAY", 1, "INTEGER"),
     INTEGER_MATRIX("二维整数数组", "INTEGER_MATRIX", "ARRAY", 2, "INTEGER"),
-    STRING_ARRAY("字符串数组", "STRING_ARRAY", "ARRAY", 1, "STRING");
+    STRING_ARRAY("字符串数组", "STRING_ARRAY", "ARRAY", 1, "STRING"),
+    LINKED_LIST("链表", "LINKED_LIST", "LIST", 1, "INTEGER"),
+    BINARY_TREE("二叉树", "BINARY_TREE", "TREE", 1, "INTEGER");
 
     private final String text;
 

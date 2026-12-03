@@ -12,6 +12,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -77,6 +78,35 @@ class JudgeCaseDataServiceTest {
         assertEquals("是空的", service.checkValueText("INTEGER", "  "));
         assertTrue(service.checkValueText("INTEGER_ARRAY", "[1,,2]").startsWith("不是合法的 JSON（第 1 行第 "));
         assertTrue(service.checkValueText("INTEGER_ARRAY", "[1,2").startsWith("不是合法的 JSON"));
+    }
+
+    @Test
+    void listsAndTreesAreWrittenAsArrays() {
+        assertNull(service.checkValueText("LINKED_LIST", "[1,2,3]"));
+        assertNull(service.checkValueText("LINKED_LIST", "[]"));
+        assertEquals("第 2 个元素不是整数", service.checkValueText("LINKED_LIST", "[1,null]"));
+
+        assertNull(service.checkValueText("BINARY_TREE", "[1,null,2,3]"));
+        assertNull(service.checkValueText("BINARY_TREE", "[]"));
+        // 末尾多写的 null 不算错
+        assertNull(service.checkValueText("BINARY_TREE", "[1,null,2,null,null,null,null]"));
+        assertNull(service.checkValueText("BINARY_TREE", "[1,2,3,4,null,null,5,null,null,null,6]"));
+        assertEquals("根节点不能是 null（空树写 []）", service.checkValueText("BINARY_TREE", "[null]"));
+        assertEquals("第 4 个元素没有父节点（前面的空位都用完了）",
+                service.checkValueText("BINARY_TREE", "[1,null,null,2]"));
+        assertEquals("第 2 个元素不是整数", service.checkValueText("BINARY_TREE", "[1,\"x\"]"));
+        assertEquals("要写成数组，例如 [1,null,2,3]", service.checkValueText("BINARY_TREE", "1"));
+    }
+
+    @Test
+    void programOutputsForListsAndTreesMustBeValid() throws Exception {
+        assertTrue(service.matches("LINKED_LIST", objectMapper.readTree("[1,2]")));
+        assertTrue(service.matches("BINARY_TREE", objectMapper.readTree("[1,null,2]")));
+        assertTrue(service.matches("BINARY_TREE", objectMapper.readTree("[]")));
+        assertFalse(service.matches("BINARY_TREE", objectMapper.readTree("[null]")));
+        assertFalse(service.matches("BINARY_TREE", objectMapper.readTree("[1,null,null,2]")));
+        assertFalse(service.matches("BINARY_TREE", objectMapper.readTree("[1,1.5]")));
+        assertFalse(service.matches("LINKED_LIST", objectMapper.readTree("[1,null]")));
     }
 
     @Test

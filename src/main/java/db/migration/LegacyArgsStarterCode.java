@@ -10,6 +10,7 @@ import java.util.List;
 /**
  * 改用标准输入之前（命令行参数读输入）的初始代码生成逻辑，原样冻结在这里，只给 V5 迁移判断
  * 「数据库里存的是不是当时自动生成、没人改过的模板」。不要再改它，也不要在别处用。
+ * 当时只有 8 种值类型，之后加的类型走 default（当时的模板里不可能有）。
  */
 final class LegacyArgsStarterCode {
 
@@ -81,6 +82,7 @@ final class LegacyArgsStarterCode {
             case INTEGER_ARRAY -> "int[] " + variable + " = JSON.fromJson(" + argument + ", int[].class);";
             case INTEGER_MATRIX -> "int[][] " + variable + " = JSON.fromJson(" + argument + ", int[][].class);";
             case STRING_ARRAY -> "String[] " + variable + " = JSON.fromJson(" + argument + ", String[].class);";
+            default -> throw new IllegalArgumentException("当时没有这个类型：" + definition.getType());
         };
     }
 
@@ -94,6 +96,7 @@ final class LegacyArgsStarterCode {
             case INTEGER_ARRAY -> "List<Integer>";
             case INTEGER_MATRIX -> "List<List<Integer>>";
             case STRING_ARRAY -> "List<String>";
+            default -> throw new IllegalArgumentException("当时没有这个类型：" + type);
         };
     }
 
@@ -105,6 +108,7 @@ final class LegacyArgsStarterCode {
             case BOOLEAN -> "false";
             case STRING -> "\"\"";
             case INTEGER_ARRAY, INTEGER_MATRIX, STRING_ARRAY -> "new ArrayList<>()";
+            default -> throw new IllegalArgumentException("当时没有这个类型：" + type);
         };
     }
 
@@ -146,6 +150,7 @@ final class LegacyArgsStarterCode {
                     + " = json::parse(" + argument + ").get<std::vector<std::vector<int>>>();";
             case STRING_ARRAY -> "std::vector<std::string> " + variable
                     + " = json::parse(" + argument + ").get<std::vector<std::string>>();";
+            default -> throw new IllegalArgumentException("当时没有这个类型：" + definition.getType());
         };
     }
 
@@ -159,6 +164,7 @@ final class LegacyArgsStarterCode {
             case INTEGER_ARRAY -> "std::vector<int>";
             case INTEGER_MATRIX -> "std::vector<std::vector<int>>";
             case STRING_ARRAY -> "std::vector<std::string>";
+            default -> throw new IllegalArgumentException("当时没有这个类型：" + type);
         };
     }
 
@@ -170,6 +176,7 @@ final class LegacyArgsStarterCode {
             case BOOLEAN -> "false";
             case STRING -> "\"\"";
             case INTEGER_ARRAY, INTEGER_MATRIX, STRING_ARRAY -> "{}";
+            default -> throw new IllegalArgumentException("当时没有这个类型：" + type);
         };
     }
 
@@ -209,6 +216,7 @@ final class LegacyArgsStarterCode {
         return switch (type) {
             case INTEGER, LONG, DOUBLE, BOOLEAN -> true;
             case STRING, INTEGER_ARRAY, INTEGER_MATRIX, STRING_ARRAY -> false;
+            default -> throw new IllegalArgumentException("当时没有这个类型：" + type);
         };
     }
 
@@ -227,6 +235,7 @@ final class LegacyArgsStarterCode {
                     "var " + variable + " [][]int; _ = json.Unmarshal([]byte(" + argument + "), &" + variable + ")";
             case STRING_ARRAY ->
                     "var " + variable + " []string; _ = json.Unmarshal([]byte(" + argument + "), &" + variable + ")";
+            default -> throw new IllegalArgumentException("当时没有这个类型：" + definition.getType());
         };
     }
 
@@ -240,6 +249,7 @@ final class LegacyArgsStarterCode {
             case INTEGER_ARRAY -> "[]int";
             case INTEGER_MATRIX -> "[][]int";
             case STRING_ARRAY -> "[]string";
+            default -> throw new IllegalArgumentException("当时没有这个类型：" + type);
         };
     }
 
@@ -250,6 +260,7 @@ final class LegacyArgsStarterCode {
             case BOOLEAN -> "false";
             case STRING -> "\"\"";
             case INTEGER_ARRAY, INTEGER_MATRIX, STRING_ARRAY -> goType(type) + "{}";
+            default -> throw new IllegalArgumentException("当时没有这个类型：" + type);
         };
     }
 
@@ -278,6 +289,7 @@ final class LegacyArgsStarterCode {
             case BOOLEAN -> variable + " = " + argument + ".lower() == \"true\"";
             case STRING -> variable + " = " + argument;
             case INTEGER_ARRAY, INTEGER_MATRIX, STRING_ARRAY -> variable + " = json.loads(" + argument + ")";
+            default -> throw new IllegalArgumentException("当时没有这个类型：" + definition.getType());
         };
     }
 
@@ -288,6 +300,7 @@ final class LegacyArgsStarterCode {
             case BOOLEAN -> "False";
             case STRING -> "\"\"";
             case INTEGER_ARRAY, INTEGER_MATRIX, STRING_ARRAY -> "[]";
+            default -> throw new IllegalArgumentException("当时没有这个类型：" + type);
         };
     }
 
@@ -319,6 +332,7 @@ final class LegacyArgsStarterCode {
             case STRING -> "const " + variable + " = " + argument + ";";
             case INTEGER_ARRAY, INTEGER_MATRIX, STRING_ARRAY ->
                     "const " + variable + " = JSON.parse(" + argument + ");";
+            default -> throw new IllegalArgumentException("当时没有这个类型：" + definition.getType());
         };
     }
 
@@ -330,6 +344,7 @@ final class LegacyArgsStarterCode {
             case BOOLEAN -> "false";
             case STRING -> "\"\"";
             case INTEGER_ARRAY, INTEGER_MATRIX, STRING_ARRAY -> "[]";
+            default -> throw new IllegalArgumentException("当时没有这个类型：" + type);
         };
     }
 

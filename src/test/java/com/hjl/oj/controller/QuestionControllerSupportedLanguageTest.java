@@ -27,9 +27,12 @@ class QuestionControllerSupportedLanguageTest {
         BaseResponse<List<SupportedJudgeTypeVO>> response = new QuestionController().getSupportedJudgeTypes();
 
         assertEquals(List.of("INTEGER", "LONG", "DOUBLE", "BOOLEAN", "STRING",
-                        "INTEGER_ARRAY", "INTEGER_MATRIX", "STRING_ARRAY"),
+                        "INTEGER_ARRAY", "INTEGER_MATRIX", "STRING_ARRAY", "LINKED_LIST", "BINARY_TREE"),
                 response.getData().stream().map(SupportedJudgeTypeVO::getValue).toList());
-        assertEquals(List.of(0, 0, 0, 0, 0, 1, 2, 1),
+        assertEquals(List.of(0, 0, 0, 0, 0, 1, 2, 1, 1, 1),
                 response.getData().stream().map(SupportedJudgeTypeVO::getDimensions).toList());
+        // 前端按 category 区分链表、二叉树的校验规则
+        assertEquals(List.of("LIST", "TREE"),
+                response.getData().stream().map(SupportedJudgeTypeVO::getCategory).toList().subList(8, 10));
     }
 }

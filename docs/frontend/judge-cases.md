@@ -8,7 +8,16 @@
 GET /api/question/supported-judge-types
 ```
 
-`data` 是数组，每项 `{value, text, category, dimensions, elementType}`，如 `{"value":"INTEGER_ARRAY","text":"整数数组","category":"ARRAY","dimensions":1,"elementType":"INTEGER"}`。提交用 `value`，展示用 `text`，前端不另外维护类型表。现有类型：`INTEGER`、`LONG`、`DOUBLE`、`BOOLEAN`、`STRING`、`INTEGER_ARRAY`、`INTEGER_MATRIX`、`STRING_ARRAY`。`LONG` 写成 JSON 整数或十进制字符串都行；`DOUBLE` 判题按 `1e-6` 的绝对误差比较。
+`data` 是数组，每项 `{value, text, category, dimensions, elementType}`，如 `{"value":"INTEGER_ARRAY","text":"整数数组","category":"ARRAY","dimensions":1,"elementType":"INTEGER"}`。提交用 `value`，展示用 `text`，前端不另外维护类型表。现有类型：`INTEGER`、`LONG`、`DOUBLE`、`BOOLEAN`、`STRING`、`INTEGER_ARRAY`、`INTEGER_MATRIX`、`STRING_ARRAY`、`LINKED_LIST`、`BINARY_TREE`。`LONG` 写成 JSON 整数或十进制字符串都行；`DOUBLE` 判题按 `1e-6` 的绝对误差比较。
+
+链表和二叉树和 LeetCode 一样写成数组，节点的值是 int：
+
+| 类型 | `category` | 写法 | 规则 |
+|---|---|---|---|
+| `LINKED_LIST` 链表 | `LIST` | `[1,2,3]`，空链表 `[]` | 和整数数组一样 |
+| `BINARY_TREE` 二叉树 | `TREE` | 按层序，空位写 `null`：`[1,null,2,3]`，空树 `[]` | 元素是整数或 `null`；第一个不能是 `null`；从根开始数空位，每个非空节点带来左右两个空位，空位用完了还有非空元素就不合法（如 `[1,null,null,2]`）；末尾多写的 `null` 可以 |
+
+判题时二叉树去掉两边末尾的 `null` 再比；程序把空链表、空树打印成 `null` 也算 `[]`。前端校验二叉树要按 `category` 走上面的规则，不能只看 `dimensions` 和 `elementType`（它们和整数数组一样，旧页面会把 `null` 报成不是整数）。
 
 ## 编辑回填
 

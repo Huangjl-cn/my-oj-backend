@@ -79,7 +79,16 @@ public class JudgeOutputComparator {
      */
     public boolean matchesExpected(String outputType, JsonNode expected, String actualOutput) {
         JsonNode actualValue = parseOutput(actualOutput);
+        if (actualValue != null && actualValue.isNull() && isNodeType(outputType)) {
+            // 自己写输出时，空链表、空树可能打印成 null，和 [] 一样
+            actualValue = objectMapper.createArrayNode();
+        }
         return judgeCaseDataService.matches(outputType, actualValue) && equalsValue(outputType, expected, actualValue);
+    }
+
+    private static boolean isNodeType(String type) {
+        return JudgeValueTypeEnum.LINKED_LIST.getValue().equals(type)
+                || JudgeValueTypeEnum.BINARY_TREE.getValue().equals(type);
     }
 
     /**
@@ -114,7 +123,36 @@ public class JudgeOutputComparator {
             case INTEGER_ARRAY -> equalsIntegerArray(expected, actual);
             case INTEGER_MATRIX -> equalsIntegerMatrix(expected, actual);
             case STRING_ARRAY -> equalsStringArray(expected, actual);
+            case LINKED_LIST -> equalsIntegerArray(expected, actual);
+            case BINARY_TREE -> equalsTree(expected, actual);
         };
+    }
+
+    /**
+     * 两棵树的层序数组去掉末尾的 null 以后逐个相同。合法的层序数组去掉末尾的 null 就是唯一的写法，
+     * 所以这就是比树的结构和值；出题人多写了末尾的 null 也不影响
+     */
+    private boolean equalsTree(JsonNode expected, JsonNode actual) {
+        int size = trimmedSize(expected);
+        if (size != trimmedSize(actual)) {
+            return false;
+        }
+        for (int i = 0; i < size; i++) {
+            JsonNode left = expected.get(i);
+            JsonNode right = actual.get(i);
+            if (left.isNull() != right.isNull() || !left.isNull() && left.intValue() != right.intValue()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int trimmedSize(JsonNode tree) {
+        int size = tree.size();
+        while (size > 0 && tree.get(size - 1).isNull()) {
+            size--;
+        }
+        return size;
     }
 
     private BigInteger toBigInteger(JsonNode value) {

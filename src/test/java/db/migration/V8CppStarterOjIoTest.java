@@ -10,6 +10,7 @@ import com.hjl.oj.utils.QuestionStarterCodeDefaults;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -17,6 +18,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class V8CppStarterOjIoTest {
+
+    /**
+     * 那时候只有这 8 种值类型
+     */
+    private static final List<JudgeValueTypeEnum> TYPES_AT_THE_TIME = List.of(
+            JudgeValueTypeEnum.INTEGER, JudgeValueTypeEnum.LONG, JudgeValueTypeEnum.DOUBLE, JudgeValueTypeEnum.BOOLEAN,
+            JudgeValueTypeEnum.STRING, JudgeValueTypeEnum.INTEGER_ARRAY, JudgeValueTypeEnum.INTEGER_MATRIX,
+            JudgeValueTypeEnum.STRING_ARRAY);
 
     private static JudgeCaseConfig config(String outputType, String... inputTypes) {
         JudgeCaseConfig config = new JudgeCaseConfig();
@@ -36,8 +45,8 @@ class V8CppStarterOjIoTest {
 
     @Test
     void replacesUntouchedTemplatesForEveryType() throws Exception {
-        String[] types = Arrays.stream(JudgeValueTypeEnum.values()).map(Enum::name).toArray(String[]::new);
-        for (JudgeValueTypeEnum output : JudgeValueTypeEnum.values()) {
+        String[] types = TYPES_AT_THE_TIME.stream().map(Enum::name).toArray(String[]::new);
+        for (JudgeValueTypeEnum output : TYPES_AT_THE_TIME) {
             JudgeCaseConfig config = config(output.name(), types);
             String json = new ObjectMapper().writeValueAsString(config);
             String legacy = LegacyJsonCppStarterCode.getDefaultStarterCode(config);
