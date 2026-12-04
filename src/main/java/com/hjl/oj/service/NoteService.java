@@ -32,6 +32,12 @@ public interface NoteService extends IService<Note> {
     NoteVO getNote(long noteId, User loginUser);
 
     /**
+     * 这个人能不能看这篇笔记：现在只有作者能看。笔记里的图也按它判断（ImageService.canView），
+     * 以后加分享时改这里，getNote 也改成用它
+     */
+    boolean isVisibleTo(Note note, User user);
+
+    /**
      * 我的笔记，按最近修改排；keyword 在标题和正文里找
      */
     Page<NoteSummaryVO> listMyNotes(NoteQueryRequest request, User loginUser);

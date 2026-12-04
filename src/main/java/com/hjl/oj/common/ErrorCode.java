@@ -16,6 +16,7 @@ public enum ErrorCode {
     FORBIDDEN_ERROR(40300, "禁止访问"),
     CONFLICT_ERROR(40900, "内容在别处改过了，请刷新后再试"),
     AI_KEY_NOT_CONFIGURED(40020, "请先配置 AI 的 API Key"),
+    IMAGE_LIMIT_ERROR(40030, "超出图片上传限额"),
     AI_KEY_INVALID(40021, "API Key 无效，请检查后重新填写"),
     AI_BALANCE_INSUFFICIENT(40022, "AI 账户余额不足，请充值后再试"),
     AI_BUSY(42900, "上一条消息还在处理中，请稍候"),

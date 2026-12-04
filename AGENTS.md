@@ -81,6 +81,20 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 - 自由笔记没有题目：取题目信息用 `questionOf`（`Map.of()` 不能用 null 查）。
 - 限制：每人 2000 篇，标题 80 字，正文 10 万字；挂题时默认标题「题目名 笔记」，否则「未命名笔记」。
 
+### 图片（`image/` + `ImageServiceImpl`，接口 `/image/*`、`/setting/image-limits`）
+
+前端对接见 `docs/frontend/images.md`。
+
+- **存储**（`ImageStorage`，按 `image.storage` 选）：线上 `oss`（`OssImageStorage`，北京内网地址，RAM 子账号只能读写 `myoj-img`，AccessKey 来自 `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET`，缺了启动失败）；开发 `local`（`LocalImageStorage`，目录 `IMAGE_LOCAL_DIR`，默认系统临时目录下的 `my-oj/images`，不连线上 OSS）。
+- **文件名**（`ImageKeys`）：`<pub|check>/<question|note|avatar>/<年>/<月>/<32 位随机>.<png|jpg|gif|webp>`，页面地址是 `/img/` 加文件名。第一段 `pub` 读取不检查，`check` 每次读取都检查；格式之外的地址一律不认，所以认出来的文件名可以直接拼路径。
+- **看图**：线上后端不碰图片内容，nginx 直接从 OSS 内网取（前端仓库 `nginx.conf`）：`/img/pub/` 直接转发，`/img/check/` 先 `auth_request` 问 `GET /image/auth`（头 `X-Original-URI`，能看 204、不能看 403）。Bucket 私有，授权策略只允许服务器所在的 VPC 匿名读单个文件：外网读不到，谁都列不出文件。开发环境 `image.serve-raw=true`，由后端的 `/image/raw/**` 提供（Vite 把 `/img/` 转过来），线上关掉。
+- **谁能看 check 下的图**（`canView`）：上传的人；或者看图的人能看到某篇**上传者自己的**、用着这张图的笔记（`NoteService.isVisibleTo`，现在只有作者，以后做分享改这里）或题目（`QuestionService.isVisibleTo`：已通过所有人，待审核、没通过的作者和管理员）。别人把地址抄进自己的内容不会让图对更多人可见。看图时没有会话就不新建会话。
+- **上传**（`POST /image/upload`，`purpose` 为 `question` / `note`；头像 `avatar` 在第二期）：Spring 先把文件写到磁盘临时文件（`file-size-threshold: 0`），`ImageSniffer` 只读文件头认 PNG / JPEG / GIF / WebP 和宽高（不认 SVG），单边不超过 16384、像素不超过 2500 万，再边读边写进存储，不把图片读进内存。系统上限 10MB（`image.hard-max-bytes`，和 `spring.servlet.multipart.max-file-size` 一致），管理员也受它限制。管理员传的题目图放 `pub`，其他人的题目图（审核通过前只有作者和管理员能看）和所有笔记图放 `check`。
+- **限额**（只管普通用户，管理员不限）：单张、单张 GIF、每天张数、空间，存在 `system_setting` 表的 `image.limits`（JSON），管理员在网站上改（`/setting/image-limits`），`SystemSettingServiceImpl` 在内存里留一份、改了立刻生效；默认 2MB / 3MB / 50 张 / 200MB，每天张数或空间设成 0 就是不让传。空间只算正在被内容用着的图。超限返回 `IMAGE_LIMIT_ERROR`（40030）。`GET /image/usage` 返回自己的用量和限额。
+- **引用**（`image_ref`，`ImageRefService`）：保存笔记（`NoteService` 的新建和保存，鸭鸭写入的也走这里）和题目（`createQuestionWithStarterCodes` / `updateQuestionWithStarterCodes`，题面和题解一起算）时，按正文里的本站图片地址重写这篇内容的引用；删笔记、删题时清掉。
+- **清理**：`ImageCleanupJob` 每天 4:30（`image.cleanup.cron`）通过 `ImageCleanupRunner` 删「上传超过 `grace-days`（7）天、又没有任何引用」的图，每次最多 `batch-size`（500）张。Runner 保证同一时间只跑一个，并放在虚拟线程里跑：定时任务和判题调度共用一个线程，一张张删 OSS 文件不能占着它。每次清理在 `image_cleanup_run` 记一行（定时还是手动、删了几张、腾出多少、失败几张、有没有剩下），记录留 180 天；服务重启时停在「进行中」的记录显示为「中断」。删除是真删（Bucket 没开版本控制），删不掉的下次再删。
+- **管理员**：`GET /image/admin/overview`（总数、在用、下次清理会删的、还在保留期的、下次清理时间）、`GET /image/admin/cleanup/list`（最近 30 次）、`POST /image/admin/cleanup/run`（立即清理，已经在清理时返回 40000）、`POST /image/admin/delete`（按地址立刻删一张图，连引用一起，不等清理）。
+
 ### AI 陪练（`ai/` + `companion/`）
 
 LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 API Key。前端对接见 `docs/frontend/ai-companion.md`。
@@ -102,7 +116,7 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 
 ### 鉴权
 
-- 登录态存在 session：`UserService.getLoginUser(request)` 读 session 属性 `user_login`（`UserConstant.USER_LOGIN_STATE`），登出即删除该属性。
+- 登录态存在 session：`UserService.getLoginUser(request)` 读 session 属性 `user_login`（`UserConstant.USER_LOGIN_STATE`），登出即删除该属性。会话 Cookie 的路径是 `/`（`server.servlet.session.cookie.path`），不是默认的 `/api`：取 `/img/check/` 下的图片时浏览器也要带上它。
 - 接口权限：`@AuthCheck(mustRole = "admin")` 注解 + `AuthInterceptor` 切面校验。
 - 提交代码公开（产品决策"公开代码促进学习"）：`list/page`、`group/page`、`rank`、`get` 登录即可访问，提交的 `code` 对所有登录用户可见；`userAccount` 脱敏不返回（与 UserVO 一致）。
 
@@ -121,8 +135,8 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 公共项在 `application.yml`，环境差异在 profile 文件中覆盖。**`application.yml` 不设默认 profile**：`mvn spring-boot:run` 由 pom 自动激活 dev，IDE 运行需加 `-Dspring.profiles.active=dev`，Docker 镜像固定 `SPRING_PROFILES_ACTIVE=prod`。不指定 profile 时应用因缺少数据库配置而启动失败，不会退回开发配置。
 
 - `application-dev.yml`：写全开发默认值，clone 即可运行。监听 127.0.0.1:8102（`SERVER_ADDRESS` 可覆盖）；MySQL `localhost:3306/oj_db`，root / oj_dev（`MYSQL_URL` / `MYSQL_USERNAME` / `MYSQL_PASSWORD` 可覆盖）；SQL 日志和 Knife4j 打开；沙箱默认 `example`，联调真实沙箱设 `CODESANDBOX_TYPE=remote` 和 `CODESANDBOX_URL`（默认 `http://localhost:8100`）。内置**开发专用**签名密钥对（key-id `sandbox-key-dev-2026`，与沙箱 dev 公钥配对；私钥已公开，生产沙箱不信任）。本机差异用环境变量或项目根目录的 `config/application-dev.yml`（已 gitignore）覆盖，不要改仓库里的文件。
-- `application-prod.yml`：生产配置的唯一来源。端口 8101，数据库 `my-oj-db:3306/oj_db`，账号 `oj_app`；SQL 日志和接口文档关闭，session 24 小时，HikariCP 池 10，响应压缩开。密码、沙箱地址和签名密钥从环境变量读取（`MYSQL_PASSWORD`、`CODESANDBOX_URL`、`CODESANDBOX_AUTH_KEY_ID`、`CODESANDBOX_AUTH_PRIVATE_KEY`），缺失时启动失败。
-- `src/test/resources/application-test.yml`：叠加在 dev 之上，只关闭判题调度器（`judge.queue.enabled=false`）。
+- `application-prod.yml`：生产配置的唯一来源。端口 8101，数据库 `my-oj-db:3306/oj_db`，账号 `oj_app`；SQL 日志和接口文档关闭，session 24 小时，HikariCP 池 10，响应压缩开。密码、沙箱地址、签名密钥和 OSS 的 AccessKey 从环境变量读取（`MYSQL_PASSWORD`、`CODESANDBOX_URL`、`CODESANDBOX_AUTH_KEY_ID`、`CODESANDBOX_AUTH_PRIVATE_KEY`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`），缺失时启动失败。图片存 OSS（`image.storage=oss`，Bucket `myoj-img`，北京内网地址）。
+- `src/test/resources/application-test.yml`：叠加在 dev 之上，关闭判题调度器（`judge.queue.enabled=false`）和图片清理（`image.cleanup.enabled=false`）。
 - AI 配置（`ai.*`，绑定到 `AiProperties`，启动时由 `AiConfig` 校验）：公共部分在 `application.yml`（DeepSeek 地址、可选模型及上下文窗口、超时、陪练参数）；dev 的 `ai.mode` 默认 `mock`（模拟模型，不需要任何 Key，`AI_MODE=live` 切到真实模型），并内置**开发专用**的 Key 加密主密钥；prod 为 `live`，主密钥从 `AI_KEY_ENCRYPTION_KEY` 读取，缺失时启动失败。用户 Key 用 AES-GCM 加密存进 `user_ai_setting`，接口只返回后 4 位。
 
 公共配置中的其他项：`codesandbox.timeout`（毫秒，HTTP 连接超时，也是读取超时里和用例数无关的部分；读取超时按用例数和时间上限加长，不超过 `stale-running-minutes` 减 1 分钟，见 `docs/sandbox-contract.md`）；`codesandbox.url` 不带 `/executeCode` 后缀；`judge.queue.*`（`enabled`、`concurrency`、`poll-interval-ms`、`stale-running-minutes`）。`codesandbox.type` 只有 `remote` 和 `example` 两个取值。
@@ -147,7 +161,7 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 ## 安全与凭据
 
 - 仓库里只允许出现开发专用、只能访问本机开发资源的凭据，并注释标明（见 `application-dev.yml`）。
-- 生产的数据库密码、沙箱签名私钥、AI Key 加密主密钥只通过服务器上的 `deploy/.env` 注入，不进仓库、镜像和日志。主密钥部署后不要更换，否则已保存的用户 Key 全部无法解密。
+- 生产的数据库密码、沙箱签名私钥、AI Key 加密主密钥、OSS 的 AccessKey 只通过服务器上的 `deploy/.env` 注入，不进仓库、镜像和日志。主密钥部署后不要更换，否则已保存的用户 Key 全部无法解密。
 - 与环境有关的值放在 profile 配置中，不写进公共配置或代码。
 
 ## 部署（`deploy/` 和 `.github/workflows/`）

@@ -9,6 +9,12 @@ spring:
   # 数据库驱动（连接地址、账号等环境差异见各 profile 文件）
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
+  # 上传图片：单个文件的系统上限，和 image.hard-max-bytes 一致；文件一律先写到磁盘临时文件（阈值 0），不占内存
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 11MB
+      file-size-threshold: 0
   # 数据库结构由 Flyway 管：启动时按版本号执行 db/migration 里还没执行过的 SQL，记录在 flyway_schema_history。
   # 已经有表、但还没有执行记录的库（Flyway 接管前建的），把现有结构记为第 1 版，从第 2 版开始执行
   flyway:
@@ -18,6 +24,11 @@ spring:
 server:
   servlet:
     context-path: /api
+    session:
+      cookie:
+        # 会话 Cookie 对整个站点有效（默认只在 /api 下发送）：浏览器取 /img/check/ 下的图片时也要带上它，
+        # nginx 才能问后端「这是谁、能不能看」（见 image/ 和前端的 nginx.conf）
+        path: /
 # 只开放健康检查 /api/actuator/health，只返回 UP / DOWN，不暴露组件明细（容器 healthcheck 和部署脚本用；
 # 包含数据库连接检查，数据库连不上时是 DOWN）。nginx 对外屏蔽了 /api/actuator/
 management:
@@ -98,3 +109,15 @@ ai:
     recent-submission-count: 5
     # 会话接口一次返回的历史消息条数
     history-page-size: 30
+# 用户上传的图片（image/ 包，前端对接见 docs/frontend/images.md）。给普通用户的限额（单张大小、每天张数、空间）
+# 在网站「系统设置」里改，存在 system_setting 表，不在这里
+image:
+  # 单个文件的系统上限（字节），管理员也受它限制；和上面的 multipart.max-file-size 保持一致
+  hard-max-bytes: 10485760
+  cleanup:
+    # 上传超过这么多天、又没有任何内容在用的图才删
+    grace-days: 7
+    # 每次最多删几张
+    batch-size: 500
+    # 每天 4:30
+    cron: "0 30 4 * * *"

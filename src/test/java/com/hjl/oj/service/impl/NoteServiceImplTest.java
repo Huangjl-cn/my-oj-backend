@@ -12,8 +12,10 @@ import com.hjl.oj.model.dto.note.NoteUpdateRequest;
 import com.hjl.oj.model.entity.Note;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.User;
+import com.hjl.oj.model.enums.ImagePurposeEnum;
 import com.hjl.oj.model.vo.NoteOverviewVO;
 import com.hjl.oj.model.vo.NoteTagVO;
+import com.hjl.oj.service.ImageRefService;
 import com.hjl.oj.service.QuestionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -41,6 +44,8 @@ class NoteServiceImplTest {
 
     private final QuestionService questionService = mock(QuestionService.class);
 
+    private final ImageRefService imageRefService = mock(ImageRefService.class);
+
     private NoteServiceImpl service;
 
     private final User me = user(1L);
@@ -49,6 +54,7 @@ class NoteServiceImplTest {
     void setUp() {
         service = spy(new NoteServiceImpl());
         ReflectionTestUtils.setField(service, "questionService", questionService);
+        ReflectionTestUtils.setField(service, "imageRefService", imageRefService);
         doReturn(0L).when(service).count(any(Wrapper.class));
         doReturn(List.of()).when(service).list(any(Wrapper.class));
         when(questionService.list(any(Wrapper.class))).thenReturn(List.of());
@@ -203,6 +209,33 @@ class NoteServiceImplTest {
     @Test
     void likeWildcardsInKeywordsAreSearchedLiterally() {
         assertEquals("100\\%\\_a\\\\b", NoteServiceImpl.escapeLike("100%_a\\b"));
+    }
+
+    @Test
+    void savedNotesRecordTheImagesTheyUse() {
+        captureSave();
+        NoteAddRequest add = new NoteAddRequest();
+        add.setContent("![](/img/check/note/2026/12/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png)");
+        service.addNote(add, me);
+        verify(imageRefService).syncRefs(ImagePurposeEnum.NOTE, 9L, add.getContent());
+
+        doReturn(true).when(service).update(any(Wrapper.class));
+        service.updateNote(update(9L, 0), me);
+        verify(imageRefService).syncRefs(ImagePurposeEnum.NOTE, 9L, "正文");
+
+        doReturn(true).when(service).removeById(9L);
+        service.deleteNote(9L, me);
+        verify(imageRefService).clearRefs(ImagePurposeEnum.NOTE, 9L);
+    }
+
+    @Test
+    void onlyTheAuthorCanSeeANoteForNow() {
+        Note note = note(9L, 1L);
+
+        assertTrue(service.isVisibleTo(note, me));
+        assertFalse(service.isVisibleTo(note, user(2L)));
+        assertFalse(service.isVisibleTo(note, null));
+        assertFalse(service.isVisibleTo(null, me));
     }
 
     private ArgumentCaptor<Note> captureSave() {
