@@ -21,10 +21,12 @@ import com.hjl.oj.model.dto.questionsubmit.QuestionSubmitQueryRequest;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.QuestionSubmit;
 import com.hjl.oj.model.entity.User;
+import com.hjl.oj.model.enums.ImagePurposeEnum;
 import com.hjl.oj.model.enums.JudgeValueTypeEnum;
 import com.hjl.oj.model.enums.QuestionReviewStatusEnum;
 import com.hjl.oj.model.enums.QuestionSubmitLanguageEnum;
 import com.hjl.oj.model.vo.*;
+import com.hjl.oj.service.ImageRefService;
 import com.hjl.oj.service.JudgeCaseDataService;
 import com.hjl.oj.service.QuestionJudgeCaseService;
 import com.hjl.oj.service.QuestionService;
@@ -63,6 +65,9 @@ public class QuestionController {
 
     @Resource
     private QuestionJudgeCaseService questionJudgeCaseService;
+
+    @Resource
+    private ImageRefService imageRefService;
 
     /**
      * 标程代码的长度上限
@@ -188,6 +193,8 @@ public class QuestionController {
             throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
         }
         boolean b = questionService.removeById(id);
+        // 删掉的题不再用任何图，没有别处用的图过几天被清理
+        imageRefService.clearRefs(ImagePurposeEnum.QUESTION, id);
         return ResultUtils.success(b);
     }
 

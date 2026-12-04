@@ -7,6 +7,7 @@ import io.swagger.v3.oas.annotations.Hidden;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 /**
  * 全局异常处理器
@@ -28,6 +29,15 @@ public class GlobalExceptionHandler {
             log.warn("BusinessException: code={}, message={}", e.getCode(), e.getMessage());
         }
         return ResultUtils.error(e.getCode(), e.getMessage());
+    }
+
+    /**
+     * 上传的文件超过 spring.servlet.multipart.max-file-size（图片的系统上限）
+     */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public BaseResponse<?> maxUploadSizeExceededHandler(MaxUploadSizeExceededException e) {
+        log.warn("上传的文件太大：{}", e.getMessage());
+        return ResultUtils.error(ErrorCode.PARAMS_ERROR, "文件过大");
     }
 
     @ExceptionHandler(RuntimeException.class)

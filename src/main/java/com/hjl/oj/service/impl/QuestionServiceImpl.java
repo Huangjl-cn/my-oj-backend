@@ -16,6 +16,7 @@ import com.hjl.oj.model.dto.question.QuestionQueryRequest;
 import com.hjl.oj.model.dto.question.QuestionReviewRequest;
 import com.hjl.oj.model.dto.question.QuestionStarterCodeSaveRequest;
 import com.hjl.oj.model.entity.Question;
+import com.hjl.oj.model.enums.ImagePurposeEnum;
 import com.hjl.oj.model.enums.QuestionDifficultyEnum;
 import com.hjl.oj.model.enums.QuestionReviewStatusEnum;
 import com.hjl.oj.model.entity.QuestionStarterCode;
@@ -25,6 +26,7 @@ import com.hjl.oj.model.vo.QuestionStarterCodeVO;
 import com.hjl.oj.model.vo.QuestionTagVO;
 import com.hjl.oj.model.vo.QuestionVO;
 import com.hjl.oj.model.vo.UserVO;
+import com.hjl.oj.service.ImageRefService;
 import com.hjl.oj.service.QuestionJudgeCaseService;
 import com.hjl.oj.service.QuestionService;
 import com.hjl.oj.service.QuestionStarterCodeService;
@@ -65,6 +67,9 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
 
     @Resource
     private QuestionJudgeCaseService questionJudgeCaseService;
+
+    @Resource
+    private ImageRefService imageRefService;
 
     /**
      * 题面、题解的字数上限。两列都是 TEXT（最多 65535 字节），全是中文（3 字节一个）也存得下；
@@ -125,6 +130,8 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
         ThrowUtils.throwIf(!saved, ErrorCode.OPERATION_ERROR, "题目保存失败");
         questionStarterCodeService.replaceStarterCodes(question.getId(), starterCodes);
         questionJudgeCaseService.apply(question.getId(), casePlan);
+        imageRefService.syncRefs(ImagePurposeEnum.QUESTION, question.getId(), question.getContent(),
+                question.getAnswer());
         return question.getId();
     }
 
@@ -153,6 +160,13 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
         if (hasQuestionUpdates) {
             boolean updated = this.updateById(question);
             ThrowUtils.throwIf(!updated, ErrorCode.OPERATION_ERROR, "题目更新失败");
+        }
+        if (question.getContent() != null || question.getAnswer() != null) {
+            // 只改了题面或题解中的一个时，另一个从库里取，引用按两者一起算
+            Question saved = this.getById(question.getId());
+            imageRefService.syncRefs(ImagePurposeEnum.QUESTION, question.getId(),
+                    saved == null ? question.getContent() : saved.getContent(),
+                    saved == null ? question.getAnswer() : saved.getAnswer());
         }
         if (starterCodes != null) {
             questionStarterCodeService.replaceStarterCodes(question.getId(), starterCodes);

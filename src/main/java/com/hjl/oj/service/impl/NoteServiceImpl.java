@@ -14,11 +14,13 @@ import com.hjl.oj.model.dto.note.NoteUpdateRequest;
 import com.hjl.oj.model.entity.Note;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.User;
+import com.hjl.oj.model.enums.ImagePurposeEnum;
 import com.hjl.oj.model.enums.QuestionDifficultyEnum;
 import com.hjl.oj.model.vo.NoteOverviewVO;
 import com.hjl.oj.model.vo.NoteSummaryVO;
 import com.hjl.oj.model.vo.NoteTagVO;
 import com.hjl.oj.model.vo.NoteVO;
+import com.hjl.oj.service.ImageRefService;
 import com.hjl.oj.service.NoteService;
 import com.hjl.oj.service.QuestionService;
 import com.hjl.oj.utils.NoteSnippets;
@@ -65,6 +67,9 @@ public class NoteServiceImpl extends ServiceImpl<NoteMapper, Note> implements No
     @Resource
     private QuestionService questionService;
 
+    @Resource
+    private ImageRefService imageRefService;
+
     @Override
     public NoteVO addNote(NoteAddRequest request, User loginUser) {
         ThrowUtils.throwIf(request == null, ErrorCode.PARAMS_ERROR);
@@ -87,6 +92,7 @@ public class NoteServiceImpl extends ServiceImpl<NoteMapper, Note> implements No
         note.setContent(checkContent(request.getContent()));
         note.setVersion(0);
         ThrowUtils.throwIf(!this.save(note), ErrorCode.OPERATION_ERROR);
+        imageRefService.syncRefs(ImagePurposeEnum.NOTE, note.getId(), note.getContent());
         return getNote(note.getId(), loginUser);
     }
 
@@ -95,25 +101,30 @@ public class NoteServiceImpl extends ServiceImpl<NoteMapper, Note> implements No
         ThrowUtils.throwIf(request == null || request.getId() == null || request.getVersion() == null,
                 ErrorCode.PARAMS_ERROR);
         String title = StringUtils.defaultIfBlank(StringUtils.trimToNull(request.getTitle()), UNTITLED);
+        String content = checkContent(request.getContent());
         boolean updated = this.update(new UpdateWrapper<Note>()
                 .eq("id", request.getId())
                 .eq("userId", loginUser.getId())
                 .eq("version", request.getVersion())
                 .set("title", checkTitle(title))
-                .set("content", checkContent(request.getContent()))
+                .set("content", content)
                 .setSql("version = version + 1"));
         if (!updated) {
             // 区分「不存在（或不是自己的）」和「在别处改过了」
             getOwned(request.getId(), loginUser);
             throw new BusinessException(ErrorCode.CONFLICT_ERROR);
         }
+        imageRefService.syncRefs(ImagePurposeEnum.NOTE, request.getId(), content);
         return getNote(request.getId(), loginUser);
     }
 
     @Override
     public boolean deleteNote(long noteId, User loginUser) {
         getOwned(noteId, loginUser);
-        return this.removeById(noteId);
+        boolean removed = this.removeById(noteId);
+        // 删掉的笔记不再用任何图，没有别处用的图过几天被清理
+        imageRefService.clearRefs(ImagePurposeEnum.NOTE, noteId);
+        return removed;
     }
 
     @Override
@@ -225,6 +236,11 @@ public class NoteServiceImpl extends ServiceImpl<NoteMapper, Note> implements No
     /**
      * 自己的笔记；别人的或已删除的当作不存在
      */
+    @Override
+    public boolean isVisibleTo(Note note, User user) {
+        return note != null && user != null && Objects.equals(note.getUserId(), user.getId());
+    }
+
     private Note getOwned(long noteId, User loginUser) {
         Note note = this.getById(noteId);
         if (note == null || !Objects.equals(note.getUserId(), loginUser.getId())) {

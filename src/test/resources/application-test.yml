@@ -8,3 +8,7 @@ judge:
   queue:
     # 不启动判题调度器，避免测试期间领取开发库里真实的待判题记录
     enabled: false
+image:
+  cleanup:
+    # 不启动图片清理
+    enabled: false

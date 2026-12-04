@@ -44,3 +44,8 @@ ai:
   mode: ${AI_MODE:mock}
   # 【开发专用加密主密钥】已公开，只用于本机开发库里用户 Key 的加密；生产主密钥由部署环境注入
   key-encryption-key: AqYMLlOazvKA/ksxXCXHJR9L/AIiwSpFczT+3HjPPK4=
+# 图片：存在本机目录（默认系统临时目录下的 my-oj/images，IMAGE_LOCAL_DIR 可改），由后端按 /api/image/raw/** 提供
+# （Vite 把 /img/ 转过来）。开发环境不连线上的 OSS
+image:
+  storage: local
+  serve-raw: true
