@@ -48,7 +48,7 @@ public final class ImageKeys {
     /**
      * 新文件名
      *
-     * @param publicRead 读取时不检查（管理员的题目图、头像）
+     * @param publicRead 读取时不检查（头像、管理员的题目图）
      */
     public static String newKey(boolean publicRead, ImagePurposeEnum purpose, String extension, LocalDate date) {
         String random = UUID.randomUUID().toString().replace("-", "");
@@ -62,6 +62,13 @@ public final class ImageKeys {
 
     public static boolean isPublic(String key) {
         return key.startsWith(PUBLIC + "/");
+    }
+
+    /**
+     * 头像：pub/avatar/…
+     */
+    public static boolean isAvatarKey(String key) {
+        return key != null && key.startsWith(PUBLIC + "/" + ImagePurposeEnum.AVATAR.getValue() + "/");
     }
 
     public static boolean isValidKey(String key) {

@@ -10,6 +10,7 @@
 /img/pub/question/2026/12/0123456789abcdef0123456789abcdef.webp     管理员传的题目图：谁都能看
 /img/check/question/2026/12/….png                                 其他人传的题目图：跟着题目走
 /img/check/note/2026/12/….webp                                    笔记图：跟着笔记走
+/img/pub/avatar/2026/12/….webp                                    头像：谁都能看
 ```
 
 - 直接写进 Markdown：`![说明](/img/check/note/2026/12/….webp)`。保存题目、笔记时后端从正文里认出这些地址，记下这篇内容用了哪些图；带不带域名都认。
@@ -24,10 +25,12 @@ POST /api/image/upload
 Content-Type: multipart/form-data
 
 file=<图片文件>
-purpose=note        # note 笔记 / question 题面、题解
+purpose=note        # note 笔记 / question 题面、题解 / avatar 头像
 ```
 
 需要登录。只收 PNG、JPEG、GIF、WebP（按文件内容认，不看扩展名；SVG 不收），单边不超过 16384 像素、总共不超过 2500 万像素，单个文件不超过 10MB。浏览器里先压缩再传（转 WebP、宽度缩到 1600 以内），GIF 不压缩，以保留动画。
+
+头像（`purpose=avatar`）在页面上裁成正方形、缩成 256×256 的 WebP 再传；后端只收不超过 1024×1024、512KB 的图，不收 GIF（管理员也一样），同样算每天张数和空间。传完把地址填进 `userAvatar`，保存资料才生效（`user-management.md`）；没保存的照常 7 天后清理。
 
 ```json
 { "url": "/img/check/note/2026/12/0123456789abcdef0123456789abcdef.webp", "width": 1600, "height": 900, "size": 183204 }
@@ -37,7 +40,7 @@ purpose=note        # note 笔记 / question 题面、题解
 
 | code | message 举例 |
 |---|---|
-| 40000 | 只支持 PNG、JPEG、GIF、WebP 图片 / 图片尺寸过大 / 文件过大 |
+| 40000 | 只支持 PNG、JPEG、GIF、WebP 图片 / 图片尺寸过大 / 文件过大 / 头像图片过大 / 头像不支持 GIF |
 | 40030 | 图片超过 2MB / GIF 超过 3MB / 今日上传已达 50 张 / 图片空间已满（200MB）/ 图片上传已关闭 |
 | 50000 | 图片保存失败 |
 
@@ -112,4 +115,4 @@ POST /api/image/admin/delete
 { "url": "https://myoj.space/img/check/note/2026/12/….webp" }
 ```
 
-立刻从存储里删掉（违规图片等），不等清理；用过它的内容里会变成一张裂图。不是本站图片地址返回 40000「不是本站的图片地址」，已经删了返回 40400「图片不存在」。
+立刻从存储里删掉（违规图片等），不等清理；用过它的内容里会变成一张裂图，删的是头像时用户换回默认头像。不是本站图片地址返回 40000「不是本站的图片地址」，已经删了返回 40400「图片不存在」。
