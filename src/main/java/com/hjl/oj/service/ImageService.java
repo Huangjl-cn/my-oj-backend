@@ -31,7 +31,7 @@ public interface ImageService extends IService<Image> {
     /**
      * 上传一张图
      *
-     * @param purpose question（题面、题解）/ note（笔记）
+     * @param purpose question（题面、题解）/ note（笔记）/ avatar（头像：不超过 1024×1024、512KB，不收 GIF）
      */
     ImageUploadVO upload(MultipartFile file, String purpose, User user);
 
@@ -55,9 +55,19 @@ public interface ImageService extends IService<Image> {
     ImageFile open(String url, User viewer);
 
     /**
-     * 管理员立刻删掉一张图（文件、记录和引用），不等清理
+     * 管理员立刻删掉一张图（文件、记录和引用），不等清理；删的是头像时，用着它的人换回默认头像
      */
     boolean deleteByAdmin(String url);
+
+    /**
+     * 检查要存进用户资料的头像：预设头像的标识（avatar_ 开头，图在前端）、空（默认头像），
+     * 或这个用户自己传的头像图片（存成 /img/pub/avatar/… ，去掉域名和 ?）。都不是时抛 PARAMS_ERROR「头像无效」
+     *
+     * @param avatar  null 表示不改，原样返回 null
+     * @param ownerId 头像的主人；新建用户时为 null，只能用预设头像
+     * @return 要存的值
+     */
+    String checkAvatar(String avatar, Long ownerId);
 
     /**
      * 删掉上传超过几天、又没有任何内容在用的图（每次最多删 image.cleanup.batch-size 张），

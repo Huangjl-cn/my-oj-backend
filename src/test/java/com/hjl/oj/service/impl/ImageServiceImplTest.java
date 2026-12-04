@@ -55,6 +55,8 @@ class ImageServiceImplTest {
 
     private static final String NOTE_URL = "/img/check/note/2026/12/0123456789abcdef0123456789abcdef.webp";
 
+    private static final String AVATAR_URL = "/img/pub/avatar/2026/12/fedcba9876543210fedcba9876543210.webp";
+
     private final ImageStorage storage = mock(ImageStorage.class);
 
     private final SystemSettingService settings = mock(SystemSettingService.class);
@@ -123,10 +125,42 @@ class ImageServiceImplTest {
                 "<svg><script>alert(1)</script></svg>".getBytes());
 
         assertMessage(() -> service.upload(svg, "note", me), "只支持 PNG、JPEG、GIF、WebP 图片");
-        assertMessage(() -> service.upload(png(10, 10, 0), "avatar", me), "不支持的图片用途");
         assertMessage(() -> service.upload(png(10, 10, 0), "other", me), "不支持的图片用途");
         assertMessage(() -> service.upload(png(20_000, 10, 0), "note", admin), "图片尺寸过大");
         assertMessage(() -> service.upload(new MockMultipartFile("file", new byte[0]), "note", me), "请选择图片");
+    }
+
+    @Test
+    void avatarsArePublicSmallAndStill() {
+        assertTrue(service.upload(png(256, 256, 0), "avatar", me).getUrl()
+                .matches("/img/pub/avatar/\\d{4}/\\d{2}/[0-9a-f]{32}\\.png"));
+
+        // 管理员也一样：头像到处都显示
+        assertMessage(() -> service.upload(png(2000, 2000, 0), "avatar", admin), "头像图片过大");
+        assertMessage(() -> service.upload(png(256, 256, 600 * 1024), "avatar", admin), "头像图片过大");
+        assertMessage(() -> service.upload(gif(64, 64), "avatar", admin), "头像不支持 GIF");
+    }
+
+    @Test
+    void anAvatarIsAPresetOrAnImageTheUserUploaded() {
+        Image mine = stored(40L, AVATAR_URL.substring(5), 9000);
+        mine.setUserId(1L);
+        doReturn(mine).when(service).getOne(any(Wrapper.class));
+
+        assertNull(service.checkAvatar(null, 1L));
+        assertEquals("", service.checkAvatar("  ", 1L));
+        assertEquals("avatar_pixel_art_01", service.checkAvatar(" avatar_pixel_art_01 ", null));
+        // 带域名、带 ? 的也认，存的时候去掉
+        assertEquals(AVATAR_URL, service.checkAvatar("https://myoj.space" + AVATAR_URL + "?v=2", 1L));
+
+        assertMessage(() -> service.checkAvatar(AVATAR_URL, 2L), "头像无效");
+        assertMessage(() -> service.checkAvatar(AVATAR_URL, null), "头像无效");
+        assertMessage(() -> service.checkAvatar(NOTE_URL, 1L), "头像无效");
+        assertMessage(() -> service.checkAvatar("https://example.com/a.png", 1L), "头像无效");
+        assertMessage(() -> service.checkAvatar("javascript:alert(1)", 1L), "头像无效");
+
+        doReturn(null).when(service).getOne(any(Wrapper.class));
+        assertMessage(() -> service.checkAvatar(AVATAR_URL, 1L), "头像无效");
     }
 
     @Test
@@ -271,7 +305,21 @@ class ImageServiceImplTest {
         verify(storage).delete(NOTE_URL.substring(5));
         verify(service).removeById(30L);
         verify(refs).remove(any(Wrapper.class));
+        verify(userService, never()).update(any(Wrapper.class));
         assertMessage(() -> service.deleteByAdmin("https://example.com/a.png"), "不是本站的图片地址");
+    }
+
+    @Test
+    void deletingAnAvatarPutsItsUserBackOnTheDefault() throws IOException {
+        Image avatar = stored(41L, AVATAR_URL.substring(5), 9000);
+        avatar.setUserId(1L);
+        doReturn(avatar).when(service).getOne(any(Wrapper.class));
+        doReturn(true).when(service).removeById(41L);
+
+        assertTrue(service.deleteByAdmin(AVATAR_URL));
+
+        verify(storage).delete(AVATAR_URL.substring(5));
+        verify(userService).update(any(Wrapper.class));
     }
 
     @Test
@@ -351,6 +399,15 @@ class ImageServiceImplTest {
                 (byte) height});
         out.writeBytes(new byte[padding]);
         return new MockMultipartFile("file", "shot.png", "image/png", out.toByteArray());
+    }
+
+    /**
+     * 一张宽高为 width×height 的 GIF（只有文件头）
+     */
+    private static MockMultipartFile gif(int width, int height) {
+        byte[] head = {'G', 'I', 'F', '8', '9', 'a', (byte) width, (byte) (width >> 8), (byte) height,
+                (byte) (height >> 8), 0, 0, 0, 0};
+        return new MockMultipartFile("file", "a.gif", "image/gif", head);
     }
 
     private static User user(long id) {

@@ -58,7 +58,7 @@ POST /api/user/update
 POST /api/user/delete
 ```
 
-管理员新增和修改用户时都可以提交 `userName`、`userAvatar`、`userProfile` 和 `userRole`。管理员接口不提供密码编辑字段。新增用户时后端会设置默认密码 `12345678`，用户登录后应立即在个人中心修改密码。不能删除当前登录管理员，也不能把当前登录管理员降级或封禁。
+管理员新增和修改用户时都可以提交 `userName`、`userAvatar`、`userProfile` 和 `userRole`。`userAvatar` 只能是预设头像，或这个用户自己传的头像（保留不变）。管理员接口不提供密码编辑字段。新增用户时后端会设置默认密码 `12345678`，用户登录后应立即在个人中心修改密码。不能删除当前登录管理员，也不能把当前登录管理员降级或封禁。
 
 `ban` 用户登录或读取当前登录信息时会返回无权限错误（`40101`），前端应清理登录状态并回到登录页。
 
@@ -78,7 +78,7 @@ GET /api/user/get/login
 POST /api/user/update/my
 ```
 
-请求体只提交 `userName`、`userAvatar`、`userProfile`。`userAvatar` 保存前端约定的本地头像标识，例如 `avatar_01`，不是图片 URL。
+请求体只提交 `userName`、`userAvatar`、`userProfile`，不传的字段不改。`userAvatar` 是前端约定的预设头像标识（`avatar_` 开头，例如 `avatar_pixel_art_01`），或自己传的头像图片地址（先用 `POST /api/image/upload`、`purpose=avatar` 上传，见 `images.md`）。别人传的图、外站地址返回 40000「头像无效」。
 
 ### 修改密码
 

@@ -1,6 +1,7 @@
 package com.hjl.oj.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.exception.BusinessException;
@@ -49,6 +50,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -79,6 +81,21 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
      */
     static final String INTERRUPTED = "interrupted";
 
+    /**
+     * 头像文件最大多少：页面上传的是 256×256 的 WebP，十几 KB
+     */
+    static final long AVATAR_MAX_BYTES = 512 * 1024;
+
+    /**
+     * 头像单边最多多少像素
+     */
+    static final int AVATAR_MAX_SIDE = 1024;
+
+    /**
+     * 预设头像的标识，比如 avatar_pixel_art_01（图在前端）
+     */
+    static final Pattern PRESET_AVATAR = Pattern.compile("avatar_[a-z0-9_]{1,48}");
+
     @Resource
     private ImageStorage imageStorage;
 
@@ -106,8 +123,7 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
     @Override
     public ImageUploadVO upload(MultipartFile file, String purposeValue, User user) {
         ImagePurposeEnum purpose = ImagePurposeEnum.of(purposeValue);
-        ThrowUtils.throwIf(purpose == null || purpose == ImagePurposeEnum.AVATAR, ErrorCode.PARAMS_ERROR,
-                "不支持的图片用途");
+        ThrowUtils.throwIf(purpose == null, ErrorCode.PARAMS_ERROR, "不支持的图片用途");
         ThrowUtils.throwIf(file == null || file.isEmpty(), ErrorCode.PARAMS_ERROR, "请选择图片");
         long size = file.getSize();
         long hardMax = imageProperties.getHardMaxBytes();
@@ -123,14 +139,20 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
         ThrowUtils.throwIf(sniffed.width() > MAX_SIDE || sniffed.height() > MAX_SIDE
                         || (long) sniffed.width() * sniffed.height() > MAX_PIXELS, ErrorCode.PARAMS_ERROR,
                 "图片尺寸过大");
+        if (purpose == ImagePurposeEnum.AVATAR) {
+            // 页面上裁好、缩成小方图再传；头像到处都显示，不收大图和动图
+            ThrowUtils.throwIf(sniffed.isGif(), ErrorCode.PARAMS_ERROR, "头像不支持 GIF");
+            ThrowUtils.throwIf(size > AVATAR_MAX_BYTES || sniffed.width() > AVATAR_MAX_SIDE
+                    || sniffed.height() > AVATAR_MAX_SIDE, ErrorCode.PARAMS_ERROR, "头像图片过大");
+        }
 
         boolean admin = userService.isAdmin(user);
         if (!admin) {
             checkLimits(user.getId(), size, sniffed.isGif());
         }
 
-        // 管理员传的题目图读取不检查；其他人传的题目图要等题目审核通过才所有人能看，笔记图只有能看笔记的人能看
-        boolean publicRead = purpose == ImagePurposeEnum.QUESTION && admin;
+        // 头像和管理员传的题目图读取不检查；其他人传的题目图要等题目审核通过才所有人能看，笔记图只有能看笔记的人能看
+        boolean publicRead = purpose == ImagePurposeEnum.AVATAR || (purpose == ImagePurposeEnum.QUESTION && admin);
         String key = ImageKeys.newKey(publicRead, purpose, sniffed.extension(), LocalDate.now());
         try (InputStream in = file.getInputStream()) {
             imageStorage.put(key, in, size, sniffed.contentType());
@@ -306,8 +328,33 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
         }
         this.removeById(image.getId());
         imageRefService.remove(new QueryWrapper<ImageRef>().eq("imageId", image.getId()));
+        if (ImageKeys.isAvatarKey(key)) {
+            // 用着它当头像的人换回默认头像，免得到处是裂图
+            userService.update(new UpdateWrapper<User>()
+                    .set("userAvatar", null)
+                    .eq("userAvatar", ImageKeys.url(key)));
+        }
         log.info("管理员删除图片 key={} 上传者={}", key, image.getUserId());
         return true;
+    }
+
+    @Override
+    public String checkAvatar(String avatar, Long ownerId) {
+        if (avatar == null) {
+            return null;
+        }
+        String value = avatar.trim();
+        if (value.isEmpty() || PRESET_AVATAR.matcher(value).matches()) {
+            return value;
+        }
+        String key = ImageKeys.keyFromUrl(value);
+        boolean own = false;
+        if (key != null && ImageKeys.isAvatarKey(key) && ownerId != null) {
+            Image image = findByKey(key);
+            own = image != null && Objects.equals(image.getUserId(), ownerId);
+        }
+        ThrowUtils.throwIf(!own, ErrorCode.PARAMS_ERROR, "头像无效");
+        return ImageKeys.url(key);
     }
 
     @Override

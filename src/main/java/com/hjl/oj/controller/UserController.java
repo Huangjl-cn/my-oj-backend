@@ -12,11 +12,14 @@ import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.exception.ThrowUtils;
 import com.hjl.oj.model.dto.user.*;
 import com.hjl.oj.model.entity.User;
+import com.hjl.oj.model.enums.ImagePurposeEnum;
 import com.hjl.oj.model.enums.UserRoleEnum;
 import com.hjl.oj.model.vo.AdminUserVO;
 import com.hjl.oj.model.vo.LoginUserVO;
 import com.hjl.oj.model.vo.UserRoleVO;
 import com.hjl.oj.model.vo.UserVO;
+import com.hjl.oj.service.ImageRefService;
+import com.hjl.oj.service.ImageService;
 import com.hjl.oj.service.UserService;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
@@ -41,6 +44,12 @@ public class UserController {
 
     @Resource
     private UserService userService;
+
+    @Resource
+    private ImageService imageService;
+
+    @Resource
+    private ImageRefService imageRefService;
 
     // region 登录相关
 
@@ -122,6 +131,8 @@ public class UserController {
         }
         validateUserRole(userRole);
         user.setUserRole(userRole);
+        // 新用户还没传过图，只能用预设头像
+        user.setUserAvatar(imageService.checkAvatar(userAddRequest.getUserAvatar(), null));
         // 默认密码 12345678
         String defaultPassword = "12345678";
         String encryptPassword = DigestUtils.md5DigestAsHex((SALT + defaultPassword).getBytes());
@@ -158,6 +169,8 @@ public class UserController {
             throw new BusinessException(ErrorCode.OPERATION_ERROR, "不能删除当前登录用户");
         }
         boolean b = userService.removeById(deleteRequest.getId());
+        // 这个用户传的头像没人用了，过几天被清理
+        imageRefService.clearRefs(ImagePurposeEnum.AVATAR, deleteRequest.getId());
         return ResultUtils.success(b);
     }
 
@@ -182,8 +195,11 @@ public class UserController {
                 && !UserConstant.ADMIN_ROLE.equals(userUpdateRequest.getUserRole())) {
             throw new BusinessException(ErrorCode.OPERATION_ERROR, "不能降级或封禁当前登录管理员");
         }
+        // 管理员只能保留这个用户自己传的头像，或换成预设头像
+        user.setUserAvatar(imageService.checkAvatar(userUpdateRequest.getUserAvatar(), user.getId()));
         boolean result = userService.updateById(user);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
+        syncAvatarRef(user);
         return ResultUtils.success(true);
     }
 
@@ -271,9 +287,20 @@ public class UserController {
         User user = new User();
         BeanUtils.copyProperties(userUpdateMyRequest, user);
         user.setId(loginUser.getId());
+        user.setUserAvatar(imageService.checkAvatar(userUpdateMyRequest.getUserAvatar(), user.getId()));
         boolean result = userService.updateById(user);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
+        syncAvatarRef(user);
         return ResultUtils.success(true);
+    }
+
+    /**
+     * 头像改了：记下现在用的是哪张传上来的图，换下来的那张没人用了，过几天被清理
+     */
+    private void syncAvatarRef(User user) {
+        if (user.getUserAvatar() != null) {
+            imageRefService.syncRefs(ImagePurposeEnum.AVATAR, user.getId(), user.getUserAvatar());
+        }
     }
 
     /**

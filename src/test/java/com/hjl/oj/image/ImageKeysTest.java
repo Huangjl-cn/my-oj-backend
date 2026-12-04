@@ -27,6 +27,11 @@ class ImageKeysTest {
         assertFalse(ImageKeys.isPublic(key));
         assertTrue(ImageKeys.isPublic(other));
         assertNotEquals(key, ImageKeys.newKey(false, ImagePurposeEnum.NOTE, "png", LocalDate.of(2026, 3, 9)));
+
+        String avatar = ImageKeys.newKey(true, ImagePurposeEnum.AVATAR, "webp", LocalDate.of(2026, 12, 4));
+        assertTrue(ImageKeys.isAvatarKey(avatar));
+        assertFalse(ImageKeys.isAvatarKey(other));
+        assertFalse(ImageKeys.isAvatarKey(null));
     }
 
     @Test
