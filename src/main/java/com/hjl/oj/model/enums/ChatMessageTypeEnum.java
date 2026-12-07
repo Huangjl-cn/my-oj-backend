@@ -12,7 +12,11 @@ public enum ChatMessageTypeEnum {
     /**
      * 系统提示，例如「你们已经是好友了」，显示在中间
      */
-    SYSTEM("system");
+    SYSTEM("system"),
+    /**
+     * 分享卡片（题目、题解、提交、笔记、题单、战绩），见 ChatCardTypeEnum
+     */
+    CARD("card");
 
     private final String value;
 

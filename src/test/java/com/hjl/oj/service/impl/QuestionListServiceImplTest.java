@@ -13,8 +13,10 @@ import com.hjl.oj.model.entity.QuestionListItem;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.vo.QuestionListDetailVO;
 import com.hjl.oj.model.vo.QuestionListVO;
+import com.hjl.oj.service.ContentShareService;
 import com.hjl.oj.service.QuestionService;
 import com.hjl.oj.service.QuestionSubmitService;
+import com.hjl.oj.service.RelationService;
 import com.hjl.oj.service.UserService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,6 +32,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -55,6 +58,10 @@ class QuestionListServiceImplTest {
 
     private final UserService userService = mock(UserService.class);
 
+    private final ContentShareService shareService = mock(ContentShareService.class);
+
+    private final RelationService relationService = mock(RelationService.class);
+
     private QuestionListServiceImpl service;
 
     private final User me = user(ME);
@@ -66,6 +73,8 @@ class QuestionListServiceImplTest {
         ReflectionTestUtils.setField(service, "questionService", questionService);
         ReflectionTestUtils.setField(service, "questionSubmitService", questionSubmitService);
         ReflectionTestUtils.setField(service, "userService", userService);
+        ReflectionTestUtils.setField(service, "contentShareService", shareService);
+        ReflectionTestUtils.setField(service, "relationService", relationService);
         doReturn(true).when(service).updateById(any(QuestionList.class));
         doReturn(true).when(service).removeById(any(Long.class));
         when(questionSubmitService.listSolvedQuestionIds(anyLong())).thenReturn(List.of());
@@ -154,6 +163,87 @@ class QuestionListServiceImplTest {
 
         when(userService.isAdmin(me)).thenReturn(true);
         assertTrue(service.getDetail(30L, me).getList().getEditable());
+    }
+
+    @Test
+    void aListAFriendSharedWithMeIsReadOnly() {
+        doReturn(list(20L, OTHER, "custom")).when(service).getById(20L);
+        when(shareService.isSharedWith("list", 20L, ME)).thenReturn(true);
+        when(relationService.isFriend(OTHER, ME)).thenReturn(true);
+        when(itemMapper.selectActiveItems(any(), anyLong())).thenReturn(List.of());
+        when(userService.listByIds(anyCollection())).thenReturn(List.of(named(OTHER, "小明")));
+
+        QuestionListVO vo = service.getDetail(20L, me).getList();
+
+        assertFalse(vo.getEditable());
+        assertEquals("小明", vo.getOwnerName());
+        BusinessException error = assertThrows(BusinessException.class, () -> service.addQuestion(20L, 5L, me));
+        assertEquals("别人分享的题单只能看", error.getMessage());
+    }
+
+    @Test
+    void aSharedListIsGoneOnceWeAreNoLongerFriends() {
+        doReturn(list(20L, OTHER, "custom")).when(service).getById(20L);
+        when(shareService.isSharedWith("list", 20L, ME)).thenReturn(true);
+
+        assertEquals(ErrorCode.NOT_FOUND_ERROR.getCode(),
+                assertThrows(BusinessException.class, () -> service.getDetail(20L, me)).getCode());
+    }
+
+    @Test
+    void aFriendsFavoritesAreCalledByTheirName() {
+        doReturn(list(21L, OTHER, "favorite")).when(service).getById(21L);
+        when(shareService.isSharedWith("list", 21L, ME)).thenReturn(true);
+        when(relationService.isFriend(OTHER, ME)).thenReturn(true);
+        when(itemMapper.selectActiveItems(any(), anyLong())).thenReturn(List.of());
+        when(userService.listByIds(anyCollection())).thenReturn(List.of(named(OTHER, "小明")));
+
+        assertEquals("小明的收藏", service.getDetail(21L, me).getList().getTitle());
+    }
+
+    @Test
+    void copyingAListKeepsItsOrderAndMakesItMine() {
+        doReturn(list(30L, OTHER, "official")).when(service).getById(30L);
+        doReturn(0L).when(service).count(any(Wrapper.class));
+        when(itemMapper.selectActiveItems(any(), anyLong())).thenReturn(List.of(
+                listItem(30L, 3L), listItem(30L, 1L), listItem(30L, 2L)));
+        doAnswer(invocation -> {
+            invocation.<QuestionList>getArgument(0).setId(50L);
+            return true;
+        }).when(service).save(any(QuestionList.class));
+
+        assertEquals(50L, service.copyList(30L, me));
+
+        ArgumentCaptor<QuestionList> saved = ArgumentCaptor.forClass(QuestionList.class);
+        verify(service).save(saved.capture());
+        assertEquals("custom", saved.getValue().getType());
+        assertEquals(ME, saved.getValue().getUserId());
+        assertEquals("题单30", saved.getValue().getTitle());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<QuestionListItem>> items = ArgumentCaptor.forClass(List.class);
+        verify(itemMapper).insert(items.capture());
+        assertEquals(List.of(3L, 1L, 2L), items.getValue().stream().map(QuestionListItem::getQuestionId).toList());
+        assertEquals(List.of(0, 1, 2), items.getValue().stream().map(QuestionListItem::getSortOrder).toList());
+        assertTrue(items.getValue().stream().allMatch(item -> item.getListId() == 50L));
+    }
+
+    @Test
+    void copyingCountsTowardsMyListLimit() {
+        doReturn(list(30L, OTHER, "official")).when(service).getById(30L);
+        doReturn(50L).when(service).count(any(Wrapper.class));
+
+        assertEquals(ErrorCode.OPERATION_ERROR.getCode(),
+                assertThrows(BusinessException.class, () -> service.copyList(30L, me)).getCode());
+        verify(service, never()).save(any(QuestionList.class));
+    }
+
+    @Test
+    void deletingAListTakesBackItsShares() {
+        doReturn(list(40L, ME, "custom")).when(service).getById(40L);
+
+        service.deleteList(40L, me);
+
+        verify(shareService).removeResource("list", 40L);
     }
 
     @Test
@@ -310,6 +400,12 @@ class QuestionListServiceImplTest {
     private static User user(long id) {
         User user = new User();
         user.setId(id);
+        return user;
+    }
+
+    private static User named(long id, String name) {
+        User user = user(id);
+        user.setUserName(name);
         return user;
     }
 

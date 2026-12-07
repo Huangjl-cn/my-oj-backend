@@ -88,6 +88,17 @@ public class ChatController {
                 userService.getLoginUser(request)));
     }
 
+    @Operation(summary = "分享过的：会话里没撤回的卡片，新的在前；type 为空是全部，beforeId 往前翻")
+    @GetMapping("/shared")
+    public BaseResponse<List<ChatMessageVO>> listChatShared(@RequestParam long conversationId,
+                                                            @RequestParam(required = false) String type,
+                                                            @RequestParam(required = false) Long beforeId,
+                                                            @RequestParam(required = false) Integer limit,
+                                                            HttpServletRequest request) {
+        return ResultUtils.success(chatService.listShared(conversationId, type, beforeId, limit,
+                userService.getLoginUser(request)));
+    }
+
     @Operation(summary = "发消息")
     @PostMapping("/message/send")
     public BaseResponse<ChatMessageVO> sendChatMessage(@RequestBody ChatSendRequest sendRequest,

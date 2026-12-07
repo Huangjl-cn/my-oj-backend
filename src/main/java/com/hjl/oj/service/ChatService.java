@@ -3,6 +3,7 @@ package com.hjl.oj.service;
 import com.hjl.oj.model.dto.chat.ChatConversationUpdateRequest;
 import com.hjl.oj.model.dto.chat.ChatSendRequest;
 import com.hjl.oj.model.entity.User;
+import com.hjl.oj.model.enums.ChatCardTypeEnum;
 import com.hjl.oj.model.vo.ChatMessageVO;
 import com.hjl.oj.model.vo.ChatUnreadVO;
 import com.hjl.oj.model.vo.ConversationVO;
@@ -40,7 +41,26 @@ public interface ChatService {
 
     ChatMessageVO sendMessage(ChatSendRequest request, User loginUser);
 
+    /**
+     * 撤回：文字和卡片都能撤；撤回笔记、题单卡片时，这个会话里没有别的同一张卡片就一起收回对方的只读权限
+     */
     boolean recallMessage(long messageId, User loginUser);
+
+    /**
+     * 给某个人发一张卡片（分享），没有会话就建一个。好友都能发；不是好友时只能发题目、题解、提交、战绩，
+     * 而且要已经聊起来（或者对方先发来、我这是回复）；笔记、题单只能发给好友。
+     * grant 为 true 时同时给对方开只读（笔记、自己的题单）
+     *
+     * @param cardData 分享时的快照（ChatCards.toData）
+     * @param caption  附言，可以为空
+     */
+    ChatMessageVO sendCard(long peerId, ChatCardTypeEnum type, Long cardId, String cardData, String caption,
+                           boolean grant, User loginUser);
+
+    /**
+     * 「分享过的」：会话里没撤回的卡片，新的在前；type 为空是全部，beforeId 往前翻
+     */
+    List<ChatMessageVO> listShared(long conversationId, String type, Long beforeId, Integer limit, User loginUser);
 
     boolean markRead(long conversationId, long messageId, User loginUser);
 

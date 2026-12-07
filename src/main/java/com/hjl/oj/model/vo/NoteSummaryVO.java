@@ -36,4 +36,13 @@ public class NoteSummaryVO implements Serializable {
     private List<String> questionTags;
 
     private Date updateTime;
+
+    /**
+     * 作者（好友分享给我的笔记才有）
+     */
+    private Long ownerId;
+
+    private String ownerName;
+
+    private String ownerAvatar;
 }

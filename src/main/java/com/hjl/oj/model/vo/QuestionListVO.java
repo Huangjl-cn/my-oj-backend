@@ -35,4 +35,11 @@ public class QuestionListVO implements Serializable {
     private Boolean editable;
 
     private Date updateTime;
+
+    @Schema(description = "作者（好友分享给我的题单才有）")
+    private Long ownerId;
+
+    private String ownerName;
+
+    private String ownerAvatar;
 }

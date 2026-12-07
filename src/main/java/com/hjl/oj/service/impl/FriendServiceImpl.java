@@ -21,6 +21,7 @@ import com.hjl.oj.model.vo.UserCardVO;
 import com.hjl.oj.realtime.RealtimeEvents;
 import com.hjl.oj.realtime.RealtimeHub;
 import com.hjl.oj.service.ChatService;
+import com.hjl.oj.service.ContentShareService;
 import com.hjl.oj.service.FriendService;
 import com.hjl.oj.service.QuestionSubmitService;
 import com.hjl.oj.service.RelationService;
@@ -76,6 +77,9 @@ public class FriendServiceImpl implements FriendService {
 
     @Resource
     private RealtimeHub realtimeHub;
+
+    @Resource
+    private ContentShareService contentShareService;
 
     @Resource
     private ChatProperties chatProperties;
@@ -328,6 +332,7 @@ public class FriendServiceImpl implements FriendService {
                 .eq("fromUserId", userId).or().eq("toUserId", userId));
         userBlockMapper.delete(new QueryWrapper<UserBlock>()
                 .eq("userId", userId).or().eq("blockedId", userId));
+        contentShareService.removeUser(userId);
         chatService.removeUser(userId);
     }
 
@@ -347,7 +352,7 @@ public class FriendServiceImpl implements FriendService {
     }
 
     /**
-     * 删好友 / 拉黑：两边的好友关系和待处理的申请都去掉，回到陌生人「各能先发一条」
+     * 删好友 / 拉黑：两边的好友关系、待处理的申请、互相分享的笔记和题单都去掉，回到陌生人「各能先发一条」
      */
     private void separate(long me, long other) {
         friendshipMapper.delete(new QueryWrapper<Friendship>()
@@ -356,6 +361,7 @@ public class FriendServiceImpl implements FriendService {
         closePending(me, other, FriendRequestStatusEnum.EXPIRED);
         closePending(other, me, FriendRequestStatusEnum.EXPIRED);
         chatService.resetGreetings(me, other);
+        contentShareService.removeBetween(me, other);
     }
 
     private void addFriendship(long userId, long friendId) {

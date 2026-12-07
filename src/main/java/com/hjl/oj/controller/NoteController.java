@@ -23,6 +23,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
+
 /**
  * 笔记（都要登录，只能看改自己的）
  */
@@ -70,6 +72,14 @@ public class NoteController {
     public BaseResponse<Page<NoteSummaryVO>> listMyNotes(@RequestBody NoteQueryRequest queryRequest,
                                                          HttpServletRequest request) {
         return ResultUtils.success(noteService.listMyNotes(queryRequest, userService.getLoginUser(request)));
+    }
+
+    /**
+     * 好友分享给我的笔记（作者还是好友的），新分享的在前；打开是只读的
+     */
+    @GetMapping("/shared")
+    public BaseResponse<List<NoteSummaryVO>> listSharedNotes(HttpServletRequest request) {
+        return ResultUtils.success(noteService.listSharedWithMe(userService.getLoginUser(request)));
     }
 
     /**

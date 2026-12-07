@@ -274,7 +274,7 @@ class ImageServiceImplTest {
         assertFalse(service.canView(NOTE_URL, stranger));
         assertFalse(service.canView(NOTE_URL, null));
 
-        // 以后笔记分享给他了
+        // 笔记分享给了他（而且还是好友）
         when(noteService.isVisibleTo(note, stranger)).thenReturn(true);
         assertTrue(service.canView(NOTE_URL, stranger));
     }

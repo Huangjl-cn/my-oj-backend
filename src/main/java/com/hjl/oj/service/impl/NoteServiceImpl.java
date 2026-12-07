@@ -11,24 +11,31 @@ import com.hjl.oj.mapper.NoteMapper;
 import com.hjl.oj.model.dto.note.NoteAddRequest;
 import com.hjl.oj.model.dto.note.NoteQueryRequest;
 import com.hjl.oj.model.dto.note.NoteUpdateRequest;
+import com.hjl.oj.model.entity.ContentShare;
+import com.hjl.oj.model.entity.Friendship;
 import com.hjl.oj.model.entity.Note;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.User;
+import com.hjl.oj.model.enums.ChatCardTypeEnum;
 import com.hjl.oj.model.enums.ImagePurposeEnum;
 import com.hjl.oj.model.enums.QuestionDifficultyEnum;
 import com.hjl.oj.model.vo.NoteOverviewVO;
 import com.hjl.oj.model.vo.NoteSummaryVO;
 import com.hjl.oj.model.vo.NoteTagVO;
 import com.hjl.oj.model.vo.NoteVO;
+import com.hjl.oj.service.ContentShareService;
 import com.hjl.oj.service.ImageRefService;
 import com.hjl.oj.service.NoteService;
 import com.hjl.oj.service.QuestionService;
+import com.hjl.oj.service.RelationService;
+import com.hjl.oj.service.UserService;
 import com.hjl.oj.utils.NoteSnippets;
 import com.hjl.oj.utils.QuestionStats;
 import jakarta.annotation.Resource;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -39,7 +46,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * 笔记：只有作者自己能看能改。保存用版本号做乐观锁：两处同时改，后保存的会收到冲突，不会悄悄覆盖。
+ * 笔记：作者能看能改，分享给了好友的那个好友能只读地看。保存用版本号做乐观锁：两处同时改，后保存的会收到冲突，不会悄悄覆盖。
  */
 @Service
 public class NoteServiceImpl extends ServiceImpl<NoteMapper, Note> implements NoteService {
@@ -64,11 +71,27 @@ public class NoteServiceImpl extends ServiceImpl<NoteMapper, Note> implements No
      */
     static final int OVERVIEW_TAG_LIMIT = 12;
 
+    /**
+     * 「好友分享给我的」最多列多少篇
+     */
+    static final int MAX_SHARED_LIST = 200;
+
+    private static final String NOTE = ChatCardTypeEnum.NOTE.getValue();
+
     @Resource
     private QuestionService questionService;
 
     @Resource
     private ImageRefService imageRefService;
+
+    @Resource
+    private ContentShareService contentShareService;
+
+    @Resource
+    private RelationService relationService;
+
+    @Resource
+    private UserService userService;
 
     @Override
     public NoteVO addNote(NoteAddRequest request, User loginUser) {
@@ -124,12 +147,16 @@ public class NoteServiceImpl extends ServiceImpl<NoteMapper, Note> implements No
         boolean removed = this.removeById(noteId);
         // 删掉的笔记不再用任何图，没有别处用的图过几天被清理
         imageRefService.clearRefs(ImagePurposeEnum.NOTE, noteId);
+        contentShareService.removeResource(NOTE, noteId);
         return removed;
     }
 
     @Override
     public NoteVO getNote(long noteId, User loginUser) {
-        Note note = getOwned(noteId, loginUser);
+        Note note = this.getById(noteId);
+        if (!isVisibleTo(note, loginUser)) {
+            throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "笔记不存在");
+        }
         Map<Long, Question> questions = loadQuestions(
                 note.getQuestionId() == null ? List.of() : List.of(note.getQuestionId()));
         NoteVO vo = new NoteVO();
@@ -144,6 +171,16 @@ public class NoteServiceImpl extends ServiceImpl<NoteMapper, Note> implements No
         if (question != null) {
             vo.setQuestionTitle(question.getTitle());
             vo.setQuestionTags(QuestionStats.parseTags(question.getTags()));
+        }
+        boolean mine = Objects.equals(note.getUserId(), loginUser.getId());
+        vo.setReadOnly(!mine);
+        if (!mine) {
+            User owner = userService.getById(note.getUserId());
+            vo.setOwnerId(note.getUserId());
+            if (owner != null) {
+                vo.setOwnerName(owner.getUserName());
+                vo.setOwnerAvatar(owner.getUserAvatar());
+            }
         }
         return vo;
     }
@@ -176,22 +213,74 @@ public class NoteServiceImpl extends ServiceImpl<NoteMapper, Note> implements No
         Map<Long, Question> questions = loadQuestions(page.getRecords().stream()
                 .map(Note::getQuestionId).filter(Objects::nonNull).distinct().toList());
         Page<NoteSummaryVO> result = new Page<>(page.getCurrent(), page.getSize(), page.getTotal());
-        result.setRecords(page.getRecords().stream().map(note -> {
-            NoteSummaryVO vo = new NoteSummaryVO();
-            vo.setId(note.getId());
-            vo.setTitle(note.getTitle());
-            vo.setSnippet(NoteSnippets.plain(note.getContent(), SNIPPET_LENGTH));
-            vo.setExcerpt(NoteSnippets.excerpt(note.getContent(), EXCERPT_LENGTH));
-            vo.setQuestionId(note.getQuestionId());
-            vo.setUpdateTime(note.getUpdateTime());
-            Question question = questionOf(questions, note.getQuestionId());
-            if (question != null) {
-                vo.setQuestionTitle(question.getTitle());
-                vo.setQuestionTags(QuestionStats.parseTags(question.getTags()));
-            }
-            return vo;
-        }).toList());
+        result.setRecords(page.getRecords().stream().map(note -> toSummary(note, questions)).toList());
         return result;
+    }
+
+    /**
+     * 好友分享给我的：作者还是好友的才算，新分享的在前
+     */
+    @Override
+    public List<NoteSummaryVO> listSharedWithMe(User loginUser) {
+        long me = loginUser.getId();
+        List<ContentShare> shares = contentShareService.sharedTo(NOTE, me);
+        if (shares.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, Friendship> friends = relationService.friendships(me,
+                shares.stream().map(ContentShare::getOwnerId).distinct().toList());
+        List<ContentShare> live = shares.stream()
+                .filter(share -> friends.containsKey(share.getOwnerId()))
+                .limit(MAX_SHARED_LIST)
+                .toList();
+        if (live.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, Note> notes = this.list(new QueryWrapper<Note>()
+                        .select("id", "userId", "questionId", "title", "updateTime",
+                                "LEFT(content, " + SNIPPET_SOURCE_LENGTH + ") AS content")
+                        .in("id", live.stream().map(ContentShare::getResourceId).toList()))
+                .stream()
+                .collect(Collectors.toMap(Note::getId, Function.identity(), (first, second) -> first));
+        Map<Long, Question> questions = loadQuestions(notes.values().stream()
+                .map(Note::getQuestionId).filter(Objects::nonNull).distinct().toList());
+        Map<Long, User> owners = userService.listByIds(live.stream().map(ContentShare::getOwnerId).distinct()
+                        .toList())
+                .stream()
+                .collect(Collectors.toMap(User::getId, Function.identity(), (first, second) -> first));
+        List<NoteSummaryVO> result = new ArrayList<>();
+        for (ContentShare share : live) {
+            Note note = notes.get(share.getResourceId());
+            // 作者换了人的不算（分享记录的作者和笔记的作者对不上）
+            if (note == null || !Objects.equals(note.getUserId(), share.getOwnerId())) {
+                continue;
+            }
+            NoteSummaryVO vo = toSummary(note, questions);
+            vo.setOwnerId(note.getUserId());
+            User owner = owners.get(note.getUserId());
+            if (owner != null) {
+                vo.setOwnerName(owner.getUserName());
+                vo.setOwnerAvatar(owner.getUserAvatar());
+            }
+            result.add(vo);
+        }
+        return result;
+    }
+
+    private static NoteSummaryVO toSummary(Note note, Map<Long, Question> questions) {
+        NoteSummaryVO vo = new NoteSummaryVO();
+        vo.setId(note.getId());
+        vo.setTitle(note.getTitle());
+        vo.setSnippet(NoteSnippets.plain(note.getContent(), SNIPPET_LENGTH));
+        vo.setExcerpt(NoteSnippets.excerpt(note.getContent(), EXCERPT_LENGTH));
+        vo.setQuestionId(note.getQuestionId());
+        vo.setUpdateTime(note.getUpdateTime());
+        Question question = questionOf(questions, note.getQuestionId());
+        if (question != null) {
+            vo.setQuestionTitle(question.getTitle());
+            vo.setQuestionTags(QuestionStats.parseTags(question.getTags()));
+        }
+        return vo;
     }
 
     @Override
@@ -234,11 +323,18 @@ public class NoteServiceImpl extends ServiceImpl<NoteMapper, Note> implements No
     }
 
     /**
-     * 自己的笔记；别人的或已删除的当作不存在
+     * 自己的笔记；或者作者分享给了我、而且我们还是好友（删好友时分享记录也会删，这里再确认一次）
      */
     @Override
     public boolean isVisibleTo(Note note, User user) {
-        return note != null && user != null && Objects.equals(note.getUserId(), user.getId());
+        if (note == null || user == null || note.getId() == null || note.getUserId() == null) {
+            return false;
+        }
+        if (Objects.equals(note.getUserId(), user.getId())) {
+            return true;
+        }
+        return contentShareService.isSharedWith(NOTE, note.getId(), user.getId())
+                && relationService.isFriend(note.getUserId(), user.getId());
     }
 
     private Note getOwned(long noteId, User loginUser) {

@@ -94,6 +94,25 @@ public final class ChatRules {
     }
 
     /**
+     * 发卡片（分享）在 checkSend 之外多的规则：好友什么都能发；不是好友时笔记、题单不能发（要开权限），
+     * 其他卡片要等聊起来（或者对方先发来、我这是回复）才能发，第一条只能是文字
+     *
+     * @return 不能发的原因；能发为空
+     */
+    public static String cardRefusal(State state, boolean grantsAccess) {
+        if (state == State.FRIEND) {
+            return null;
+        }
+        if (grantsAccess) {
+            return "笔记和题单只能发给好友";
+        }
+        if (state == State.OPEN || state == State.REQUEST) {
+            return null;
+        }
+        return state == State.WAITING ? "对方回复前只能发一条" : "第一条消息只能是文字";
+    }
+
+    /**
      * @param blockedByPeer   对方拉黑了我（不告诉我是拉黑，只说对方不接收）
      * @param peerPermission  对方设的「谁能给我发消息」
      * @param greetingsToday  我今天已经给几个陌生人先打过招呼

@@ -69,13 +69,13 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 
 - 表 `question_list`（type：favorite 我的收藏 / custom 自建 / official 官方）和 `question_list_item`（同一题单里题目唯一，按 `sortOrder` 排，删题直接删行）。
 - 「我的收藏」每人一个，第一次用到时建；`uniqueKey = favorite:<userId>` 的唯一索引保证并发下也只有一个（`DuplicateKeyException` 时重新读）。收藏不能改名、不能删。
-- 权限：收藏和自建题单只有本人能看能改，别人的当作不存在（NOT_FOUND）；官方题单所有登录用户能看，只有管理员能建能改。
+- 权限：收藏和自建题单只有本人能改；本人和分享给了的好友能看（好友只读，别人的收藏叫「某某的收藏」），其他人当作不存在（NOT_FOUND）；官方题单所有登录用户能看，只有管理员能建能改。能看的题单都能复制成自己的（`/question_list/copy`，算进 50 个的上限）。
 - 已删除的题不显示也不计数：查题单里的题统一走 `selectActiveItems`（JOIN 未删除的题）。卡片上的题目数和已通过数（`listSolvedQuestionIds`）对所有题单一次查出，不逐个查。
 - 限制：每人 50 个自建题单，每个题单 500 道题（收藏 2000）；标题 40 字、简介 200 字。改名用 `UpdateWrapper.set` 写入，简介清空时写成 null（`updateById` 会跳过 null 字段）。
 
 ### 笔记（`NoteServiceImpl`，接口 `/note/*`）
 
-- 表 `note`：`questionId` 可空（自由笔记），一道题可以有多篇；只有作者能看能改，别人的当作不存在（NOT_FOUND）。
+- 表 `note`：`questionId` 可空（自由笔记），一道题可以有多篇；只有作者能改；作者和分享给了的好友能看（`isVisibleTo`，好友打开是只读的，`NoteVO.readOnly` 带作者），其他人当作不存在（NOT_FOUND）。
 - 保存带版本号：`UpdateWrapper` 条件里带 `version`，`setSql("version = version + 1")`；没更新到时再查一次，区分「不存在」和「在别处改过了」（`ErrorCode.CONFLICT_ERROR` 40900）。
 - 列表按 `updateTime` 倒序，只取 `LEFT(content, 800)`：`NoteSnippets.plain` 做纯文字摘要，`NoteSnippets.excerpt` 做卡片墙用的 Markdown 片段（约 600 字，整行截断，截进代码块就补上结尾）。关键词在标题和正文里 LIKE，`escapeLike` 让 `%`、`_` 按普通字符找；`linked` 只看挂题的 / 自由的，`tag` 按挂的题的标签筛（`tags LIKE '%"标签"%'`，参数绑定）。`/note/overview` 给总数、挂题和自由的篇数、笔记最多的标签。
 - 自由笔记没有题目：取题目信息用 `questionOf`（`Map.of()` 不能用 null 查）。
@@ -88,7 +88,7 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 - **存储**（`ImageStorage`，按 `image.storage` 选）：线上 `oss`（`OssImageStorage`，北京内网地址，RAM 子账号只能读写 `myoj-img`，AccessKey 来自 `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET`，缺了启动失败）；开发 `local`（`LocalImageStorage`，目录 `IMAGE_LOCAL_DIR`，默认系统临时目录下的 `my-oj/images`，不连线上 OSS）。
 - **文件名**（`ImageKeys`）：`<pub|check>/<question|note|avatar>/<年>/<月>/<32 位随机>.<png|jpg|gif|webp>`，页面地址是 `/img/` 加文件名。第一段 `pub` 读取不检查，`check` 每次读取都检查；格式之外的地址一律不认，所以认出来的文件名可以直接拼路径。
 - **看图**：线上后端不碰图片内容，nginx 直接从 OSS 内网取（前端仓库 `nginx.conf`）：`/img/pub/` 直接转发，`/img/check/` 先 `auth_request` 问 `GET /image/auth`（头 `X-Original-URI`，能看 204、不能看 403）。Bucket 私有，授权策略只允许服务器所在的 VPC 匿名读单个文件：外网读不到，谁都列不出文件。开发环境 `image.serve-raw=true`，由后端的 `/image/raw/**` 提供（Vite 把 `/img/` 转过来），线上关掉。
-- **谁能看 check 下的图**（`canView`）：上传的人；或者看图的人能看到某篇**上传者自己的**、用着这张图的笔记（`NoteService.isVisibleTo`，现在只有作者，以后做分享改这里）或题目（`QuestionService.isVisibleTo`：已通过所有人，待审核、没通过的作者和管理员）。别人把地址抄进自己的内容不会让图对更多人可见。看图时没有会话就不新建会话。
+- **谁能看 check 下的图**（`canView`）：上传的人；或者看图的人能看到某篇**上传者自己的**、用着这张图的笔记（`NoteService.isVisibleTo`：作者，或分享给了他而且还是好友）或题目（`QuestionService.isVisibleTo`：已通过所有人，待审核、没通过的作者和管理员）。别人把地址抄进自己的内容不会让图对更多人可见。看图时没有会话就不新建会话。
 - **上传**（`POST /image/upload`，`purpose` 为 `question` / `note` / `avatar`）：Spring 先把文件写到磁盘临时文件（`file-size-threshold: 0`），`ImageSniffer` 只读文件头认 PNG / JPEG / GIF / WebP 和宽高（不认 SVG），单边不超过 16384、像素不超过 2500 万，再边读边写进存储，不把图片读进内存。系统上限 10MB（`image.hard-max-bytes`，和 `spring.servlet.multipart.max-file-size` 一致），管理员也受它限制。头像和管理员传的题目图放 `pub`，其他人的题目图（审核通过前只有作者和管理员能看）和所有笔记图放 `check`。头像由页面裁成 256×256 的 WebP 再传，后端只收不超过 1024×1024、512KB 的非 GIF 图（管理员也一样）。
 - **限额**（只管普通用户，管理员不限）：单张、单张 GIF、每天张数、空间，存在 `system_setting` 表的 `image.limits`（JSON），管理员在网站上改（`/setting/image-limits`），`SystemSettingServiceImpl` 在内存里留一份、改了立刻生效；默认 2MB / 3MB / 50 张 / 200MB，每天张数或空间设成 0 就是不让传。管理员还能给某个人单独设（`user_image_limit` 表，`UserImageLimitService`）：每一项为空就用默认限额，全部为空等于恢复默认，范围和默认限额一样（`ImageLimitRules`），不能给管理员设；上传和 `/image/usage` 都按 `getLimits(userId)` 算，删用户时一起删掉。空间只算正在被内容用着的图。超限返回 `IMAGE_LIMIT_ERROR`（40030）。`GET /image/usage` 返回自己的用量和限额。
 - **引用**（`image_ref`，`ImageRefService`）：保存笔记（`NoteService` 的新建和保存，鸭鸭写入的也走这里）和题目（`createQuestionWithStarterCodes` / `updateQuestionWithStarterCodes`，题面和题解一起算）时，按正文里的本站图片地址重写这篇内容的引用；删笔记、删题时清掉。头像的引用是 `avatar` + 用户 id，在 `UserController` 改资料（自己改、管理员改）时按 `userAvatar` 重写、删用户时清掉；换下来的头像没人用了，照常被清理。
@@ -107,6 +107,16 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 - **消息**：最多 2000 字；`ChatRateLimiter` 每人每分钟 30 条（内存计数，单实例内有效，超了 `CHAT_RATE_LIMITED` 42910）；`SensitiveWordFilter`（Hutool DFA，词表 `resources/chat/sensitive-words.txt`）把命中的字换成 `*`；2 分钟内可撤回（清空正文）；`ChatMessage.content` 和 `ChatSendRequest.content` 不进日志。会话列表的状态、未读、最后一条按看的人一次算出（查询次数固定，`selectUnreadCounts` 一条 SQL 数全部会话的未读）。
 - **实时推送**（`RealtimeHub`）：`GET /realtime/stream` 用 `SseEmitter`，连接按用户记在内存里（每人最多 5 条，多了关掉最早的；30 分钟到时浏览器重连）；连上先发 `ready`，没登录发 `denied` 就结束。`publish` 在事务里调用时等提交后再推；发送和心跳（25 秒一行注释）都在虚拟线程上，慢连接不拖别人。推送只是提醒，页面收到 `ready` 后自己补拉，所以推丢了不丢数据。**只适用于单实例**：多实例要改成经 Redis 发布订阅转发。nginx 的 `/api/realtime/` 不缓冲、读超时 1 小时（前端仓库 `nginx.conf`）。
 - **找人**：`/friend/search` 只认完整账号；`/user/list/page/vo` 要登录，且不能按账号、第三方 id 查（账号不公开，免得被一个个试出来）。用户卡片 `/user/card` 带通过题数（`QuestionSubmitService.countSolvedByUsers`，只算题库里的题）和与我的关系，不含账号。
+
+### 分享（`ShareServiceImpl` / `ChatCardServiceImpl` / `ContentShareService`，接口 `/share/*`、`/chat/shared`）
+
+前端对接见 `docs/frontend/chat.md`「分享」。
+
+- **卡片消息**（`V13__share.sql`）：`chat_message.type = card`，`cardType`（`ChatCardTypeEnum`：question / solution / submission / note / list / stats）、`cardId`、`cardData`（分享时的快照，就是填了一部分字段的 `ChatCardVO`，见 `ChatCards`）；`content` 是附言。对象后来删了、收回了，卡片显示「已失效」和原来的标题。
+- **发**：`ShareService.send` 先检查能不能分享（自己的笔记和题单、官方题单、审核通过的题、判完的提交；战绩的数字由 `QuestionSubmitService.getShareStats` 现算，不信前端），存好快照，再对每个人调 `ChatService.sendCard`（各自的事务，一个人发不了不影响其他人，不要给 `send` 加事务）。`sendCard` 走和文字一样的规则、频率和敏感词，另加 `ChatRules.cardRefusal`：好友都能发；不是好友时笔记、题单不能发，其他卡片要已经聊起来（open）或者是回复（request），第一条只能是文字。
+- **只读权限**（`content_share`，唯一键 `(resourceType, resourceId, userId)`）：笔记和自建题单、收藏发给好友时同时写一行；能不能看 = 有这行而且还是好友（每次都查好友关系）。删好友、拉黑（`FriendServiceImpl.separate` → `removeBetween`）、删笔记、删题单（`removeResource`）、删用户（`removeUser`）、收回（`/share/revoke`）、撤回会话里最后一张这样的卡片时删掉。笔记里的图跟着 `NoteService.isVisibleTo` 走，自动生效。
+- **按看的人算**（`ChatCardServiceImpl.resolve`）：消息列表、「分享过的」、推送里的卡片按类型批量查（题目、提交、笔记要用的题一次查出），查询次数不随卡片张数增加：题目、题解给看的人和发的人各自的状态（`questionStatuses`）；提交只查还在不在，结果、用时、超过多少人用快照；笔记能打开才给摘要；题单给看的人的进度（`QuestionListService.listReadableVOs`）；战绩只用快照。`sendCard` 给两边各推一份。会话列表的最后一条只用快照，不查库。
+- **依赖方向**：`ShareService` → `ChatService` → `ChatCardService` → 笔记、题单、题目、提交、`ContentShareService`、`RelationService`；后面这些都不能反过来依赖 `ChatService` / `ShareService`。
 
 ### AI 陪练（`ai/` + `companion/`）
 

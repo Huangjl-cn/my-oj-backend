@@ -8,7 +8,9 @@ import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.vo.QuestionListDetailVO;
 import com.hjl.oj.model.vo.QuestionListVO;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 题单：我的收藏、自建题单、官方题单
@@ -26,7 +28,7 @@ public interface QuestionListService extends IService<QuestionList> {
     List<QuestionListVO> listOfficial(User loginUser);
 
     /**
-     * 题单详情；别人的自建题单和收藏当作不存在
+     * 题单详情；别人的自建题单和收藏当作不存在，好友分享给我的只读
      */
     QuestionListDetailVO getDetail(long listId, User loginUser);
 
@@ -62,4 +64,24 @@ public interface QuestionListService extends IService<QuestionList> {
      * 我能改的题单里，哪些包含这道题（「加入题单」菜单里打勾用）
      */
     List<Long> listMyListIdsContaining(long questionId, User loginUser);
+
+    /**
+     * 好友分享给我的题单（作者还是好友的），新分享的在前
+     */
+    List<QuestionListVO> listSharedWithMe(User loginUser);
+
+    /**
+     * 把一个能看的题单复制成我的自建题单（题目和顺序一样），返回新题单的 id
+     */
+    long copyList(long listId, User loginUser);
+
+    /**
+     * 能看的题单（官方、自己的、好友分享给我的）；看不了的抛 NOT_FOUND
+     */
+    QuestionList getReadable(long listId, User loginUser);
+
+    /**
+     * 这些题单里我能看的，转成卡片（聊天里的题单卡片用）；看不了的不在结果里
+     */
+    Map<Long, QuestionListVO> listReadableVOs(Collection<Long> listIds, User loginUser);
 }

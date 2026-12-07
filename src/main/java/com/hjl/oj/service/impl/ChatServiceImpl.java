@@ -2,6 +2,7 @@ package com.hjl.oj.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
+import com.hjl.oj.chat.ChatCards;
 import com.hjl.oj.chat.ChatProperties;
 import com.hjl.oj.chat.ChatRateLimiter;
 import com.hjl.oj.chat.ChatRules;
@@ -20,15 +21,19 @@ import com.hjl.oj.model.entity.ChatMember;
 import com.hjl.oj.model.entity.ChatMessage;
 import com.hjl.oj.model.entity.Friendship;
 import com.hjl.oj.model.entity.User;
+import com.hjl.oj.model.enums.ChatCardTypeEnum;
 import com.hjl.oj.model.enums.ChatMessageTypeEnum;
 import com.hjl.oj.model.enums.MessagePermissionEnum;
+import com.hjl.oj.model.vo.ChatCardVO;
 import com.hjl.oj.model.vo.ChatMessageVO;
 import com.hjl.oj.model.vo.ChatUnreadVO;
 import com.hjl.oj.model.vo.ChatUserVO;
 import com.hjl.oj.model.vo.ConversationVO;
 import com.hjl.oj.realtime.RealtimeEvents;
 import com.hjl.oj.realtime.RealtimeHub;
+import com.hjl.oj.service.ChatCardService;
 import com.hjl.oj.service.ChatService;
+import com.hjl.oj.service.ContentShareService;
 import com.hjl.oj.service.RelationService;
 import com.hjl.oj.service.UserService;
 import jakarta.annotation.Resource;
@@ -94,6 +99,12 @@ public class ChatServiceImpl implements ChatService {
 
     @Resource
     private ChatProperties chatProperties;
+
+    @Resource
+    private ChatCardService chatCardService;
+
+    @Resource
+    private ContentShareService contentShareService;
 
     // region 会话
 
@@ -175,7 +186,7 @@ public class ChatServiceImpl implements ChatService {
         QueryWrapper<ChatMessage> query = new QueryWrapper<ChatMessage>().eq("conversationId", conversationId);
         if (afterId != null) {
             query.gt("id", Math.max(afterId, floor)).orderByAsc("id").last("LIMIT " + size);
-            return messageMapper.selectList(query).stream().map(ChatServiceImpl::toMessageVO).toList();
+            return withCards(messageMapper.selectList(query), loginUser);
         }
         query.gt("id", floor);
         if (beforeId != null) {
@@ -184,7 +195,7 @@ public class ChatServiceImpl implements ChatService {
         query.orderByDesc("id").last("LIMIT " + size);
         List<ChatMessage> rows = new ArrayList<>(messageMapper.selectList(query));
         Collections.reverse(rows);
-        return rows.stream().map(ChatServiceImpl::toMessageVO).toList();
+        return withCards(rows, loginUser);
     }
 
     @Override
@@ -193,8 +204,7 @@ public class ChatServiceImpl implements ChatService {
         ThrowUtils.throwIf(request == null || request.getConversationId() == null, ErrorCode.PARAMS_ERROR);
         String content = request.getContent();
         ThrowUtils.throwIf(content == null || content.isBlank(), ErrorCode.PARAMS_ERROR, "消息不能为空");
-        int maxLength = chatProperties.getMaxMessageLength();
-        ThrowUtils.throwIf(content.length() > maxLength, ErrorCode.PARAMS_ERROR, "一条消息最多 " + maxLength + " 字");
+        checkLength(content);
         String clientId = StringUtils.trimToNull(request.getClientId());
         ThrowUtils.throwIf(clientId != null && clientId.length() > MAX_CLIENT_ID_LENGTH, ErrorCode.PARAMS_ERROR);
 
@@ -205,10 +215,82 @@ public class ChatServiceImpl implements ChatService {
             return toMessageVO(saved);
         }
 
-        long conversationId = request.getConversationId();
-        ChatMember mine = requireMember(conversationId, me);
-        long peerId = mine.getPeerId();
+        ChatMember mine = requireMember(request.getConversationId(), me);
+        ChatMessage message = newMessage(mine.getConversationId(), me, ChatMessageTypeEnum.TEXT,
+                sensitiveWordFilter.mask(content));
+        message.setClientId(clientId);
+        ChatMessage stored = deliver(mine, userService.getById(mine.getPeerId()), message, null);
+        if (stored != message) {
+            // 同一条同时重试了两次，另一次已经存好、推过了
+            return toMessageVO(stored);
+        }
+        ChatMessageVO vo = toMessageVO(message);
+        realtimeHub.publish(List.of(me, mine.getPeerId()), RealtimeEvents.MESSAGE, vo);
+        return vo;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public ChatMessageVO sendCard(long peerId, ChatCardTypeEnum type, Long cardId, String cardData, String caption,
+                                  boolean grant, User loginUser) {
+        ThrowUtils.throwIf(type == null, ErrorCode.PARAMS_ERROR);
+        long me = loginUser.getId();
+        ThrowUtils.throwIf(peerId == me, ErrorCode.PARAMS_ERROR, "不能发给自己");
         User peer = userService.getById(peerId);
+        ThrowUtils.throwIf(peer == null, ErrorCode.NOT_FOUND_ERROR, "用户不存在");
+        String text = StringUtils.trimToNull(caption);
+        if (text != null) {
+            checkLength(text);
+            text = sensitiveWordFilter.mask(text);
+        }
+        ChatConversation conversation = ensureConversation(me, peerId);
+        ChatMember mine = ensureMember(conversation.getId(), me, peerId, false);
+        ChatMessage message = newMessage(conversation.getId(), me, ChatMessageTypeEnum.CARD,
+                text == null ? "" : text);
+        message.setCardType(type.getValue());
+        message.setCardId(cardId);
+        message.setCardData(cardData);
+        deliver(mine, peer, message, type);
+        if (grant && cardId != null) {
+            contentShareService.grant(type.getValue(), cardId, me, peerId);
+        }
+        // 卡片按看的人算（做题状态、能不能打开），两边各推各的
+        ChatMessageVO vo = withCard(message, loginUser);
+        realtimeHub.publish(List.of(me), RealtimeEvents.MESSAGE, vo);
+        realtimeHub.publish(List.of(peerId), RealtimeEvents.MESSAGE, withCard(message, peer));
+        return vo;
+    }
+
+    @Override
+    public List<ChatMessageVO> listShared(long conversationId, String type, Long beforeId, Integer limit,
+                                          User loginUser) {
+        ChatMember mine = requireMember(conversationId, loginUser.getId());
+        String cardType = StringUtils.trimToNull(type);
+        ThrowUtils.throwIf(cardType != null && ChatCardTypeEnum.of(cardType) == null, ErrorCode.PARAMS_ERROR,
+                "卡片类型不对");
+        int size = limit == null ? DEFAULT_PAGE_SIZE : Math.max(1, Math.min(MAX_PAGE_SIZE, limit));
+        QueryWrapper<ChatMessage> query = new QueryWrapper<ChatMessage>()
+                .eq("conversationId", conversationId)
+                .eq("type", ChatMessageTypeEnum.CARD.getValue())
+                .eq("recalled", 0)
+                .gt("id", nz(mine.getClearedId()))
+                .eq(cardType != null, "cardType", cardType)
+                .lt(beforeId != null, "id", beforeId)
+                .orderByDesc("id")
+                .last("LIMIT " + size);
+        return withCards(messageMapper.selectList(query), loginUser);
+    }
+
+    /**
+     * 按规则检查后存一条我发的消息，把会话的最后一条往后挪，更新两边的成员（我：发过了、读到这条；对方：出现在列表里）。
+     * card 不为空时是卡片，多查一遍卡片的规则。页面重发撞上唯一索引时返回已经存过的那条
+     *
+     * @param peer 对方；账号删了是 null
+     */
+    private ChatMessage deliver(ChatMember mine, User peer, ChatMessage message, ChatCardTypeEnum card) {
+        long me = mine.getUserId();
+        long conversationId = mine.getConversationId();
+        long peerId = mine.getPeerId();
         ChatMember peerMember = memberOf(conversationId, peerId);
         ChatRules.State state = ChatRules.state(peer == null, relationService.hasBlocked(me, peerId),
                 peer != null && relationService.isFriend(me, peerId), flag(mine.getHasSent()),
@@ -221,19 +303,20 @@ public class ChatServiceImpl implements ChatService {
         if (!check.allowed()) {
             throw new BusinessException(ErrorCode.FORBIDDEN_ERROR, check.refusal());
         }
+        String cardRefusal = card == null ? null : ChatRules.cardRefusal(state, card.isGrantsAccess());
+        if (cardRefusal != null) {
+            throw new BusinessException(ErrorCode.FORBIDDEN_ERROR, cardRefusal);
+        }
         if (!rateLimiter.tryAcquire(me, chatProperties.getMessagesPerMinute())) {
             throw new BusinessException(ErrorCode.CHAT_RATE_LIMITED);
         }
 
-        ChatMessage message = newMessage(conversationId, me, ChatMessageTypeEnum.TEXT,
-                sensitiveWordFilter.mask(content));
-        message.setClientId(clientId);
         try {
             messageMapper.insert(message);
         } catch (DuplicateKeyException e) {
-            ChatMessage existing = findByClientId(me, clientId);
+            ChatMessage existing = findByClientId(me, message.getClientId());
             if (existing != null) {
-                return toMessageVO(existing);
+                return existing;
             }
             throw e;
         }
@@ -251,18 +334,22 @@ public class ChatServiceImpl implements ChatService {
         } else if (flag(peerMember.getHidden())) {
             memberMapper.update(null, new UpdateWrapper<ChatMember>().eq("id", peerMember.getId()).set("hidden", 0));
         }
+        return message;
+    }
 
-        ChatMessageVO vo = toMessageVO(message);
-        realtimeHub.publish(List.of(me, peerId), RealtimeEvents.MESSAGE, vo);
-        return vo;
+    private void checkLength(String text) {
+        int maxLength = chatProperties.getMaxMessageLength();
+        ThrowUtils.throwIf(text.length() > maxLength, ErrorCode.PARAMS_ERROR, "一条消息最多 " + maxLength + " 字");
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public boolean recallMessage(long messageId, User loginUser) {
         long me = loginUser.getId();
         ChatMessage message = messageMapper.selectById(messageId);
+        boolean card = message != null && ChatMessageTypeEnum.CARD.getValue().equals(message.getType());
         ThrowUtils.throwIf(message == null || !Objects.equals(message.getSenderId(), me)
-                        || !ChatMessageTypeEnum.TEXT.getValue().equals(message.getType()),
+                        || !(card || ChatMessageTypeEnum.TEXT.getValue().equals(message.getType())),
                 ErrorCode.NOT_FOUND_ERROR, "消息不存在");
         if (flag(message.getRecalled())) {
             return true;
@@ -276,10 +363,34 @@ public class ChatServiceImpl implements ChatService {
                 .set("recalled", 1)
                 .set("content", ""));
         ChatMember mine = memberOf(message.getConversationId(), me);
+        if (card && mine != null) {
+            revokeIfLastCard(message, mine.getPeerId());
+        }
         List<Long> targets = mine == null ? List.of(me) : List.of(me, mine.getPeerId());
         realtimeHub.publish(targets, RealtimeEvents.RECALL,
                 Map.of("conversationId", message.getConversationId(), "messageId", messageId));
         return true;
+    }
+
+    /**
+     * 撤回的是笔记、题单卡片，而且这个会话里我没有别的同一张卡片了：收回对方的只读权限
+     */
+    private void revokeIfLastCard(ChatMessage message, long peerId) {
+        ChatCardTypeEnum type = ChatCardTypeEnum.of(message.getCardType());
+        if (type == null || !type.isGrantsAccess() || message.getCardId() == null) {
+            return;
+        }
+        boolean another = messageMapper.exists(new QueryWrapper<ChatMessage>()
+                .eq("conversationId", message.getConversationId())
+                .eq("senderId", message.getSenderId())
+                .eq("type", ChatMessageTypeEnum.CARD.getValue())
+                .eq("cardType", message.getCardType())
+                .eq("cardId", message.getCardId())
+                .eq("recalled", 0)
+                .ne("id", message.getId()));
+        if (!another) {
+            contentShareService.revoke(type.getValue(), message.getCardId(), message.getSenderId(), peerId);
+        }
     }
 
     @Override
@@ -448,9 +559,34 @@ public class ChatServiceImpl implements ChatService {
         boolean recalled = flag(message.getRecalled());
         vo.setRecalled(recalled);
         vo.setContent(recalled ? null : message.getContent());
+        if (!recalled && ChatMessageTypeEnum.CARD.getValue().equals(message.getType())) {
+            // 只用快照；要按看的人算时用 withCards
+            vo.setCardType(message.getCardType());
+            vo.setCardId(message.getCardId());
+            vo.setCard(ChatCards.fromMessage(message));
+        }
         vo.setClientId(message.getClientId());
         vo.setCreateTime(message.getCreateTime());
         return vo;
+    }
+
+    /**
+     * 消息转 VO，卡片按看的人算（没有卡片时不查库）
+     */
+    private List<ChatMessageVO> withCards(List<ChatMessage> rows, User viewer) {
+        Map<Long, ChatCardVO> cards = chatCardService.resolve(rows, viewer);
+        return rows.stream().map(row -> {
+            ChatMessageVO vo = toMessageVO(row);
+            ChatCardVO card = cards.get(row.getId());
+            if (card != null) {
+                vo.setCard(card);
+            }
+            return vo;
+        }).toList();
+    }
+
+    private ChatMessageVO withCard(ChatMessage message, User viewer) {
+        return withCards(List.of(message), viewer).getFirst();
     }
 
     private List<ChatMember> visibleMembers(long userId) {

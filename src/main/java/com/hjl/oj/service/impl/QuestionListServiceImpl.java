@@ -10,17 +10,22 @@ import com.hjl.oj.mapper.QuestionListItemMapper;
 import com.hjl.oj.mapper.QuestionListMapper;
 import com.hjl.oj.model.dto.questionlist.QuestionListAddRequest;
 import com.hjl.oj.model.dto.questionlist.QuestionListUpdateRequest;
+import com.hjl.oj.model.entity.ContentShare;
+import com.hjl.oj.model.entity.Friendship;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.QuestionList;
 import com.hjl.oj.model.entity.QuestionListItem;
 import com.hjl.oj.model.entity.User;
+import com.hjl.oj.model.enums.ChatCardTypeEnum;
 import com.hjl.oj.model.enums.QuestionListTypeEnum;
 import com.hjl.oj.model.vo.QuestionListDetailVO;
 import com.hjl.oj.model.vo.QuestionListItemVO;
 import com.hjl.oj.model.vo.QuestionListVO;
+import com.hjl.oj.service.ContentShareService;
 import com.hjl.oj.service.QuestionListService;
 import com.hjl.oj.service.QuestionService;
 import com.hjl.oj.service.QuestionSubmitService;
+import com.hjl.oj.service.RelationService;
 import com.hjl.oj.service.UserService;
 import com.hjl.oj.utils.QuestionStats;
 import jakarta.annotation.Resource;
@@ -33,6 +38,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -43,7 +49,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
- * 题单：我的收藏、自建题单、官方题单。
+ * 题单：我的收藏、自建题单、官方题单。自建题单和收藏可以分享给好友，好友只读，可以复制一份。
  * 收藏也是一个题单（type = favorite），每人一个，第一次用到时建，uniqueKey 的唯一索引保证并发下也只有一个。
  */
 @Service
@@ -67,6 +73,13 @@ public class QuestionListServiceImpl extends ServiceImpl<QuestionListMapper, Que
 
     static final int MAX_FAVORITE_QUESTIONS = 2000;
 
+    /**
+     * 「好友分享给我的」最多列多少个
+     */
+    static final int MAX_SHARED_LIST = 100;
+
+    private static final String LIST = ChatCardTypeEnum.LIST.getValue();
+
     @Resource
     private QuestionListItemMapper questionListItemMapper;
 
@@ -78,6 +91,12 @@ public class QuestionListServiceImpl extends ServiceImpl<QuestionListMapper, Que
 
     @Resource
     private UserService userService;
+
+    @Resource
+    private ContentShareService contentShareService;
+
+    @Resource
+    private RelationService relationService;
 
     // region 查询
 
@@ -155,6 +174,68 @@ public class QuestionListServiceImpl extends ServiceImpl<QuestionListMapper, Que
                 .stream().map(QuestionListItem::getListId).toList();
     }
 
+    @Override
+    public List<QuestionListVO> listSharedWithMe(User loginUser) {
+        long me = loginUser.getId();
+        List<ContentShare> shares = contentShareService.sharedTo(LIST, me);
+        if (shares.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, Friendship> friends = relationService.friendships(me,
+                shares.stream().map(ContentShare::getOwnerId).distinct().toList());
+        List<Long> listIds = shares.stream()
+                .filter(share -> friends.containsKey(share.getOwnerId()))
+                .map(ContentShare::getResourceId)
+                .distinct()
+                .limit(MAX_SHARED_LIST)
+                .toList();
+        if (listIds.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, QuestionList> byId = this.listByIds(listIds).stream()
+                .collect(Collectors.toMap(QuestionList::getId, Function.identity(), (first, second) -> first));
+        // 按分享的先后（新的在前）；作者对不上的、官方题单（本来就能看）不算
+        Map<Long, Long> ownerByList = new HashMap<>();
+        shares.forEach(share -> ownerByList.putIfAbsent(share.getResourceId(), share.getOwnerId()));
+        List<QuestionList> lists = listIds.stream()
+                .map(byId::get)
+                .filter(Objects::nonNull)
+                .filter(list -> !isOfficial(list) && Objects.equals(list.getUserId(), ownerByList.get(list.getId())))
+                .toList();
+        return toVOs(lists, loginUser);
+    }
+
+    @Override
+    public QuestionList getReadable(long listId, User loginUser) {
+        QuestionList list = this.getById(listId);
+        if (list == null || !canRead(list, loginUser)) {
+            throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "题单不存在");
+        }
+        return list;
+    }
+
+    @Override
+    public Map<Long, QuestionListVO> listReadableVOs(Collection<Long> listIds, User loginUser) {
+        if (listIds == null || listIds.isEmpty()) {
+            return Map.of();
+        }
+        long me = loginUser.getId();
+        List<QuestionList> lists = this.listByIds(new HashSet<>(listIds));
+        Set<Long> shared = contentShareService.sharedWith(LIST, lists.stream()
+                .filter(list -> !isOfficial(list) && !isOwner(list, loginUser))
+                .map(QuestionList::getId).toList(), me);
+        Map<Long, Friendship> friends = relationService.friendships(me, lists.stream()
+                .filter(list -> shared.contains(list.getId()))
+                .map(QuestionList::getUserId).distinct().toList());
+        List<QuestionList> readable = lists.stream()
+                .filter(list -> isOfficial(list) || isOwner(list, loginUser)
+                        || (shared.contains(list.getId()) && friends.containsKey(list.getUserId())))
+                .toList();
+        Map<Long, QuestionListVO> result = new HashMap<>();
+        toVOs(readable, loginUser).forEach(vo -> result.put(vo.getId(), vo));
+        return result;
+    }
+
     // endregion
 
     // region 修改
@@ -199,7 +280,50 @@ public class QuestionListServiceImpl extends ServiceImpl<QuestionListMapper, Que
         QuestionList list = getEditable(listId, loginUser);
         ThrowUtils.throwIf(isFavorite(list), ErrorCode.OPERATION_ERROR, "「我的收藏」不能删除");
         questionListItemMapper.delete(new QueryWrapper<QuestionListItem>().eq("listId", list.getId()));
+        contentShareService.removeResource(LIST, list.getId());
         return this.removeById(list.getId());
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public long copyList(long listId, User loginUser) {
+        QuestionList source = getReadable(listId, loginUser);
+        long count = this.count(new QueryWrapper<QuestionList>()
+                .eq("userId", loginUser.getId())
+                .eq("type", QuestionListTypeEnum.CUSTOM.getValue()));
+        ThrowUtils.throwIf(count >= MAX_CUSTOM_LISTS, ErrorCode.OPERATION_ERROR,
+                "最多建 " + MAX_CUSTOM_LISTS + " 个题单");
+        List<QuestionListItem> items = questionListItemMapper.selectActiveItems(List.of(source.getId()),
+                loginUser.getId());
+        ThrowUtils.throwIf(items.size() > MAX_LIST_QUESTIONS, ErrorCode.OPERATION_ERROR,
+                "一个题单最多 " + MAX_LIST_QUESTIONS + " 道题，这个题单复制不了");
+        String title = source.getTitle();
+        if (isFavorite(source) && isOwner(source, loginUser)) {
+            title = FAVORITE_TITLE + "（副本）";
+        } else if (isFavorite(source)) {
+            User owner = userService.getById(source.getUserId());
+            title = owner == null ? "收藏的题" : owner.getUserName() + "的收藏";
+        }
+        QuestionList copy = new QuestionList();
+        copy.setUserId(loginUser.getId());
+        copy.setTitle(checkTitle(StringUtils.abbreviate(StringUtils.defaultIfBlank(title, "题单"), MAX_TITLE_LENGTH)));
+        copy.setDescription(source.getDescription());
+        copy.setType(QuestionListTypeEnum.CUSTOM.getValue());
+        ThrowUtils.throwIf(!this.save(copy), ErrorCode.OPERATION_ERROR);
+        Date now = new Date();
+        List<QuestionListItem> copies = new ArrayList<>();
+        for (int index = 0; index < items.size(); index++) {
+            QuestionListItem item = new QuestionListItem();
+            item.setListId(copy.getId());
+            item.setQuestionId(items.get(index).getQuestionId());
+            item.setSortOrder(index);
+            item.setCreateTime(now);
+            copies.add(item);
+        }
+        if (!copies.isEmpty()) {
+            questionListItemMapper.insert(copies);
+        }
+        return copy.getId();
     }
 
     @Override
@@ -349,14 +473,14 @@ public class QuestionListServiceImpl extends ServiceImpl<QuestionListMapper, Que
     }
 
     /**
-     * 能看：自己的题单，或官方题单；别人的当作不存在
+     * 能看：官方题单、自己的，或者作者分享给了我、而且我们还是好友；别人的当作不存在
      */
-    private QuestionList getReadable(long listId, User loginUser) {
-        QuestionList list = this.getById(listId);
-        if (list == null || !(isOfficial(list) || isOwner(list, loginUser))) {
-            throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "题单不存在");
+    private boolean canRead(QuestionList list, User loginUser) {
+        if (isOfficial(list) || isOwner(list, loginUser)) {
+            return true;
         }
-        return list;
+        return contentShareService.isSharedWith(LIST, list.getId(), loginUser.getId())
+                && relationService.isFriend(list.getUserId(), loginUser.getId());
     }
 
     /**
@@ -364,7 +488,8 @@ public class QuestionListServiceImpl extends ServiceImpl<QuestionListMapper, Que
      */
     private QuestionList getEditable(long listId, User loginUser) {
         QuestionList list = getReadable(listId, loginUser);
-        ThrowUtils.throwIf(!canEdit(list, loginUser), ErrorCode.NO_AUTH_ERROR, "只有管理员能改官方题单");
+        ThrowUtils.throwIf(!canEdit(list, loginUser), ErrorCode.NO_AUTH_ERROR,
+                isOfficial(list) ? "只有管理员能改官方题单" : "别人分享的题单只能看");
         return list;
     }
 
@@ -411,6 +536,12 @@ public class QuestionListServiceImpl extends ServiceImpl<QuestionListMapper, Que
             questionsByList.computeIfAbsent(item.getListId(), key -> new ArrayList<>()).add(item.getQuestionId());
         }
         Set<Long> solved = new HashSet<>(questionSubmitService.listSolvedQuestionIds(loginUser.getId()));
+        // 别人的（好友分享给我的）带上作者
+        List<Long> ownerIds = lists.stream()
+                .filter(list -> !isOfficial(list) && !isOwner(list, loginUser))
+                .map(QuestionList::getUserId).distinct().toList();
+        Map<Long, User> owners = ownerIds.isEmpty() ? Map.of() : userService.listByIds(ownerIds).stream()
+                .collect(Collectors.toMap(User::getId, Function.identity(), (first, second) -> first));
         List<QuestionListVO> vos = new ArrayList<>();
         for (QuestionList list : lists) {
             List<Long> questionIds = questionsByList.getOrDefault(list.getId(), List.of());
@@ -423,6 +554,18 @@ public class QuestionListServiceImpl extends ServiceImpl<QuestionListMapper, Que
             vo.setSolvedCount((int) questionIds.stream().filter(solved::contains).count());
             vo.setEditable(canEdit(list, loginUser));
             vo.setUpdateTime(list.getUpdateTime());
+            if (!isOfficial(list) && !isOwner(list, loginUser)) {
+                vo.setOwnerId(list.getUserId());
+                User owner = owners.get(list.getUserId());
+                if (owner != null) {
+                    vo.setOwnerName(owner.getUserName());
+                    vo.setOwnerAvatar(owner.getUserAvatar());
+                }
+                // 别人的「我的收藏」在我这里叫「某某的收藏」
+                if (isFavorite(list)) {
+                    vo.setTitle((owner == null ? "" : owner.getUserName()) + "的收藏");
+                }
+            }
             vos.add(vo);
         }
         return vos;

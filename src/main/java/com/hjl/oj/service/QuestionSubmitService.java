@@ -7,6 +7,7 @@ import com.hjl.oj.model.dto.questionsubmit.QuestionSubmitAddRequest;
 import com.hjl.oj.model.dto.questionsubmit.QuestionSubmitArchiveQueryRequest;
 import com.hjl.oj.model.dto.questionsubmit.QuestionSubmitGroupQueryRequest;
 import com.hjl.oj.model.dto.questionsubmit.QuestionSubmitQueryRequest;
+import com.hjl.oj.model.dto.share.ShareStats;
 import com.hjl.oj.model.entity.QuestionSubmit;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.QuestionSubmitStatusEnum;
@@ -95,6 +96,16 @@ public interface QuestionSubmitService extends IService<QuestionSubmit> {
      * 用户已经通过的题目 id
      */
     List<Long> listSolvedQuestionIds(long userId);
+
+    /**
+     * 这个人在这些题上的状态：passed 已通过 / failed 没通过 / judging 判题中；没做过的不在结果里
+     */
+    Map<Long, String> questionStatuses(long userId, Collection<Long> questionIds);
+
+    /**
+     * 分享战绩用的数字：一共通过几题、连续做题天数、最近 7 天的新通过题数和每天的提交次数
+     */
+    ShareStats getShareStats(User loginUser);
 
     /**
      * 这些人各通过了几道题库里的题（已通过审核、没删的）；没通过的人是 0

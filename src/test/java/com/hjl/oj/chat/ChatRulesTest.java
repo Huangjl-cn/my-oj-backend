@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import static com.hjl.oj.chat.ChatRules.State;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ChatRulesTest {
@@ -64,5 +65,26 @@ class ChatRulesTest {
         assertEquals("你已拉黑对方", ChatRules.checkSend(State.BLOCKED, false, ALL, 0, 20).refusal());
         assertEquals("对方不接收你的消息", ChatRules.checkSend(State.FRIEND, true, ALL, 0, 20).refusal());
         assertEquals("对方的账号已注销", ChatRules.checkSend(State.GONE, false, ALL, 0, 20).refusal());
+    }
+
+    @Test
+    void friendsCanSendAnyCard() {
+        assertNull(ChatRules.cardRefusal(State.FRIEND, true));
+        assertNull(ChatRules.cardRefusal(State.FRIEND, false));
+    }
+
+    @Test
+    void strangersOnlyGetPublicCardsOnceTheyAreTalking() {
+        assertNull(ChatRules.cardRefusal(State.OPEN, false));
+        // 对方先发来，我用卡片回复也行
+        assertNull(ChatRules.cardRefusal(State.REQUEST, false));
+        assertEquals("第一条消息只能是文字", ChatRules.cardRefusal(State.NEW, false));
+        assertEquals("对方回复前只能发一条", ChatRules.cardRefusal(State.WAITING, false));
+    }
+
+    @Test
+    void notesAndListsAreForFriendsOnly() {
+        assertEquals("笔记和题单只能发给好友", ChatRules.cardRefusal(State.OPEN, true));
+        assertEquals("笔记和题单只能发给好友", ChatRules.cardRefusal(State.REQUEST, true));
     }
 }
