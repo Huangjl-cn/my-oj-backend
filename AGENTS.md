@@ -96,6 +96,18 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 - **头像**（`user.userAvatar`）：预设头像的标识（`avatar_` 开头，图在前端），或用户自己传的头像 `/img/pub/avatar/…`。`ImageService.checkAvatar` 在新增用户、管理员改用户、自己改资料时检查：别人传的图、其他用途的图、外站地址都不认（「头像无效」），新增用户只能用预设头像；带域名或 `?` 的存成 `/img/…`。管理员删掉一张头像图时，用着它的用户 `userAvatar` 置空（前端显示默认头像）。
 - **管理员**：`GET /image/admin/overview`（总数、在用、下次清理会删的、还在保留期的、下次清理时间）、`GET /image/admin/cleanup/list`（最近 30 次）、`POST /image/admin/cleanup/run`（立即清理，已经在清理时返回 40000）、`POST /image/admin/delete`（按地址立刻删一张图，连引用一起，不等清理）、`GET /image/admin/limit/list` / `POST /image/admin/limit/update` / `POST /image/admin/limit/delete`（单独设了限额的人，带他们用了多少空间；设、恢复默认）。
 
+### 好友和聊天（`chat/`、`realtime/` + `FriendServiceImpl` / `ChatServiceImpl`，接口 `/friend/*`、`/chat/*`、`/realtime/stream`）
+
+前端对接见 `docs/frontend/chat.md`。
+
+- **表**（`V12__social.sql`）：`friend_request`（`pendingKey = from:to` 只在待处理时有值，唯一索引保证一对人同时只有一条待处理的申请）、`friendship`（一对好友两行，各自的备注）、`user_block`、`chat_conversation`（一对人一个，`userLow < userHigh` 唯一）、`chat_member`（每人自己的已读位置、删除到哪、隐藏、置顶、免打扰、`hasSent`、`greetTime`）、`chat_message`（雪花 id 即顺序；`senderId + clientId` 唯一，页面重发不存两条）；`user.messagePermission`（`all` / `friends`）。
+- **依赖方向**：`RelationService` 只读好友、黑名单、待处理的申请；`ChatService` 和 `FriendService` 都用它，`FriendService` 再调 `ChatService`（加系统提示、重置打招呼），不要反过来，否则循环依赖。
+- **陌生人规则**（`ChatRules`，纯逻辑）：按「我和对方在这个会话里发没发过消息」算状态（friend / open / waiting / request / new / blocked / gone）；不是好友时各能先发一条，对方回复后能接着聊；对方设了只收好友就不能先发；24 小时内先打招呼的人数有上限（`chat_member.greetTime`）。删好友、拉黑时 `resetGreetings` 清掉两边的 `hasSent`。
+- **好友**：申请不带附言；对方也申请过我就直接成为好友；过期 7 天、忽略后冷却 3 天（不告诉申请人）、24 小时内申请数有上限。通过时两边各插一行好友关系，在会话里加一条系统提示「你们已经是好友了」。删好友、拉黑不通知对方，聊天记录留着。删用户时 `FriendService.removeUser` 清掉他的好友、申请、黑名单和他那边的会话（别人的会话显示「已注销」）。
+- **消息**：最多 2000 字；`ChatRateLimiter` 每人每分钟 30 条（内存计数，单实例内有效，超了 `CHAT_RATE_LIMITED` 42910）；`SensitiveWordFilter`（Hutool DFA，词表 `resources/chat/sensitive-words.txt`）把命中的字换成 `*`；2 分钟内可撤回（清空正文）；`ChatMessage.content` 和 `ChatSendRequest.content` 不进日志。会话列表的状态、未读、最后一条按看的人一次算出（查询次数固定，`selectUnreadCounts` 一条 SQL 数全部会话的未读）。
+- **实时推送**（`RealtimeHub`）：`GET /realtime/stream` 用 `SseEmitter`，连接按用户记在内存里（每人最多 5 条，多了关掉最早的；30 分钟到时浏览器重连）；连上先发 `ready`，没登录发 `denied` 就结束。`publish` 在事务里调用时等提交后再推；发送和心跳（25 秒一行注释）都在虚拟线程上，慢连接不拖别人。推送只是提醒，页面收到 `ready` 后自己补拉，所以推丢了不丢数据。**只适用于单实例**：多实例要改成经 Redis 发布订阅转发。nginx 的 `/api/realtime/` 不缓冲、读超时 1 小时（前端仓库 `nginx.conf`）。
+- **找人**：`/friend/search` 只认完整账号；`/user/list/page/vo` 要登录，且不能按账号、第三方 id 查（账号不公开，免得被一个个试出来）。用户卡片 `/user/card` 带通过题数（`QuestionSubmitService.countSolvedByUsers`，只算题库里的题）和与我的关系，不含账号。
+
 ### AI 陪练（`ai/` + `companion/`）
 
 LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 API Key。前端对接见 `docs/frontend/ai-companion.md`。

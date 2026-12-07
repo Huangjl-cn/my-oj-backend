@@ -1,9 +1,11 @@
 package com.hjl.oj.model.dto.ai;
 
 import com.hjl.oj.ai.key.AiCredential;
+import com.hjl.oj.model.dto.chat.ChatSendRequest;
 import com.hjl.oj.model.dto.companion.CodeQuote;
 import com.hjl.oj.model.dto.companion.CodeSnapshot;
 import com.hjl.oj.model.dto.companion.CompanionChatRequest;
+import com.hjl.oj.model.entity.ChatMessage;
 import com.hjl.oj.model.entity.UserAiSetting;
 import org.junit.jupiter.api.Test;
 
@@ -54,5 +56,18 @@ class SensitiveToStringTest {
         assertFalse(request.toString().contains("secretQuote"));
         assertFalse(request.toString().contains("secretAlgorithm"));
         assertTrue(request.toString().contains("java"));
+    }
+
+    @Test
+    void chatMessagesStayOutOfTheLog() {
+        ChatSendRequest request = new ChatSendRequest();
+        request.setConversationId(3L);
+        request.setContent("只给好友看的话");
+        ChatMessage message = new ChatMessage();
+        message.setContent("只给好友看的话");
+
+        assertFalse(request.toString().contains("只给好友看的话"));
+        assertTrue(request.toString().contains("3"));
+        assertFalse(message.toString().contains("只给好友看的话"));
     }
 }

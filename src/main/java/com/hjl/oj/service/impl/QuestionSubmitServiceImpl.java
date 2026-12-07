@@ -48,9 +48,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -664,6 +666,18 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
                 .filter(row -> row.getAccepted() != null && row.getAccepted() > 0)
                 .map(QuestionProgressRow::getQuestionId)
                 .toList();
+    }
+
+    @Override
+    public Map<Long, Long> countSolvedByUsers(Collection<Long> userIds) {
+        Map<Long, Long> counts = new HashMap<>();
+        if (userIds == null || userIds.isEmpty()) {
+            return counts;
+        }
+        userIds.forEach(id -> counts.put(id, 0L));
+        this.baseMapper.selectSolvedCounts(JudgeResultEnum.ACCEPTED.getSqlFragment(), new HashSet<>(userIds))
+                .forEach(row -> counts.put(row.getUserId(), row.getSolved() == null ? 0L : row.getSolved()));
+        return counts;
     }
 
     /**

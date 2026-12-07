@@ -57,6 +57,10 @@ public class User implements Serializable {
      */
     private String userRole;
     /**
+     * 谁能给我发消息：all 所有人（陌生人可以先发一条）/ friends 只有好友（MessagePermissionEnum）
+     */
+    private String messagePermission;
+    /**
      * 创建时间
      */
     private Date createTime;

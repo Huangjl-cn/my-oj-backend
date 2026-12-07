@@ -19,8 +19,10 @@ import com.hjl.oj.model.vo.QuestionSubmitVO;
 import com.hjl.oj.model.vo.LearningStatsVO;
 import com.hjl.oj.model.vo.SubmitCalendarVO;
 
+import java.util.Collection;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 
 public interface QuestionSubmitService extends IService<QuestionSubmit> {
 
@@ -93,6 +95,11 @@ public interface QuestionSubmitService extends IService<QuestionSubmit> {
      * 用户已经通过的题目 id
      */
     List<Long> listSolvedQuestionIds(long userId);
+
+    /**
+     * 这些人各通过了几道题库里的题（已通过审核、没删的）；没通过的人是 0
+     */
+    Map<Long, Long> countSolvedByUsers(Collection<Long> userIds);
 
     /**
      * 当前用户的做题日历：最近 days 天每天的提交次数（7～366，超出范围按边界算），以及全部提交统计

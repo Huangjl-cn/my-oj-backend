@@ -13,11 +13,14 @@ import com.hjl.oj.exception.ThrowUtils;
 import com.hjl.oj.model.dto.user.*;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.ImagePurposeEnum;
+import com.hjl.oj.model.enums.MessagePermissionEnum;
 import com.hjl.oj.model.enums.UserRoleEnum;
 import com.hjl.oj.model.vo.AdminUserVO;
 import com.hjl.oj.model.vo.LoginUserVO;
+import com.hjl.oj.model.vo.UserCardVO;
 import com.hjl.oj.model.vo.UserRoleVO;
 import com.hjl.oj.model.vo.UserVO;
+import com.hjl.oj.service.FriendService;
 import com.hjl.oj.service.ImageRefService;
 import com.hjl.oj.service.ImageService;
 import com.hjl.oj.service.UserImageLimitService;
@@ -54,6 +57,9 @@ public class UserController {
 
     @Resource
     private UserImageLimitService userImageLimitService;
+
+    @Resource
+    private FriendService friendService;
 
     // region 登录相关
 
@@ -176,6 +182,8 @@ public class UserController {
         // 这个用户传的头像没人用了，过几天被清理；单独设的图片限额也不要了
         imageRefService.clearRefs(ImagePurposeEnum.AVATAR, deleteRequest.getId());
         userImageLimitService.removeLimit(deleteRequest.getId());
+        // 好友、申请、黑名单和他那边的会话（别人的会话和消息留着，显示「已注销」）
+        friendService.removeUser(deleteRequest.getId());
         return ResultUtils.success(b);
     }
 
@@ -236,6 +244,15 @@ public class UserController {
     }
 
     /**
+     * 用户卡片：点头像、名字时弹出，带通过题数和与我的关系（不含账号）
+     */
+    @GetMapping("/card")
+    public BaseResponse<UserCardVO> getUserCard(@RequestParam long id, HttpServletRequest request) {
+        ThrowUtils.throwIf(id <= 0, ErrorCode.PARAMS_ERROR);
+        return ResultUtils.success(friendService.getCard(id, userService.getLoginUser(request)));
+    }
+
+    /**
      * 分页获取用户列表（仅管理员）
      */
     @PostMapping("/list/page")
@@ -269,6 +286,11 @@ public class UserController {
         long size = userQueryRequest.getPageSize();
         // 限制爬虫
         ThrowUtils.throwIf(size > 20, ErrorCode.PARAMS_ERROR);
+        // 要登录；不能按账号和第三方 id 找人（账号不公开，免得被一个个试出来；按账号找人用 /friend/search）
+        userService.getLoginUser(request);
+        userQueryRequest.setUserAccount(null);
+        userQueryRequest.setUnionId(null);
+        userQueryRequest.setMpOpenId(null);
         Page<User> userPage = userService.page(new Page<>(current, size),
                 userService.getQueryWrapper(userQueryRequest));
         Page<UserVO> userVOPage = new Page<>(current, size, userPage.getTotal());
@@ -289,6 +311,9 @@ public class UserController {
             throw new BusinessException(ErrorCode.PARAMS_ERROR);
         }
         User loginUser = userService.getLoginUser(request);
+        String permission = userUpdateMyRequest.getMessagePermission();
+        ThrowUtils.throwIf(permission != null && !MessagePermissionEnum.isValid(permission), ErrorCode.PARAMS_ERROR,
+                "消息设置无效");
         User user = new User();
         BeanUtils.copyProperties(userUpdateMyRequest, user);
         user.setId(loginUser.getId());

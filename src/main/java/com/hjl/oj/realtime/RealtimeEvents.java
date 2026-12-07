@@ -1,0 +1,45 @@
+package com.hjl.oj.realtime;
+
+/**
+ * 推给浏览器的事件名（前端 services/realtime.ts 同名）
+ */
+public final class RealtimeEvents {
+
+    /**
+     * 连上了：页面重新拉一遍未读和会话，补上断线期间漏掉的
+     */
+    public static final String READY = "ready";
+
+    /**
+     * 没登录或被封号：页面不再重连
+     */
+    public static final String DENIED = "denied";
+
+    /**
+     * 新消息（发给双方，发的人的其他标签页也收到），data 是 ChatMessageVO
+     */
+    public static final String MESSAGE = "message";
+
+    /**
+     * 撤回，data 是 {conversationId, messageId}
+     */
+    public static final String RECALL = "recall";
+
+    /**
+     * 我在别的标签页读了，data 是 {conversationId, lastReadId}
+     */
+    public static final String READ = "read";
+
+    /**
+     * 我的会话设置变了（置顶、免打扰、删除），data 是 {conversationId}
+     */
+    public static final String CONVERSATION = "conversation";
+
+    /**
+     * 好友关系变了，data 是 {kind}：request 收到申请 / added 成了好友 / removed 删了好友 / blocked 拉黑或解除
+     */
+    public static final String FRIEND = "friend";
+
+    private RealtimeEvents() {
+    }
+}

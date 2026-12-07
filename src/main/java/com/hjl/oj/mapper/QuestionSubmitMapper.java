@@ -9,10 +9,12 @@ import com.hjl.oj.model.dto.questionsubmit.QuestionProgressRow;
 import com.hjl.oj.model.dto.questionsubmit.QuestionSubmitGroupRow;
 import com.hjl.oj.model.dto.questionsubmit.QuestionSubmitRankStatsRow;
 import com.hjl.oj.model.dto.questionsubmit.SubmitDayRow;
+import com.hjl.oj.model.dto.questionsubmit.UserSolvedCountRow;
 import com.hjl.oj.model.dto.questionsubmit.VerdictCountRow;
 import com.hjl.oj.model.entity.QuestionSubmit;
 import org.apache.ibatis.annotations.Param;
 
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -114,4 +116,10 @@ public interface QuestionSubmitMapper extends BaseMapper<QuestionSubmit> {
      * 用户判完的提交（成功判完和判题失败）按「状态 + 判题消息第一行」分组的次数
      */
     List<VerdictCountRow> selectUserVerdictCounts(@Param("userId") long userId);
+
+    /**
+     * 这些人各通过了几道题库里的题（已通过审核、没删的）；一道都没通过的人不返回
+     */
+    List<UserSolvedCountRow> selectSolvedCounts(@Param("acceptedSql") String acceptedSql,
+                                                @Param("userIds") Collection<Long> userIds);
 }
