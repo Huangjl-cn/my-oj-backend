@@ -159,4 +159,16 @@
         GROUP BY status, message
     </select>
 
+    <!-- 这些人各通过了几道题库里的题（已通过审核、没删的）；一道题都没通过的人不返回 -->
+    <select id="selectSolvedCounts" resultType="com.hjl.oj.model.dto.questionsubmit.UserSolvedCountRow">
+        SELECT userId, COUNT(DISTINCT questionId) AS solved
+        FROM question_submit
+        WHERE isDelete = 0
+          AND ${acceptedSql}
+          AND userId IN
+        <foreach collection="userIds" item="userId" open="(" separator="," close=")">#{userId}</foreach>
+          AND questionId IN (SELECT id FROM question WHERE isDelete = 0 AND reviewStatus = 1)
+        GROUP BY userId
+    </select>
+
 </mapper>

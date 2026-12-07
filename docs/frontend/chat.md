@@ -1,0 +1,110 @@
+# 好友和聊天前端对接说明
+
+好友、一对一聊天和实时推送。除了推送通道，返回格式与其他接口一致（`{code, data, message}`），都要登录；出错时的 `message` 可以直接显示。id 都是字符串（Long）。
+
+## 规则
+
+- **陌生人**：不是好友时，两个人各能先发一条文字；对方回复了（在这个会话里发过消息）就能接着聊。对方设了「只有好友」就不能先发。24 小时内最多给 20 个陌生人先打招呼。
+- **好友申请**：不带附言（要说的话在聊天里说）。对方也申请过我时，申请等于直接通过。申请 7 天不处理就过期；被忽略后 3 天内不能再向同一个人申请（不告诉申请人被忽略了）；24 小时内最多申请 20 次。
+- **删好友 / 拉黑**：都不通知对方。两边的好友关系和待处理的申请都去掉，聊天记录留着，回到陌生人「各能先发一条」的状态；拉黑后对方加不了我、发不了消息（对方看到「对方不接收你的消息」）。
+- **消息**：最多 2000 字，每人每分钟最多 30 条（超了返回 42910）；敏感词显示成 `*`。发出后 2 分钟内可以撤回，撤回后两边都只看到「撤回了一条消息」。
+- **删除会话**：只删我这边，之前的消息不再显示；对方再发消息时会话重新出现。
+
+## 推送通道
+
+```http
+GET /api/realtime/stream          # EventSource，带会话 Cookie
+```
+
+每个标签页一条连接。事件（`event:` 名，`data:` 是 JSON）：
+
+| 事件 | data | 页面要做的 |
+|---|---|---|
+| `ready` | `ok` | 刚连上（含断线重连后）：重新拉未读和会话，补上漏掉的消息 |
+| `denied` | 错误码，如 `40100` | 没登录或被封号：关掉 EventSource，不再重连 |
+| `message` | `ChatMessageVO` | 新消息（发给双方；发的人的其他标签页也会收到，按 `id` / `clientId` 去重） |
+| `recall` | `{conversationId, messageId}` | 那条消息变成「撤回了一条消息」 |
+| `read` | `{conversationId, lastReadId}` | 我在别的标签页读了：清掉这个会话的未读 |
+| `conversation` | `{conversationId}` | 我改了置顶、免打扰或删了会话：重新拉会话列表 |
+| `friend` | `{kind}` | `request` 收到申请 / `added` 成了好友 / `removed` 删了好友 / `blocked` 拉黑或解除 / `remark` 改了备注：重新拉好友、申请和会话 |
+
+- 推送只是提醒：数据先写库，推丢了不丢数据。连上就有 `ready`，以它为准重新拉一遍。
+- 后端每 25 秒发一行心跳注释，一条连接最长 30 分钟，到时浏览器自己重连。每人最多 5 条连接，多了关掉最早的。
+- 线上 nginx 的 `/api/realtime/` 不缓冲、读超时 1 小时。连接记在后端内存里，只适用于单实例部署。
+
+## 会话
+
+```http
+GET  /api/chat/conversation/list                 # 置顶的在前，其余按最后一条消息的时间（最多 200 个）
+GET  /api/chat/conversation/get?id=
+POST /api/chat/conversation/open   {"userId": "2"}            # 没有就建一个；对方在我发消息前看不到
+POST /api/chat/conversation/update {"conversationId": "10", "pinned": true, "muted": false}   # 为空的项不改
+POST /api/chat/conversation/delete {"id": "10"}
+```
+
+`ConversationVO`（按看的人算）：
+
+```json
+{
+  "id": "10",
+  "peer": { "id": "2", "userName": "小明", "userAvatar": "avatar_…", "userProfile": "…", "userRole": "user" },
+  "remark": "老同学",
+  "state": "friend",
+  "pinned": false, "muted": false,
+  "unread": 3, "lastReadId": "…",
+  "lastMessage": { "…": "ChatMessageVO" },
+  "lastMessageTime": "2026-12-07T10:00:00.000+08:00",
+  "requestId": null, "requestSent": false
+}
+```
+
+- `state`：`friend` 好友 / `open` 不是好友、两边都发过 / `waiting` 我发了一条，等对方回（不能再发）/ `request` 对方先发的、我还没回（放进「陌生人消息」）/ `new` 都没发过 / `blocked` 我拉黑了对方 / `gone` 对方账号已删除（`peer` 为空）。
+- `requestId`：对方发给我的待处理好友申请（顶部显示「通过 / 忽略」）；`requestSent`：我已经申请、对方还没处理。
+- `lastMessage` 为空：还没有消息，或删除会话前的消息。`lastMessageTime` 没有消息时是会话创建时间。
+
+## 消息
+
+```http
+GET  /api/chat/message/list?conversationId=&beforeId=&afterId=&limit=   # 都按时间正序；limit 默认 30，最多 50
+POST /api/chat/message/send   {"conversationId": "10", "content": "你好", "clientId": "c-…"}
+POST /api/chat/message/recall {"messageId": "…"}
+POST /api/chat/read           {"conversationId": "10", "messageId": "…"}   # 读到这条（只往后挪）
+GET  /api/chat/unread
+```
+
+- 往上翻传 `beforeId`（当前最早一条的 id）；补拉传 `afterId`（当前最后一条的 id）。
+- `clientId`：页面生成（最长 64），失败重发时带同一个，后端不会存两条。
+- `ChatMessageVO`：`id`（按 id 排就是发送顺序）、`conversationId`、`senderId`、`type`（`text` / `system`，系统提示如「你们已经是好友了」显示在中间）、`content`（撤回后为空）、`recalled`、`clientId`、`createTime`。
+- 发送被拒的 `message`：「对方回复前只能发一条」「对方只接收好友的消息」「今天打招呼的人太多了，明天再来」「对方不接收你的消息」「你已拉黑对方」「对方的账号已注销」。
+
+`/chat/unread`（侧栏红点）：
+
+```json
+{ "messages": 3, "quiet": true, "strangers": 1, "friendRequests": 2 }
+```
+
+数字 = `messages + friendRequests`（`messages` 不含免打扰和陌生人消息）；为 0 但 `quiet` 时只亮小圆点。
+
+## 好友
+
+```http
+POST /api/friend/request/send   {"userId": "2"}        # 返回 "sent" 或 "friends"
+GET  /api/friend/request/list                          # 别人发给我的待处理申请：[{id, user: ChatUserVO, createTime}]
+POST /api/friend/request/handle {"requestId": "7", "accept": true}
+GET  /api/friend/list                                  # [{userId, userName, userAvatar, userProfile, remark, solvedCount, createTime}]，按显示名排
+POST /api/friend/remark   {"userId": "2", "remark": "老同学"}   # 最多 20 个字，空就去掉
+POST /api/friend/delete   {"userId": "2"}
+POST /api/friend/block    {"userId": "2"}
+POST /api/friend/unblock  {"userId": "2"}
+GET  /api/friend/block/list                            # [ChatUserVO]
+GET  /api/friend/search?account=xiaoming               # 按完整账号找人，没找到 data 为空
+GET  /api/user/card?id=2                               # 用户卡片
+```
+
+`UserCardVO`：`id`、`userName`、`userAvatar`、`userProfile`、`userRole`、`solvedCount`（通过的题库题数）、`self`、`friend`、`remark`、`blocked`（我拉黑了他）、`requestSent`、`requestId`。不含账号。
+
+## 设置
+
+「谁能给我发消息」随 `/api/user/update/my` 改：`{"messagePermission": "friends"}`（`all` 所有人 / `friends` 只有好友），`/api/user/get/login` 返回当前值。
+
+`/api/user/list/page/vo` 现在要登录，也不能再按账号、第三方 id 查（按账号找人用 `/friend/search`）。

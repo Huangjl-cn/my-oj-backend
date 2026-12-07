@@ -38,6 +38,11 @@ public class LoginUserVO implements Serializable {
      * 用户角色：user/admin/ban
      */
     private String userRole;
+
+    /**
+     * 谁能给我发消息：all 所有人 / friends 只有好友
+     */
+    private String messagePermission;
     /**
      * 创建时间
      */

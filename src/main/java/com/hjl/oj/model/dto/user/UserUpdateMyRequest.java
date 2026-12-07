@@ -25,4 +25,9 @@ public class UserUpdateMyRequest implements Serializable {
      * 简介
      */
     private String userProfile;
+
+    /**
+     * 谁能给我发消息：all 所有人 / friends 只有好友；为空不改
+     */
+    private String messagePermission;
 }

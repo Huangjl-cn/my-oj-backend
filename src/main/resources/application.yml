@@ -121,3 +121,26 @@ image:
     batch-size: 500
     # 每天 4:30
     cron: "0 30 4 * * *"
+# 好友和聊天（chat/ 包，规则见 AGENTS.md「好友和聊天」，前端对接见 docs/frontend/chat.md）
+chat:
+  # 一条消息最多多少个字
+  max-message-length: 2000
+  # 每人每分钟最多发几条（单实例内存计数）
+  messages-per-minute: 30
+  # 不是好友时，每人 24 小时内最多给几个人先打招呼
+  greetings-per-day: 20
+  # 每人 24 小时内最多发几次好友申请
+  friend-requests-per-day: 20
+  # 好友申请几天没处理就过期；被忽略后几天内不能再向同一个人申请
+  request-expire-days: 7
+  request-cooldown-days: 3
+  # 发出后多少秒内可以撤回
+  recall-seconds: 120
+# 实时推送（realtime/ 包，GET /realtime/stream）。连接记在内存里，只适用于单实例部署
+realtime:
+  # 心跳间隔（秒），要比 nginx 的读超时（/api/realtime/ 是 1 小时）短得多
+  heartbeat-seconds: 25
+  # 一条连接最长多少分钟，到时浏览器自己重连
+  connection-timeout-minutes: 30
+  # 每人最多几条连接（每个标签页一条），多了关掉最早的
+  max-connections-per-user: 5

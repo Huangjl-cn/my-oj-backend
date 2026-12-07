@@ -1,0 +1,464 @@
+package com.hjl.oj.service.impl;
+
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.hjl.oj.chat.ChatProperties;
+import com.hjl.oj.chat.ChatRateLimiter;
+import com.hjl.oj.chat.SensitiveWordFilter;
+import com.hjl.oj.common.ErrorCode;
+import com.hjl.oj.exception.BusinessException;
+import com.hjl.oj.mapper.ChatConversationMapper;
+import com.hjl.oj.mapper.ChatMemberMapper;
+import com.hjl.oj.mapper.ChatMessageMapper;
+import com.hjl.oj.model.dto.chat.ChatSendRequest;
+import com.hjl.oj.model.dto.chat.ConversationUnreadRow;
+import com.hjl.oj.model.entity.ChatConversation;
+import com.hjl.oj.model.entity.ChatMember;
+import com.hjl.oj.model.entity.ChatMessage;
+import com.hjl.oj.model.entity.Friendship;
+import com.hjl.oj.model.entity.User;
+import com.hjl.oj.model.vo.ChatMessageVO;
+import com.hjl.oj.model.vo.ChatUnreadVO;
+import com.hjl.oj.realtime.RealtimeEvents;
+import com.hjl.oj.realtime.RealtimeHub;
+import com.hjl.oj.service.RelationService;
+import com.hjl.oj.service.UserService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class ChatServiceImplTest {
+
+    private static final long ME = 1L;
+
+    private static final long PEER = 2L;
+
+    private static final long CONVERSATION = 10L;
+
+    private final ChatConversationMapper conversationMapper = mock(ChatConversationMapper.class);
+
+    private final ChatMemberMapper memberMapper = mock(ChatMemberMapper.class);
+
+    private final ChatMessageMapper messageMapper = mock(ChatMessageMapper.class);
+
+    private final RelationService relationService = mock(RelationService.class);
+
+    private final UserService userService = mock(UserService.class);
+
+    private final RealtimeHub realtimeHub = mock(RealtimeHub.class);
+
+    private final SensitiveWordFilter filter = mock(SensitiveWordFilter.class);
+
+    private final ChatProperties properties = new ChatProperties();
+
+    private final List<ChatMember> members = new ArrayList<>();
+
+    private final User me = user(ME);
+
+    private final User peer = user(PEER);
+
+    private ChatMember mine;
+
+    private ChatMember theirs;
+
+    private ChatServiceImpl service;
+
+    @BeforeEach
+    void setUp() {
+        service = new ChatServiceImpl();
+        ReflectionTestUtils.setField(service, "conversationMapper", conversationMapper);
+        ReflectionTestUtils.setField(service, "memberMapper", memberMapper);
+        ReflectionTestUtils.setField(service, "messageMapper", messageMapper);
+        ReflectionTestUtils.setField(service, "relationService", relationService);
+        ReflectionTestUtils.setField(service, "userService", userService);
+        ReflectionTestUtils.setField(service, "realtimeHub", realtimeHub);
+        ReflectionTestUtils.setField(service, "rateLimiter", new ChatRateLimiter());
+        ReflectionTestUtils.setField(service, "sensitiveWordFilter", filter);
+        ReflectionTestUtils.setField(service, "chatProperties", properties);
+
+        mine = member(100L, CONVERSATION, ME, PEER);
+        theirs = member(200L, CONVERSATION, PEER, ME);
+        theirs.setHidden(1);
+        members.add(mine);
+        members.add(theirs);
+        when(memberMapper.selectOne(any())).thenAnswer(call -> findMember(call.getArgument(0)));
+        when(memberMapper.selectCount(any())).thenReturn(0L);
+        when(userService.getById(PEER)).thenReturn(peer);
+        when(filter.mask(any())).thenAnswer(call -> call.getArgument(0));
+        when(messageMapper.insert(any(ChatMessage.class))).thenAnswer(call -> {
+            ((ChatMessage) call.getArgument(0)).setId(500L);
+            return 1;
+        });
+    }
+
+    // region 陌生人规则
+
+    @Test
+    void theFirstMessageToAStrangerIsAGreeting() {
+        ChatMessageVO sent = service.sendMessage(send("你好"), me);
+
+        assertEquals(500L, sent.getId());
+        assertEquals("你好", sent.getContent());
+        Map<String, Object> mineSet = memberUpdate(100L);
+        assertEquals(1, mineSet.get("hasSent"));
+        assertEquals(500L, mineSet.get("lastReadId"));
+        assertNotNull(mineSet.get("greetTime"));
+        // 对方那边的会话出现在列表里
+        assertEquals(0, memberUpdate(200L).get("hidden"));
+        verify(realtimeHub).publish(eq(List.of(ME, PEER)), eq(RealtimeEvents.MESSAGE), any());
+    }
+
+    @Test
+    void aSecondMessageWaitsForTheReply() {
+        mine.setHasSent(1);
+
+        BusinessException error = assertThrows(BusinessException.class, () -> service.sendMessage(send("在吗"), me));
+
+        assertEquals("对方回复前只能发一条", error.getMessage());
+        verify(messageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    @Test
+    void replyingToAStrangerOpensTheChat() {
+        theirs.setHasSent(1);
+
+        service.sendMessage(send("你好呀"), me);
+
+        assertFalse(memberUpdate(100L).containsKey("greetTime"));
+    }
+
+    @Test
+    void friendsOnlyPeopleRefuseStrangers() {
+        peer.setMessagePermission("friends");
+
+        BusinessException error = assertThrows(BusinessException.class, () -> service.sendMessage(send("hi"), me));
+
+        assertEquals("对方只接收好友的消息", error.getMessage());
+    }
+
+    @Test
+    void greetingsPerDayAreLimited() {
+        when(memberMapper.selectCount(any())).thenReturn(20L);
+
+        BusinessException error = assertThrows(BusinessException.class, () -> service.sendMessage(send("hi"), me));
+
+        assertEquals("今天打招呼的人太多了，明天再来", error.getMessage());
+    }
+
+    @Test
+    void someoneWhoBlockedMeDoesNotGetMessages() {
+        when(relationService.isFriend(ME, PEER)).thenReturn(true);
+        when(relationService.hasBlocked(PEER, ME)).thenReturn(true);
+
+        BusinessException error = assertThrows(BusinessException.class, () -> service.sendMessage(send("hi"), me));
+
+        assertEquals("对方不接收你的消息", error.getMessage());
+    }
+
+    @Test
+    void aDeletedAccountGetsNothing() {
+        when(userService.getById(PEER)).thenReturn(null);
+
+        BusinessException error = assertThrows(BusinessException.class, () -> service.sendMessage(send("hi"), me));
+
+        assertEquals("对方的账号已注销", error.getMessage());
+    }
+
+    // endregion
+
+    // region 发送
+
+    @Test
+    void friendsChatFreelyUpToTheRateLimit() {
+        when(relationService.isFriend(ME, PEER)).thenReturn(true);
+        properties.setMessagesPerMinute(2);
+
+        service.sendMessage(send("1"), me);
+        service.sendMessage(send("2"), me);
+        BusinessException error = assertThrows(BusinessException.class, () -> service.sendMessage(send("3"), me));
+
+        assertEquals(ErrorCode.CHAT_RATE_LIMITED.getCode(), error.getCode());
+    }
+
+    @Test
+    void aRetryWithTheSameClientIdReturnsTheSavedMessage() {
+        ChatMessage saved = message(400L, ME, "你好");
+        saved.setClientId("c-1");
+        when(messageMapper.selectOne(any())).thenReturn(saved);
+        ChatSendRequest request = send("你好");
+        request.setClientId("c-1");
+
+        ChatMessageVO result = service.sendMessage(request, me);
+
+        assertEquals(400L, result.getId());
+        verify(messageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    @Test
+    void sensitiveWordsAreMasked() {
+        when(filter.mask("来玩博彩")).thenReturn("来玩**");
+
+        assertEquals("来玩**", service.sendMessage(send("来玩博彩"), me).getContent());
+    }
+
+    @Test
+    void emptyAndTooLongMessagesAreRefused() {
+        assertThrows(BusinessException.class, () -> service.sendMessage(send("  "), me));
+        properties.setMaxMessageLength(5);
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.sendMessage(send("123456"), me));
+        assertEquals("一条消息最多 5 字", error.getMessage());
+    }
+
+    @Test
+    void onlyMembersCanSend() {
+        ChatSendRequest request = send("hi");
+        request.setConversationId(99L);
+
+        BusinessException error = assertThrows(BusinessException.class, () -> service.sendMessage(request, me));
+
+        assertEquals(ErrorCode.NOT_FOUND_ERROR.getCode(), error.getCode());
+    }
+
+    // endregion
+
+    // region 撤回、已读
+
+    @Test
+    void aFreshMessageCanBeRecalled() {
+        when(messageMapper.selectById(400L)).thenReturn(message(400L, ME, "发错了"));
+
+        assertTrue(service.recallMessage(400L, me));
+
+        Wrapper<ChatMessage> update = messageUpdate();
+        assertEquals(1, WrapperConditions.sets(update).get("recalled"));
+        assertEquals("", WrapperConditions.sets(update).get("content"));
+        verify(realtimeHub).publish(eq(List.of(ME, PEER)), eq(RealtimeEvents.RECALL), any());
+    }
+
+    @Test
+    void anOldMessageCannotBeRecalled() {
+        ChatMessage old = message(400L, ME, "很久以前");
+        old.setCreateTime(new Date(System.currentTimeMillis() - 3 * 60_000));
+        when(messageMapper.selectById(400L)).thenReturn(old);
+
+        BusinessException error = assertThrows(BusinessException.class, () -> service.recallMessage(400L, me));
+
+        assertEquals("超过 2 分钟，不能撤回", error.getMessage());
+    }
+
+    @Test
+    void someoneElsesMessageCannotBeRecalled() {
+        when(messageMapper.selectById(400L)).thenReturn(message(400L, PEER, "他的"));
+
+        assertThrows(BusinessException.class, () -> service.recallMessage(400L, me));
+    }
+
+    @Test
+    void recalledMessagesHideTheirText() {
+        ChatMessage recalled = message(400L, ME, "");
+        recalled.setRecalled(1);
+
+        ChatMessageVO vo = ChatServiceImpl.toMessageVO(recalled);
+
+        assertTrue(vo.getRecalled());
+        assertNull(vo.getContent());
+    }
+
+    @Test
+    void readingMovesForwardAndTellsMyOtherTabs() {
+        mine.setLastReadId(300L);
+        when(memberMapper.update(any(), any())).thenReturn(1);
+
+        service.markRead(CONVERSATION, 200L, me);
+        verify(realtimeHub, never()).publish(any(), eq(RealtimeEvents.READ), any());
+
+        service.markRead(CONVERSATION, 400L, me);
+        verify(realtimeHub).publish(eq(List.of(ME)), eq(RealtimeEvents.READ), any());
+    }
+
+    // endregion
+
+    // region 会话
+
+    @Test
+    void deletingAConversationHidesItsHistoryForMeOnly() {
+        ChatConversation conversation = conversation(CONVERSATION, 450L);
+        when(conversationMapper.selectById(CONVERSATION)).thenReturn(conversation);
+
+        service.deleteConversation(CONVERSATION, me);
+
+        Map<String, Object> set = memberUpdate(100L);
+        assertEquals(1, set.get("hidden"));
+        assertEquals(450L, set.get("clearedId"));
+        assertEquals(450L, set.get("lastReadId"));
+    }
+
+    @Test
+    void openingAChatKeepsItHiddenFromThePeerUntilAMessage() {
+        members.clear();
+        when(conversationMapper.insert(any(ChatConversation.class))).thenAnswer(call -> {
+            ((ChatConversation) call.getArgument(0)).setId(CONVERSATION);
+            return 1;
+        });
+        List<ChatMember> inserted = new ArrayList<>();
+        when(memberMapper.insert(any(ChatMember.class))).thenAnswer(call -> {
+            inserted.add(call.getArgument(0));
+            return 1;
+        });
+        when(conversationMapper.selectByIds(anyCollection())).thenReturn(List.of(conversation(CONVERSATION, null)));
+        when(userService.listByIds(anyCollection())).thenReturn(List.of(peer));
+
+        String state = service.openConversation(PEER, me).getState();
+
+        assertEquals("new", state);
+        assertEquals(2, inserted.size());
+        assertEquals(0, inserted.get(0).getHidden());
+        assertEquals(1, inserted.get(1).getHidden());
+        assertEquals(PEER, inserted.get(1).getUserId());
+    }
+
+    @Test
+    void unreadCountsFriendsAndKeepsMutedAndStrangersQuiet() {
+        ChatMember friendChat = member(101L, 11L, ME, 3L);
+        ChatMember mutedChat = member(102L, 12L, ME, 4L);
+        mutedChat.setMuted(1);
+        ChatMember strangerChat = member(103L, 13L, ME, 5L);
+        ChatMember strangerSide = member(203L, 13L, 5L, ME);
+        strangerSide.setHasSent(1);
+        when(memberMapper.selectList(any())).thenAnswer(call -> {
+            Map<String, Object> eqs = WrapperConditions.eqs(call.getArgument(0));
+            return eqs.containsKey("hidden") ? List.of(friendChat, mutedChat, strangerChat) : List.of(strangerSide);
+        });
+        when(conversationMapper.selectByIds(anyCollection())).thenReturn(List.of(
+                conversation(11L, null), conversation(12L, null), conversation(13L, null)));
+        when(userService.listByIds(anyCollection())).thenReturn(List.of(user(3L), user(4L), user(5L)));
+        Map<Long, Friendship> friends = new HashMap<>();
+        friends.put(3L, new Friendship());
+        friends.put(4L, new Friendship());
+        when(relationService.friendships(eq(ME), anyCollection())).thenReturn(friends);
+        when(messageMapper.selectUnreadCounts(anyLong(), anyCollection())).thenReturn(List.of(
+                unread(11L, 3), unread(12L, 2), unread(13L, 1)));
+        when(relationService.countPendingTo(ME)).thenReturn(2L);
+
+        ChatUnreadVO unread = service.getUnread(me);
+
+        assertEquals(3, unread.getMessages());
+        assertTrue(unread.getQuiet());
+        assertEquals(1, unread.getStrangers());
+        assertEquals(2, unread.getFriendRequests());
+    }
+
+    // endregion
+
+    private Map<String, Object> memberUpdate(long memberId) {
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Wrapper<ChatMember>> captor = ArgumentCaptor.forClass(Wrapper.class);
+        verify(memberMapper, org.mockito.Mockito.atLeastOnce()).update(any(), captor.capture());
+        Map<String, Object> merged = new HashMap<>();
+        for (Wrapper<ChatMember> wrapper : captor.getAllValues()) {
+            if (Objects.equals(WrapperConditions.eqs(wrapper).get("id"), memberId)) {
+                merged.putAll(WrapperConditions.sets(wrapper));
+            }
+        }
+        return merged;
+    }
+
+    private Wrapper<ChatMessage> messageUpdate() {
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Wrapper<ChatMessage>> captor = ArgumentCaptor.forClass(Wrapper.class);
+        verify(messageMapper).update(any(), captor.capture());
+        return captor.getValue();
+    }
+
+    private ChatMember findMember(Wrapper<?> wrapper) {
+        Map<String, Object> eqs = WrapperConditions.eqs(wrapper);
+        return members.stream()
+                .filter(m -> Objects.equals(m.getConversationId(), eqs.get("conversationId"))
+                        && Objects.equals(m.getUserId(), eqs.get("userId")))
+                .findFirst()
+                .orElse(null);
+    }
+
+    private static ChatSendRequest send(String content) {
+        ChatSendRequest request = new ChatSendRequest();
+        request.setConversationId(CONVERSATION);
+        request.setContent(content);
+        return request;
+    }
+
+    private static ChatMember member(long id, long conversationId, long userId, long peerId) {
+        ChatMember member = new ChatMember();
+        member.setId(id);
+        member.setConversationId(conversationId);
+        member.setUserId(userId);
+        member.setPeerId(peerId);
+        member.setLastReadId(0L);
+        member.setClearedId(0L);
+        member.setHidden(0);
+        member.setPinned(0);
+        member.setMuted(0);
+        member.setHasSent(0);
+        return member;
+    }
+
+    private static ChatConversation conversation(long id, Long lastMessageId) {
+        ChatConversation conversation = new ChatConversation();
+        conversation.setId(id);
+        conversation.setUserLow(ME);
+        conversation.setUserHigh(PEER);
+        conversation.setLastMessageId(lastMessageId);
+        conversation.setCreateTime(new Date());
+        return conversation;
+    }
+
+    private static ChatMessage message(long id, long senderId, String content) {
+        ChatMessage message = new ChatMessage();
+        message.setId(id);
+        message.setConversationId(CONVERSATION);
+        message.setSenderId(senderId);
+        message.setType("text");
+        message.setContent(content);
+        message.setRecalled(0);
+        message.setCreateTime(new Date());
+        return message;
+    }
+
+    private static ConversationUnreadRow unread(long conversationId, long count) {
+        ConversationUnreadRow row = new ConversationUnreadRow();
+        row.setConversationId(conversationId);
+        row.setUnread(count);
+        return row;
+    }
+
+    private static User user(long id) {
+        User user = new User();
+        user.setId(id);
+        user.setUserName("用户" + id);
+        user.setUserRole("user");
+        user.setMessagePermission("all");
+        return user;
+    }
+}
