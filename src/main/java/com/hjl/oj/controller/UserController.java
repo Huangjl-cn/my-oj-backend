@@ -20,6 +20,7 @@ import com.hjl.oj.model.vo.UserRoleVO;
 import com.hjl.oj.model.vo.UserVO;
 import com.hjl.oj.service.ImageRefService;
 import com.hjl.oj.service.ImageService;
+import com.hjl.oj.service.UserImageLimitService;
 import com.hjl.oj.service.UserService;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
@@ -50,6 +51,9 @@ public class UserController {
 
     @Resource
     private ImageRefService imageRefService;
+
+    @Resource
+    private UserImageLimitService userImageLimitService;
 
     // region 登录相关
 
@@ -169,8 +173,9 @@ public class UserController {
             throw new BusinessException(ErrorCode.OPERATION_ERROR, "不能删除当前登录用户");
         }
         boolean b = userService.removeById(deleteRequest.getId());
-        // 这个用户传的头像没人用了，过几天被清理
+        // 这个用户传的头像没人用了，过几天被清理；单独设的图片限额也不要了
         imageRefService.clearRefs(ImagePurposeEnum.AVATAR, deleteRequest.getId());
+        userImageLimitService.removeLimit(deleteRequest.getId());
         return ResultUtils.success(b);
     }
 

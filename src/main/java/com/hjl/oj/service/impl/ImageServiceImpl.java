@@ -20,16 +20,18 @@ import com.hjl.oj.model.entity.ImageRef;
 import com.hjl.oj.model.entity.Note;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.User;
+import com.hjl.oj.model.entity.UserImageLimit;
 import com.hjl.oj.model.enums.ImagePurposeEnum;
 import com.hjl.oj.model.vo.ImageCleanupRunVO;
 import com.hjl.oj.model.vo.ImageOverviewVO;
 import com.hjl.oj.model.vo.ImageUploadVO;
 import com.hjl.oj.model.vo.ImageUsageVO;
+import com.hjl.oj.model.vo.UserImageLimitVO;
 import com.hjl.oj.service.ImageRefService;
 import com.hjl.oj.service.ImageService;
 import com.hjl.oj.service.NoteService;
 import com.hjl.oj.service.QuestionService;
-import com.hjl.oj.service.SystemSettingService;
+import com.hjl.oj.service.UserImageLimitService;
 import com.hjl.oj.service.UserService;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
@@ -103,7 +105,7 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
     private ImageProperties imageProperties;
 
     @Resource
-    private SystemSettingService systemSettingService;
+    private UserImageLimitService userImageLimitService;
 
     @Resource
     private ImageRefService imageRefService;
@@ -188,10 +190,11 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
     }
 
     /**
-     * 普通用户的限额：单张大小、每天张数、空间（只算正在用着的图）。0 张或 0 空间表示不让传
+     * 普通用户的限额（默认限额，单独设过的项用他自己的）：单张大小、每天张数、空间（只算正在用着的图）。
+     * 0 张或 0 空间表示不让传
      */
     private void checkLimits(long userId, long size, boolean gif) {
-        ImageLimits limits = systemSettingService.getImageLimits();
+        ImageLimits limits = userImageLimitService.getLimits(userId);
         if (limits.getDailyCount() <= 0 || limits.getQuotaBytes() <= 0) {
             throw new BusinessException(ErrorCode.IMAGE_LIMIT_ERROR, "图片上传已关闭");
         }
@@ -214,7 +217,6 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
     @Override
     public ImageUsageVO getUsage(User user) {
         boolean admin = userService.isAdmin(user);
-        ImageLimits limits = systemSettingService.getImageLimits();
         ImageUsageVO vo = new ImageUsageVO();
         vo.setUnlimited(admin);
         vo.setUsedBytes(usedBytes(user.getId()));
@@ -224,6 +226,7 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
             vo.setMaxBytes(imageProperties.getHardMaxBytes());
             vo.setGifMaxBytes(imageProperties.getHardMaxBytes());
         } else {
+            ImageLimits limits = userImageLimitService.getLimits(user.getId());
             vo.setQuotaBytes(limits.getQuotaBytes());
             vo.setDailyCount(limits.getDailyCount());
             vo.setMaxBytes(limits.getMaxBytes());
@@ -509,6 +512,39 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
             vo.setMessage(run.getMessage());
             vo.setStartTime(run.getStartTime());
             vo.setEndTime(run.getEndTime());
+            list.add(vo);
+        }
+        return list;
+    }
+
+    @Override
+    public List<UserImageLimitVO> listUserLimits() {
+        List<UserImageLimit> rows = userImageLimitService.list(new QueryWrapper<UserImageLimit>()
+                .orderByDesc("updateTime"));
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, User> users = userService.listByIds(rows.stream().map(UserImageLimit::getUserId).toList())
+                .stream()
+                .collect(Collectors.toMap(User::getId, user -> user, (a, b) -> a));
+        List<UserImageLimitVO> list = new ArrayList<>(rows.size());
+        for (UserImageLimit row : rows) {
+            User user = users.get(row.getUserId());
+            if (user == null) {
+                // 用户已经删了
+                continue;
+            }
+            UserImageLimitVO vo = new UserImageLimitVO();
+            vo.setUserId(user.getId());
+            vo.setUserName(user.getUserName());
+            vo.setUserAccount(user.getUserAccount());
+            vo.setUserAvatar(user.getUserAvatar());
+            vo.setMaxBytes(row.getMaxBytes());
+            vo.setGifMaxBytes(row.getGifMaxBytes());
+            vo.setDailyCount(row.getDailyCount());
+            vo.setQuotaBytes(row.getQuotaBytes());
+            vo.setUsedBytes(usedBytes(user.getId()));
+            vo.setUpdateTime(row.getUpdateTime());
             list.add(vo);
         }
         return list;

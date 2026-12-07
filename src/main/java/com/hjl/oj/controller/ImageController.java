@@ -2,6 +2,7 @@ package com.hjl.oj.controller;
 
 import com.hjl.oj.annotation.AuthCheck;
 import com.hjl.oj.common.BaseResponse;
+import com.hjl.oj.common.DeleteRequest;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.common.ResultUtils;
 import com.hjl.oj.constant.UserConstant;
@@ -11,13 +12,16 @@ import com.hjl.oj.image.ImageFile;
 import com.hjl.oj.image.ImageKeys;
 import com.hjl.oj.image.ImageProperties;
 import com.hjl.oj.model.dto.image.ImageDeleteRequest;
+import com.hjl.oj.model.dto.image.UserImageLimitRequest;
 import com.hjl.oj.model.entity.ImageCleanupRun;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.vo.ImageCleanupRunVO;
 import com.hjl.oj.model.vo.ImageOverviewVO;
 import com.hjl.oj.model.vo.ImageUploadVO;
 import com.hjl.oj.model.vo.ImageUsageVO;
+import com.hjl.oj.model.vo.UserImageLimitVO;
 import com.hjl.oj.service.ImageService;
+import com.hjl.oj.service.UserImageLimitService;
 import com.hjl.oj.service.UserService;
 import io.swagger.v3.oas.annotations.Hidden;
 import jakarta.annotation.Resource;
@@ -60,6 +64,9 @@ public class ImageController {
 
     @Resource
     private ImageCleanupRunner cleanupRunner;
+
+    @Resource
+    private UserImageLimitService userImageLimitService;
 
     /**
      * 上传一张图（要登录）。purpose：question 题面、题解 / note 笔记。返回的地址直接写进 Markdown
@@ -117,6 +124,36 @@ public class ImageController {
         ThrowUtils.throwIf(!cleanupRunner.start(ImageCleanupRun.MANUAL, admin.getId()), ErrorCode.PARAMS_ERROR,
                 "正在清理中");
         return ResultUtils.success(true);
+    }
+
+    /**
+     * 单独设了上传限额的人，最近改的在前
+     */
+    @GetMapping("/admin/limit/list")
+    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
+    public BaseResponse<List<UserImageLimitVO>> listUserLimits() {
+        return ResultUtils.success(imageService.listUserLimits());
+    }
+
+    /**
+     * 给某个人单独设上传限额：为空的项用默认限额，全部为空等于恢复默认。不能给管理员设
+     */
+    @PostMapping("/admin/limit/update")
+    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
+    public BaseResponse<Boolean> updateUserLimit(@RequestBody UserImageLimitRequest limitRequest,
+                                                 HttpServletRequest request) {
+        return ResultUtils.success(userImageLimitService.saveLimit(limitRequest, userService.getLoginUser(request)));
+    }
+
+    /**
+     * 某个人恢复默认限额（id 是用户 id）
+     */
+    @PostMapping("/admin/limit/delete")
+    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
+    public BaseResponse<Boolean> deleteUserLimit(@RequestBody DeleteRequest deleteRequest) {
+        ThrowUtils.throwIf(deleteRequest == null || deleteRequest.getId() == null || deleteRequest.getId() <= 0,
+                ErrorCode.PARAMS_ERROR);
+        return ResultUtils.success(userImageLimitService.removeLimit(deleteRequest.getId()));
     }
 
     /**

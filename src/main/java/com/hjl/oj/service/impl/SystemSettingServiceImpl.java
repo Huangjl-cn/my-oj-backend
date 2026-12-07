@@ -3,7 +3,6 @@ package com.hjl.oj.service.impl;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.hjl.oj.common.ErrorCode;
-import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.exception.ThrowUtils;
 import com.hjl.oj.image.ImageProperties;
 import com.hjl.oj.mapper.SystemSettingMapper;
@@ -22,12 +21,6 @@ import org.springframework.stereotype.Service;
 @Service
 public class SystemSettingServiceImpl extends ServiceImpl<SystemSettingMapper, SystemSetting>
         implements SystemSettingService {
-
-    static final long MIN_IMAGE_BYTES = 100L * 1024;
-
-    static final int MAX_DAILY_COUNT = 10_000;
-
-    static final long MAX_QUOTA_BYTES = 100L * 1024 * 1024 * 1024;
 
     @Resource
     private ImageProperties imageProperties;
@@ -59,11 +52,7 @@ public class SystemSettingServiceImpl extends ServiceImpl<SystemSettingMapper, S
         ThrowUtils.throwIf(request == null, ErrorCode.PARAMS_ERROR);
         ImageLimits next = getImageLimits();
         merge(next, request);
-        long hardMax = imageProperties.getHardMaxBytes();
-        checkRange(next.getMaxBytes(), MIN_IMAGE_BYTES, hardMax, "单张图片上限");
-        checkRange(next.getGifMaxBytes(), MIN_IMAGE_BYTES, hardMax, "单张 GIF 上限");
-        checkRange(next.getDailyCount(), 0, MAX_DAILY_COUNT, "每天张数");
-        checkRange(next.getQuotaBytes(), 0, MAX_QUOTA_BYTES, "图片空间");
+        ImageLimitRules.check(next, imageProperties.getHardMaxBytes());
 
         SystemSetting row = new SystemSetting();
         row.setSettingKey(IMAGE_LIMITS);
@@ -72,20 +61,6 @@ public class SystemSettingServiceImpl extends ServiceImpl<SystemSettingMapper, S
         ThrowUtils.throwIf(!this.saveOrUpdate(row), ErrorCode.OPERATION_ERROR, "保存失败");
         imageLimits = next;
         return copy(next);
-    }
-
-    private static void checkRange(long value, long min, long max, String name) {
-        if (value < min || value > max) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR,
-                    name + "：" + describe(min, name) + "～" + describe(max, name));
-        }
-    }
-
-    private static String describe(long value, String name) {
-        if (name.equals("每天张数")) {
-            return value + " 张";
-        }
-        return ImageSizes.format(value);
     }
 
     /**
