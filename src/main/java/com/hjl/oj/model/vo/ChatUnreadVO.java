@@ -5,6 +5,7 @@ import lombok.Data;
 
 import java.io.Serial;
 import java.io.Serializable;
+import java.util.Date;
 
 /**
  * 侧栏红点：数字和小圆点
@@ -27,4 +28,10 @@ public class ChatUnreadVO implements Serializable {
 
     @Schema(description = "待处理的好友申请个数")
     private Integer friendRequests;
+
+    @Schema(description = "我被禁止私信到什么时候；没禁为空")
+    private Date mutedUntil;
+
+    @Schema(description = "我被多人举报、还没处理完：暂时不能给陌生人发消息和加好友")
+    private Boolean paused;
 }

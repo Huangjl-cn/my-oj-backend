@@ -136,6 +136,14 @@ chat:
   request-cooldown-days: 3
   # 发出后多少秒内可以撤回
   recall-seconds: 120
+  # 每人每分钟最多回应几次（和消息分开计数）
+  reactions-per-minute: 60
+  # 每人 24 小时内最多举报几次
+  reports-per-day: 20
+  # 被几个不同的人举报（还没处理）后，暂停给陌生人发消息和加好友
+  report-pause-reporters: 3
+  # 管理员「禁止私信」禁几天
+  mute-days: 7
 # 实时推送（realtime/ 包，GET /realtime/stream）。连接记在内存里，只适用于单实例部署
 realtime:
   # 心跳间隔（秒），要比 nginx 的读超时（/api/realtime/ 是 1 小时）短得多

@@ -30,4 +30,9 @@ public class UserUpdateMyRequest implements Serializable {
      * 谁能给我发消息：all 所有人 / friends 只有好友；为空不改
      */
     private String messagePermission;
+
+    /**
+     * 主页显示做题记录；为空不改
+     */
+    private Boolean showSolved;
 }

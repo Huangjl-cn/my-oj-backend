@@ -1,6 +1,6 @@
 # 好友和聊天前端对接说明
 
-好友、一对一聊天和实时推送。除了推送通道，返回格式与其他接口一致（`{code, data, message}`），都要登录；出错时的 `message` 可以直接显示。id 都是字符串（Long）。
+好友、一对一聊天和实时推送，以及表情回应、OJ 表情、举报和个人主页。除了推送通道，返回格式与其他接口一致（`{code, data, message}`），都要登录；出错时的 `message` 可以直接显示。id 都是字符串（Long）。
 
 ## 规则
 
@@ -9,6 +9,7 @@
 - **删好友 / 拉黑**：都不通知对方。两边的好友关系和待处理的申请都去掉，聊天记录留着，回到陌生人「各能先发一条」的状态；拉黑后对方加不了我、发不了消息（对方看到「对方不接收你的消息」）。
 - **消息**：最多 2000 字，每人每分钟最多 30 条（超了返回 42910）；敏感词显示成 `*`。发出后 2 分钟内可以撤回，撤回后两边都只看到「撤回了一条消息」。
 - **删除会话**：只删我这边，之前的消息不再显示；对方再发消息时会话重新出现。
+- **被举报**：被 3 个不同的人举报、管理员还没处理时，暂时不能给陌生人发消息、回应和加好友（好友照常）；管理员可以禁止私信 7 天（谁都不能发、不能加好友）或封号。见「举报」。
 
 ## 推送通道
 
@@ -23,7 +24,8 @@ GET /api/realtime/stream          # EventSource，带会话 Cookie
 | `ready` | `ok` | 刚连上（含断线重连后）：重新拉未读和会话，补上漏掉的消息 |
 | `denied` | 错误码，如 `40100` | 没登录或被封号：关掉 EventSource，不再重连 |
 | `message` | `ChatMessageVO` | 新消息（发给双方；发的人的其他标签页也会收到，按 `id` / `clientId` 去重） |
-| `recall` | `{conversationId, messageId}` | 那条消息变成「撤回了一条消息」 |
+| `recall` | `{conversationId, messageId, removed}` | 那条消息变成「撤回了一条消息」；`removed` 为 `true` 是管理员因举报删的，显示「一条消息因违规被删除」 |
+| `reaction` | `{conversationId, messageId, reactions}` | 这条消息的回应变了（`reactions` 是现在全部的，直接替换） |
 | `read` | `{conversationId, lastReadId}` | 我在别的标签页读了：清掉这个会话的未读 |
 | `conversation` | `{conversationId}` | 我改了置顶、免打扰或删了会话：重新拉会话列表 |
 | `friend` | `{kind}` | `request` 收到申请 / `added` 成了好友 / `removed` 删了好友 / `blocked` 拉黑或解除 / `remark` 改了备注：重新拉好友、申请和会话 |
@@ -67,6 +69,8 @@ POST /api/chat/conversation/delete {"id": "10"}
 ```http
 GET  /api/chat/message/list?conversationId=&beforeId=&afterId=&limit=   # 都按时间正序；limit 默认 30，最多 50
 POST /api/chat/message/send   {"conversationId": "10", "content": "你好", "clientId": "c-…"}
+POST /api/chat/message/send   {"conversationId": "10", "sticker": "ac", "clientId": "c-…"}   # OJ 表情
+POST /api/chat/message/react  {"messageId": "…", "emoji": "👍"}                               # 回应；emoji 为空是取消
 POST /api/chat/message/recall {"messageId": "…"}
 POST /api/chat/read           {"conversationId": "10", "messageId": "…"}   # 读到这条（只往后挪）
 GET  /api/chat/unread
@@ -74,17 +78,59 @@ GET  /api/chat/unread
 
 - 往上翻传 `beforeId`（当前最早一条的 id）；补拉传 `afterId`（当前最后一条的 id）。
 - `clientId`：页面生成（最长 64），失败重发时带同一个，后端不会存两条。
-- `ChatMessageVO`：`id`（按 id 排就是发送顺序）、`conversationId`、`senderId`、`type`（`text` / `system` / `card`，系统提示如「你们已经是好友了」显示在中间）、`content`（撤回后为空；卡片消息是附言，可以为空）、`recalled`、`clientId`、`createTime`；卡片消息另有 `cardType`、`cardId`、`card`（见「分享」）。
-- 撤回：文字和卡片都能撤（2 分钟内）。
-- 发送被拒的 `message`：「对方回复前只能发一条」「对方只接收好友的消息」「今天打招呼的人太多了，明天再来」「对方不接收你的消息」「你已拉黑对方」「对方的账号已注销」。
+- `ChatMessageVO`：`id`（按 id 排就是发送顺序）、`conversationId`、`senderId`、`type`（`text` / `system` / `card` / `sticker`，系统提示如「你们已经是好友了」显示在中间）、`content`（撤回后为空；卡片消息是附言，可以为空；OJ 表情是表情的标识）、`recalled`、`removed`（管理员因举报删的，同时 `recalled` 为 `true`）、`reactions`、`clientId`、`createTime`；卡片消息另有 `cardType`、`cardId`、`card`（见「分享」）。
+- 撤回：文字、卡片、OJ 表情都能撤（2 分钟内），回应一起去掉。
+- 发送被拒的 `message`：「对方回复前只能发一条」「对方只接收好友的消息」「今天打招呼的人太多了，明天再来」「对方不接收你的消息」「你已拉黑对方」「对方的账号已注销」「你被禁止私信到 12 月 14 日 10:30」「你被多人举报，暂时不能给陌生人发消息」；OJ 表情另有「第一条消息只能是文字」（规则和题目卡片一样）。
 
 `/chat/unread`（侧栏红点）：
 
 ```json
-{ "messages": 3, "quiet": true, "strangers": 1, "friendRequests": 2 }
+{ "messages": 3, "quiet": true, "strangers": 1, "friendRequests": 2, "mutedUntil": null, "paused": false }
 ```
 
-数字 = `messages + friendRequests`（`messages` 不含免打扰和陌生人消息）；为 0 但 `quiet` 时只亮小圆点。
+数字 = `messages + friendRequests`（`messages` 不含免打扰和陌生人消息）；为 0 但 `quiet` 时只亮小圆点。`mutedUntil`（被禁止私信到什么时候）、`paused`（被多人举报、还没处理完）用来锁输入框。
+
+## 表情
+
+- **表情面板**在页面上，后端不管：表情就是文字里的字符（库是 utf8mb4）。只放 Unicode Emoji 12 以前的（Windows 10 也能显示），不放国旗。
+- **OJ 表情**：`type = sticker`，`content` 是标识：`ac`、`wa`、`tle`、`mle`、`re`、`ce`、`ak`、`orz`、`mo`（%%%）、`oneshot`（一遍过）、`steady`（稳了）、`tight`（卡常）、`zero`（爆零）、`carry`（求带）、`retry`（再交一发）、`konjac`（我是蒟蒻）；图在前端画（`services/stickers.ts`），两边的标识要一致。别的标识返回「没有这个表情」。
+- **回应**：`reactions` 是 `[{userId, emoji}]`，先回应的在前。每人对一条消息只留一个：发别的表情就替换，取消传空。只收表情（`ChatEmoji`：每个字符都是表情或它的组成部分，不能是文字，最多 16 个码点），否则「只能用表情回应」。好友和已经聊起来（`open`）的陌生人才能回应，否则「聊起来之后才能回应」；取消自己的什么时候都行。系统提示、撤回的消息不能回应。每人每分钟最多 60 次（和消息分开算）。返回这条消息现在全部的回应，并推 `reaction` 给两边。回应不算未读，不改会话顺序。
+
+## 举报
+
+```http
+POST /api/chat/report  {"messageId": "…", "reason": "ad", "detail": "…", "block": true}   # 举报一条消息
+POST /api/chat/report  {"userId": "2", "reason": "improper"}                             # 举报一个人的昵称、头像、简介
+```
+
+- `reason`：`harass` 骚扰 / `ad` 广告 / `improper` 不当内容 / `other` 其他；`detail` 选填，最多 200 字；`block` 为 `true` 时同时拉黑。
+- 只能举报别人发给我、还没撤回的消息（不能是系统提示）；同一条只能举报一次（「你已经举报过这条消息了」）；同一个人的资料在处理完之前不重复举报。每人 24 小时内最多举报 20 次。
+- 举报时存下当时的内容（消息、卡片快照、资料），对方之后撤回、改资料，管理员照样看得到。
+
+管理员：
+
+```http
+POST /api/chat/admin/report/list    {"status": 0, "current": 1, "pageSize": 20}   # 0 待处理（先来的在前）/ 1 已处理 / 2 驳回（新处理的在前）
+GET  /api/chat/admin/report/get?id=                                              # 带前后各 5 条聊天、被举报人的近况
+POST /api/chat/admin/report/handle  {"id": "…", "reject": false, "deleteMessage": true, "penalty": "mute", "includeOthers": true}
+GET  /api/chat/admin/report/count                                                # 待处理数
+```
+
+- `ChatReportVO`：`targetType`（`message` / `user`）、`reason` / `reasonText`、`detail`、`status`、`result`、`reporter` / `target`（`ChatUserVO`，账号删了为空）、`targetUserId`、`message`（举报时的消息）或 `profile`（举报时的资料）、`targetPending` / `targetReporters`（这个人还没处理的举报有几条、几个人）、`handlerName`、`handleTime`、`createTime`；单独取一条时另有 `context`（被举报的消息和前后各 5 条，撤回的没有正文）、`targetTotal`（一共被举报过几次）、`targetMutedUntil`。
+- 处理：`reject` 为 `true` 是驳回；否则可以删掉这条消息（`deleteMessage`，两边显示「一条消息因违规被删除」，推 `recall`）或清空昵称、头像和简介（`clearProfile`，举报资料时），再加处罚 `penalty`：`none` / `mute`（禁止私信 7 天）/ `ban`（封号）；至少选一样。管理员不能被处罚。`includeOthers` 把这个人其他待处理的举报一起结掉（`result` 记 `together`）。
+- `result`：做了哪些，逗号分隔：`delete`、`clear`、`mute`、`ban`；驳回是 `reject`。已经处理过的返回「这条举报已经处理过了」。
+
+## 个人主页
+
+```http
+GET /api/user/home?id=2                                            # UserHomeVO
+GET /api/user/home/compare?id=2&kind=theirs&current=1&pageSize=20  # 和我比：both 都通过 / theirs 他过了我还没过 / mine 我过了他还没过
+```
+
+- `UserHomeVO`：`banned`（被封了就只有这一项）、`card`（同用户卡片）、`createTime`、`recordPublic`（他公开了做题记录）、`authoredCount`（他出的、审核通过的题数）、`record`、`bothSolved` / `theirsOnly` / `mineOnly`（看别人、他公开了记录时才有）。
+- `record`（`SolvedRecordVO`，没公开、又不是自己时为空）：`total` / `solved`（按难度）、`calendar`（近一年每天的提交次数）、`activeDays`、`streak`、`tags`（通过最多的 5 个标签，`solved` 是通过数）、`languages`（通过题数最多的 3 种，只有 `solvedCount`）、`recentSolved`（最近第一次通过的 20 道，没有第几次才过）。只放通过了什么，不放错误统计、几点做题。
+- 「出的题」用题库接口：`POST /api/question/list/page/vo {"userId": "2", ...}`。
+- `compare` 只算题库里的题，从易到难、同难度按题号；`myStatus`：`passed` / `failed`（做过没过）/ `judging` / 空。他没公开做题记录时返回「他没有公开做题记录」。
 
 ## 分享
 
@@ -131,13 +177,13 @@ POST /api/friend/block    {"userId": "2"}
 POST /api/friend/unblock  {"userId": "2"}
 GET  /api/friend/block/list                            # [ChatUserVO]
 GET  /api/friend/search?account=xiaoming               # 按完整账号找人，没找到 data 为空
-GET  /api/user/card?id=2                               # 用户卡片
+GET  /api/user/card?id=2                               # 用户卡片（卡片上「主页」去 /u/:id）
 ```
 
 `UserCardVO`：`id`、`userName`、`userAvatar`、`userProfile`、`userRole`、`solvedCount`（通过的题库题数）、`self`、`friend`、`remark`、`blocked`（我拉黑了他）、`requestSent`、`requestId`。不含账号。
 
 ## 设置
 
-「谁能给我发消息」随 `/api/user/update/my` 改：`{"messagePermission": "friends"}`（`all` 所有人 / `friends` 只有好友），`/api/user/get/login` 返回当前值。
+「谁能给我发消息」随 `/api/user/update/my` 改：`{"messagePermission": "friends"}`（`all` 所有人 / `friends` 只有好友）；「主页显示做题记录」是 `{"showSolved": false}`（默认显示）。`/api/user/get/login` 返回当前值。
 
 `/api/user/list/page/vo` 现在要登录，也不能再按账号、第三方 id 查（按账号找人用 `/friend/search`）。

@@ -60,6 +60,16 @@ public class User implements Serializable {
      * 谁能给我发消息：all 所有人（陌生人可以先发一条）/ friends 只有好友（MessagePermissionEnum）
      */
     private String messagePermission;
+
+    /**
+     * 禁止私信到什么时候（管理员处理举报时设）；为空或已过就不限
+     */
+    private Date chatBanUntil;
+
+    /**
+     * 主页显示做题记录：1 显示 / 0 只显示资料、通过数和出的题
+     */
+    private Integer showSolved;
     /**
      * 创建时间
      */

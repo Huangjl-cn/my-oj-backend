@@ -3,21 +3,25 @@ package com.hjl.oj.service.impl;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.hjl.oj.chat.ChatProperties;
 import com.hjl.oj.chat.ChatRateLimiter;
+import com.hjl.oj.chat.ChatRestrictions;
 import com.hjl.oj.chat.SensitiveWordFilter;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.mapper.ChatConversationMapper;
 import com.hjl.oj.mapper.ChatMemberMapper;
 import com.hjl.oj.mapper.ChatMessageMapper;
+import com.hjl.oj.mapper.ChatReactionMapper;
 import com.hjl.oj.model.dto.chat.ChatSendRequest;
 import com.hjl.oj.model.dto.chat.ConversationUnreadRow;
 import com.hjl.oj.model.entity.ChatConversation;
 import com.hjl.oj.model.entity.ChatMember;
 import com.hjl.oj.model.entity.ChatMessage;
+import com.hjl.oj.model.entity.ChatReaction;
 import com.hjl.oj.model.entity.Friendship;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.ChatCardTypeEnum;
 import com.hjl.oj.model.vo.ChatMessageVO;
+import com.hjl.oj.model.vo.ChatReactionVO;
 import com.hjl.oj.model.vo.ChatUnreadVO;
 import com.hjl.oj.realtime.RealtimeEvents;
 import com.hjl.oj.realtime.RealtimeHub;
@@ -78,6 +82,10 @@ class ChatServiceImplTest {
 
     private final ContentShareService shareService = mock(ContentShareService.class);
 
+    private final ChatReactionMapper reactionMapper = mock(ChatReactionMapper.class);
+
+    private final ChatRestrictions restrictions = mock(ChatRestrictions.class);
+
     private final ChatProperties properties = new ChatProperties();
 
     private final List<ChatMember> members = new ArrayList<>();
@@ -106,6 +114,8 @@ class ChatServiceImplTest {
         ReflectionTestUtils.setField(service, "chatProperties", properties);
         ReflectionTestUtils.setField(service, "chatCardService", cardService);
         ReflectionTestUtils.setField(service, "contentShareService", shareService);
+        ReflectionTestUtils.setField(service, "reactionMapper", reactionMapper);
+        ReflectionTestUtils.setField(service, "chatRestrictions", restrictions);
 
         mine = member(100L, CONVERSATION, ME, PEER);
         theirs = member(200L, CONVERSATION, PEER, ME);
@@ -369,6 +379,189 @@ class ChatServiceImplTest {
 
     // endregion
 
+    // region OJ 表情、回应
+
+    @Test
+    void aStickerCannotBeTheFirstMessageToAStranger() {
+        BusinessException error = assertThrows(BusinessException.class, () -> service.sendMessage(sticker("ac"), me));
+
+        assertEquals("第一条消息只能是文字", error.getMessage());
+    }
+
+    @Test
+    void stickersCanBeSentOnceWeAreTalking() {
+        mine.setHasSent(1);
+        theirs.setHasSent(1);
+
+        ChatMessageVO sent = service.sendMessage(sticker("orz"), me);
+
+        assertEquals("sticker", sent.getType());
+        assertEquals("orz", sent.getContent());
+        assertTrue(sent.getReactions().isEmpty());
+    }
+
+    @Test
+    void unknownStickersAreRefused() {
+        BusinessException error = assertThrows(BusinessException.class, () -> service.sendMessage(sticker("x"), me));
+
+        assertEquals("没有这个表情", error.getMessage());
+    }
+
+    @Test
+    void aReactionIsSavedAndBothSidesAreTold() {
+        when(relationService.isFriend(ME, PEER)).thenReturn(true);
+        when(messageMapper.selectById(400L)).thenReturn(message(400L, PEER, "AC 了"));
+        when(reactionMapper.selectList(any())).thenReturn(List.of(reaction(400L, ME, "👍")));
+
+        List<ChatReactionVO> reactions = service.react(400L, "👍", me);
+
+        ArgumentCaptor<ChatReaction> saved = ArgumentCaptor.forClass(ChatReaction.class);
+        verify(reactionMapper).insert(saved.capture());
+        assertEquals("👍", saved.getValue().getEmoji());
+        assertEquals(CONVERSATION, saved.getValue().getConversationId());
+        assertEquals(List.of(new ChatReactionVO(ME, "👍")), reactions);
+        verify(realtimeHub).publish(eq(List.of(ME, PEER)), eq(RealtimeEvents.REACTION), any());
+    }
+
+    @Test
+    void anotherEmojiReplacesMyReactionAndTheSameOneChangesNothing() {
+        when(relationService.isFriend(ME, PEER)).thenReturn(true);
+        when(messageMapper.selectById(400L)).thenReturn(message(400L, PEER, "AC 了"));
+        ChatReaction existing = reaction(400L, ME, "👍");
+        existing.setId(9L);
+        when(reactionMapper.selectOne(any())).thenReturn(existing);
+
+        service.react(400L, "👍", me);
+        verify(realtimeHub, never()).publish(any(), eq(RealtimeEvents.REACTION), any());
+
+        service.react(400L, "❤️", me);
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Wrapper<ChatReaction>> update = ArgumentCaptor.forClass(Wrapper.class);
+        verify(reactionMapper).update(any(), update.capture());
+        assertEquals("❤️", WrapperConditions.sets(update.getValue()).get("emoji"));
+        verify(reactionMapper, never()).insert(any(ChatReaction.class));
+    }
+
+    @Test
+    void strangersReactOnlyOnceWeAreTalking() {
+        theirs.setHasSent(1);
+        when(messageMapper.selectById(400L)).thenReturn(message(400L, PEER, "你好"));
+
+        BusinessException error = assertThrows(BusinessException.class, () -> service.react(400L, "👍", me));
+
+        assertEquals("聊起来之后才能回应", error.getMessage());
+    }
+
+    @Test
+    void onlyEmojiCanBeAReaction() {
+        when(relationService.isFriend(ME, PEER)).thenReturn(true);
+        when(messageMapper.selectById(400L)).thenReturn(message(400L, PEER, "你好"));
+
+        BusinessException error = assertThrows(BusinessException.class, () -> service.react(400L, "好", me));
+
+        assertEquals("只能用表情回应", error.getMessage());
+    }
+
+    @Test
+    void myReactionCanAlwaysBeTakenBack() {
+        when(relationService.hasBlocked(ME, PEER)).thenReturn(true);
+        when(messageMapper.selectById(400L)).thenReturn(message(400L, PEER, "你好"));
+        when(reactionMapper.delete(any())).thenReturn(1);
+
+        service.react(400L, null, me);
+
+        verify(reactionMapper).delete(any());
+        verify(realtimeHub).publish(eq(List.of(ME, PEER)), eq(RealtimeEvents.REACTION), any());
+    }
+
+    @Test
+    void recalledAndSystemMessagesTakeNoReactions() {
+        ChatMessage recalled = message(400L, PEER, "");
+        recalled.setRecalled(1);
+        when(messageMapper.selectById(400L)).thenReturn(recalled);
+
+        BusinessException error = assertThrows(BusinessException.class, () -> service.react(400L, "👍", me));
+
+        assertEquals("这条消息不能回应", error.getMessage());
+    }
+
+    // endregion
+
+    // region 举报带来的限制
+
+    @Test
+    void aMutedUserCannotSendAnything() {
+        when(relationService.isFriend(ME, PEER)).thenReturn(true);
+        me.setChatBanUntil(new Date(System.currentTimeMillis() + 60_000));
+
+        BusinessException error = assertThrows(BusinessException.class, () -> service.sendMessage(send("hi"), me));
+
+        assertTrue(error.getMessage().startsWith("你被禁止私信到 "));
+        verify(messageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    @Test
+    void aFinishedMuteNoLongerCounts() {
+        when(relationService.isFriend(ME, PEER)).thenReturn(true);
+        me.setChatBanUntil(new Date(System.currentTimeMillis() - 60_000));
+
+        assertEquals(500L, service.sendMessage(send("hi"), me).getId());
+    }
+
+    @Test
+    void aPausedUserStillTalksToFriendsButNotStrangers() {
+        when(restrictions.isPaused(ME)).thenReturn(true);
+
+        BusinessException error = assertThrows(BusinessException.class, () -> service.sendMessage(send("hi"), me));
+        assertEquals(ChatRestrictions.PAUSED, error.getMessage());
+
+        when(relationService.isFriend(ME, PEER)).thenReturn(true);
+        assertEquals(500L, service.sendMessage(send("hi"), me).getId());
+    }
+
+    @Test
+    void removingAReportedMessageTellsBothSides() {
+        when(messageMapper.selectById(400L)).thenReturn(message(400L, PEER, "广告"));
+        when(conversationMapper.selectById(CONVERSATION)).thenReturn(conversation(CONVERSATION, 400L));
+
+        assertTrue(service.removeMessage(400L));
+
+        Map<String, Object> sets = WrapperConditions.sets(messageUpdate());
+        assertEquals(1, sets.get("recalled"));
+        assertEquals(1, sets.get("removed"));
+        assertEquals("", sets.get("content"));
+        verify(reactionMapper).delete(any());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> event = ArgumentCaptor.forClass(Map.class);
+        verify(realtimeHub).publish(eq(List.of(ME, PEER)), eq(RealtimeEvents.RECALL), event.capture());
+        assertEquals(true, event.getValue().get("removed"));
+    }
+
+    @Test
+    void removedMessagesSaySo() {
+        ChatMessage removed = message(400L, PEER, "");
+        removed.setRecalled(1);
+        removed.setRemoved(1);
+
+        ChatMessageVO vo = ChatServiceImpl.toMessageVO(removed);
+
+        assertTrue(vo.getRemoved());
+        assertNull(vo.getContent());
+    }
+
+    @Test
+    void unreadTellsMeAboutMyRestrictions() {
+        me.setChatBanUntil(new Date(System.currentTimeMillis() + 60_000));
+        when(restrictions.isPaused(ME)).thenReturn(true);
+
+        ChatUnreadVO unread = service.getUnread(me);
+
+        assertNotNull(unread.getMutedUntil());
+        assertTrue(unread.getPaused());
+    }
+
+    // endregion
+
     // region 撤回、已读
 
     @Test
@@ -532,6 +725,22 @@ class ChatServiceImplTest {
         request.setConversationId(CONVERSATION);
         request.setContent(content);
         return request;
+    }
+
+    private static ChatSendRequest sticker(String key) {
+        ChatSendRequest request = new ChatSendRequest();
+        request.setConversationId(CONVERSATION);
+        request.setSticker(key);
+        return request;
+    }
+
+    private static ChatReaction reaction(long messageId, long userId, String emoji) {
+        ChatReaction reaction = new ChatReaction();
+        reaction.setConversationId(CONVERSATION);
+        reaction.setMessageId(messageId);
+        reaction.setUserId(userId);
+        reaction.setEmoji(emoji);
+        return reaction;
     }
 
     private static ChatMember member(long id, long conversationId, long userId, long peerId) {

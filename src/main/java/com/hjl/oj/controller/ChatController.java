@@ -7,10 +7,12 @@ import com.hjl.oj.common.ResultUtils;
 import com.hjl.oj.exception.ThrowUtils;
 import com.hjl.oj.model.dto.chat.ChatConversationUpdateRequest;
 import com.hjl.oj.model.dto.chat.ChatOpenRequest;
+import com.hjl.oj.model.dto.chat.ChatReactRequest;
 import com.hjl.oj.model.dto.chat.ChatReadRequest;
 import com.hjl.oj.model.dto.chat.ChatRecallRequest;
 import com.hjl.oj.model.dto.chat.ChatSendRequest;
 import com.hjl.oj.model.vo.ChatMessageVO;
+import com.hjl.oj.model.vo.ChatReactionVO;
 import com.hjl.oj.model.vo.ChatUnreadVO;
 import com.hjl.oj.model.vo.ConversationVO;
 import com.hjl.oj.service.ChatService;
@@ -99,7 +101,7 @@ public class ChatController {
                 userService.getLoginUser(request)));
     }
 
-    @Operation(summary = "发消息")
+    @Operation(summary = "发消息：文字，或者 OJ 表情（sticker）")
     @PostMapping("/message/send")
     public BaseResponse<ChatMessageVO> sendChatMessage(@RequestBody ChatSendRequest sendRequest,
                                                        HttpServletRequest request) {
@@ -112,6 +114,15 @@ public class ChatController {
                                                    HttpServletRequest request) {
         ThrowUtils.throwIf(recallRequest == null || recallRequest.getMessageId() == null, ErrorCode.PARAMS_ERROR);
         return ResultUtils.success(chatService.recallMessage(recallRequest.getMessageId(),
+                userService.getLoginUser(request)));
+    }
+
+    @Operation(summary = "表情回应：每人对一条消息只留一个，换一个就替换，emoji 为空是取消；返回这条消息现在全部的回应")
+    @PostMapping("/message/react")
+    public BaseResponse<List<ChatReactionVO>> reactChatMessage(@RequestBody ChatReactRequest reactRequest,
+                                                               HttpServletRequest request) {
+        ThrowUtils.throwIf(reactRequest == null || reactRequest.getMessageId() == null, ErrorCode.PARAMS_ERROR);
+        return ResultUtils.success(chatService.react(reactRequest.getMessageId(), reactRequest.getEmoji(),
                 userService.getLoginUser(request)));
     }
 

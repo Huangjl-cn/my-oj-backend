@@ -43,6 +43,11 @@ public class LoginUserVO implements Serializable {
      * 谁能给我发消息：all 所有人 / friends 只有好友
      */
     private String messagePermission;
+
+    /**
+     * 主页显示做题记录
+     */
+    private Boolean showSolved;
     /**
      * 创建时间
      */

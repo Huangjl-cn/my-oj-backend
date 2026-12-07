@@ -33,7 +33,7 @@ public class ChatMessage implements Serializable {
     private Long senderId;
 
     /**
-     * text 文字 / system 系统提示
+     * text 文字 / system 系统提示 / card 卡片 / sticker OJ 表情（ChatMessageTypeEnum）
      */
     private String type;
 
@@ -49,6 +49,11 @@ public class ChatMessage implements Serializable {
     private String clientId;
 
     private Integer recalled;
+
+    /**
+     * 管理员因举报删掉的（同时 recalled = 1）
+     */
+    private Integer removed;
 
     /**
      * 卡片类型（ChatCardTypeEnum）；不是卡片为空

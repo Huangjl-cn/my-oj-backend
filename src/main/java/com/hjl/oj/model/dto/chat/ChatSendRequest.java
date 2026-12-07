@@ -8,7 +8,7 @@ import java.io.Serial;
 import java.io.Serializable;
 
 /**
- * 发一条文字消息。content 不进日志
+ * 发一条文字消息或 OJ 表情。content 不进日志
  */
 @Data
 @Schema(description = "发消息")
@@ -23,6 +23,9 @@ public class ChatSendRequest implements Serializable {
     @Schema(description = "正文，最多 2000 字")
     @ToString.Exclude
     private String content;
+
+    @Schema(description = "OJ 表情的标识（ChatStickers）；有值时发表情，content 不用填")
+    private String sticker;
 
     @Schema(description = "页面生成的 id（最长 64）：发送重试时不重复保存")
     private String clientId;
