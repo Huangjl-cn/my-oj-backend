@@ -5,6 +5,7 @@ import com.hjl.oj.model.dto.chat.ChatSendRequest;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.ChatCardTypeEnum;
 import com.hjl.oj.model.vo.ChatMessageVO;
+import com.hjl.oj.model.vo.ChatReactionVO;
 import com.hjl.oj.model.vo.ChatUnreadVO;
 import com.hjl.oj.model.vo.ConversationVO;
 
@@ -42,7 +43,7 @@ public interface ChatService {
     ChatMessageVO sendMessage(ChatSendRequest request, User loginUser);
 
     /**
-     * 撤回：文字和卡片都能撤；撤回笔记、题单卡片时，这个会话里没有别的同一张卡片就一起收回对方的只读权限
+     * 撤回：文字、卡片、表情都能撤；撤回笔记、题单卡片时，这个会话里没有别的同一张卡片就一起收回对方的只读权限
      */
     boolean recallMessage(long messageId, User loginUser);
 
@@ -61,6 +62,21 @@ public interface ChatService {
      * 「分享过的」：会话里没撤回的卡片，新的在前；type 为空是全部，beforeId 往前翻
      */
     List<ChatMessageVO> listShared(long conversationId, String type, Long beforeId, Integer limit, User loginUser);
+
+    /**
+     * 表情回应：每人对一条消息只留一个，换一个就替换，emoji 为空是取消。好友和已经聊起来的陌生人才能回应；
+     * 推给两边（事件 reaction）
+     *
+     * @return 这条消息现在全部的回应
+     */
+    List<ChatReactionVO> react(long messageId, String emoji, User loginUser);
+
+    /**
+     * 管理员处理举报时删掉一条消息：两边都显示「因违规被删除」，回应一起删掉；是笔记、题单卡片时同撤回一样收回权限
+     *
+     * @return 删了；消息不存在或已经删过返回 false
+     */
+    boolean removeMessage(long messageId);
 
     boolean markRead(long conversationId, long messageId, User loginUser);
 

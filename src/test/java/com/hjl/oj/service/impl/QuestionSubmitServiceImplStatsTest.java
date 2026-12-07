@@ -6,6 +6,7 @@ import com.hjl.oj.model.dto.questionsubmit.FirstAcceptedRow;
 import com.hjl.oj.model.dto.questionsubmit.HourCountRow;
 import com.hjl.oj.model.dto.questionsubmit.LanguageStatRow;
 import com.hjl.oj.model.dto.questionsubmit.QuestionProgressRow;
+import com.hjl.oj.model.dto.questionsubmit.SubmitDayRow;
 import com.hjl.oj.model.dto.questionsubmit.VerdictCountRow;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.User;
@@ -13,6 +14,7 @@ import com.hjl.oj.model.enums.JudgeResultEnum;
 import com.hjl.oj.model.vo.LanguageStatVO;
 import com.hjl.oj.model.vo.LearningStatsVO;
 import com.hjl.oj.model.vo.SolvedQuestionVO;
+import com.hjl.oj.model.vo.SolvedRecordVO;
 import com.hjl.oj.model.vo.TagAttemptsVO;
 import com.hjl.oj.model.vo.TagProgressVO;
 import com.hjl.oj.model.vo.VerdictCountVO;
@@ -25,11 +27,13 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.LocalDate;
 import java.util.Date;
 import java.util.List;
 import java.util.stream.LongStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -139,6 +143,59 @@ class QuestionSubmitServiceImplStatsTest {
         assertEquals(List.of(), stats.getLanguages());
         assertEquals(List.of(), stats.getRecentSolved());
         assertEquals(0, stats.getFirstTrySolved());
+    }
+
+    @Test
+    void aHomeRecordShowsWhatWasSolvedButNotTheStruggle() {
+        when(questionService.list(any(Wrapper.class))).thenReturn(List.of(
+                question(1L, "两数之和", "[\"easy\",\"数组\"]"),
+                question(2L, "接雨水", "[\"hard\",\"数组\",\"栈\"]"),
+                question(3L, "爬楼梯", "[\"easy\",\"动态规划\"]")));
+        when(questionSubmitMapper.selectUserQuestionProgress(ACCEPTED, 7L))
+                .thenReturn(List.of(progress(1L, 1), progress(2L, 1), progress(3L, 0), progress(99L, 1)));
+        when(questionSubmitMapper.selectUserLanguageStats(ACCEPTED, 7L)).thenReturn(List.of(
+                language("java", 9L, 3L, 1L),
+                language("cpp", 20L, 6L, 2L),
+                language("go", 3L, 0L, 0L)));
+        when(questionSubmitMapper.selectUserFirstAccepted(ACCEPTED, 7L)).thenReturn(List.of(
+                firstAccepted(2L, new Date(2_000_000L), "cpp", 4L),
+                firstAccepted(99L, new Date(1_500_000L), "cpp", 1L),
+                firstAccepted(1L, new Date(1_000_000L), "java", 1L)));
+        LocalDate today = LocalDate.now();
+        when(questionSubmitMapper.selectUserSubmitDays(ACCEPTED, 7L, 365)).thenReturn(List.of(
+                day(today.minusDays(5).toString(), 3L, 1L),
+                day(today.minusDays(1).toString(), 2L, 0L),
+                day(today.toString(), 1L, 1L)));
+
+        SolvedRecordVO record = questionSubmitService.getSolvedRecord(7L);
+
+        assertEquals(2, record.getSolved().getAll());
+        assertEquals(1, record.getSolved().getEasy());
+        assertEquals(1, record.getSolved().getHard());
+        assertEquals(3, record.getTotal().getAll());
+        // 只列通过了的标签，通过多的在前，不带「做过没过」
+        assertEquals("数组", record.getTags().getFirst().getTag());
+        assertEquals(2, record.getTags().getFirst().getSolved());
+        assertEquals(List.of("数组", "栈"), record.getTags().stream().map(TagProgressVO::getTag).toList());
+        assertNull(record.getTags().getFirst().getAttempted());
+        // 语言按通过题数，不带提交次数和通过率
+        assertEquals(List.of("cpp", "java"), record.getLanguages().stream().map(LanguageStatVO::getLanguage).toList());
+        assertNull(record.getLanguages().getFirst().getSubmitCount());
+        // 最近通过只列题库里的，不说第几次才过
+        assertEquals(List.of(2L, 1L), record.getRecentSolved().stream().map(SolvedQuestionVO::getQuestionId).toList());
+        assertNull(record.getRecentSolved().getFirst().getAttempts());
+        assertEquals(3, record.getActiveDays());
+        assertEquals(2, record.getStreak());
+        assertEquals(6, record.getCalendar().getTotalSubmits());
+        assertEquals(365, record.getCalendar().getRangeDays());
+    }
+
+    private static SubmitDayRow day(String date, Long submits, Long accepted) {
+        SubmitDayRow row = new SubmitDayRow();
+        row.setDay(date);
+        row.setSubmitCount(submits);
+        row.setAcceptedCount(accepted);
+        return row;
     }
 
     private static Question question(long id, String title, String tags) {

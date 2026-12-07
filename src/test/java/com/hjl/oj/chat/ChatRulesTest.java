@@ -87,4 +87,15 @@ class ChatRulesTest {
         assertEquals("笔记和题单只能发给好友", ChatRules.cardRefusal(State.OPEN, true));
         assertEquals("笔记和题单只能发给好友", ChatRules.cardRefusal(State.REQUEST, true));
     }
+
+    @Test
+    void reactionsNeedATalkingChat() {
+        assertNull(ChatRules.reactionRefusal(ChatRules.State.FRIEND, false));
+        assertNull(ChatRules.reactionRefusal(ChatRules.State.OPEN, false));
+        assertEquals("聊起来之后才能回应", ChatRules.reactionRefusal(ChatRules.State.REQUEST, false));
+        assertEquals("聊起来之后才能回应", ChatRules.reactionRefusal(ChatRules.State.WAITING, false));
+        assertEquals("你已拉黑对方", ChatRules.reactionRefusal(ChatRules.State.BLOCKED, false));
+        assertEquals("对方不接收你的消息", ChatRules.reactionRefusal(ChatRules.State.FRIEND, true));
+        assertEquals("对方的账号已注销", ChatRules.reactionRefusal(ChatRules.State.GONE, false));
+    }
 }

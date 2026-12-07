@@ -170,6 +170,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         }
         LoginUserVO loginUserVO = new LoginUserVO();
         BeanUtils.copyProperties(user, loginUserVO);
+        loginUserVO.setShowSolved(user.getShowSolved() == null || user.getShowSolved() != 0);
         return loginUserVO;
     }
 

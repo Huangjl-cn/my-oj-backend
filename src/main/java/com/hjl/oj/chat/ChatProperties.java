@@ -54,4 +54,24 @@ public class ChatProperties {
      * 备注最多几个字
      */
     private int remarkMaxLength = 20;
+
+    /**
+     * 每人每分钟最多回应几次（和消息分开计数）
+     */
+    private int reactionsPerMinute = 60;
+
+    /**
+     * 每人 24 小时内最多举报几次
+     */
+    private int reportsPerDay = 20;
+
+    /**
+     * 被几个不同的人举报（还没处理）后，暂停给陌生人发消息和加好友
+     */
+    private int reportPauseReporters = 3;
+
+    /**
+     * 管理员「禁止私信」禁几天
+     */
+    private int muteDays = 7;
 }

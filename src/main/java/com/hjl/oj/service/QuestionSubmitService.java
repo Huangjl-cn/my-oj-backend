@@ -17,6 +17,7 @@ import com.hjl.oj.model.vo.QuestionSubmitQueueStatusVO;
 import com.hjl.oj.model.vo.QuestionSubmitRankVO;
 import com.hjl.oj.model.vo.QuestionSubmitSummaryVO;
 import com.hjl.oj.model.vo.QuestionSubmitVO;
+import com.hjl.oj.model.vo.SolvedRecordVO;
 import com.hjl.oj.model.vo.LearningStatsVO;
 import com.hjl.oj.model.vo.SubmitCalendarVO;
 
@@ -106,6 +107,12 @@ public interface QuestionSubmitService extends IService<QuestionSubmit> {
      * 分享战绩用的数字：一共通过几题、连续做题天数、最近 7 天的新通过题数和每天的提交次数
      */
     ShareStats getShareStats(User loginUser);
+
+    /**
+     * 个人主页上的做题记录：按难度的通过数、近一年的日历、连续天数、通过最多的标签和语言、最近通过的题。
+     * 只放公开的部分，不放错误统计、几点做题、第几次才过
+     */
+    SolvedRecordVO getSolvedRecord(long userId);
 
     /**
      * 这些人各通过了几道题库里的题（已通过审核、没删的）；没通过的人是 0

@@ -2,6 +2,7 @@ package com.hjl.oj.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.hjl.oj.chat.ChatProperties;
+import com.hjl.oj.chat.ChatRestrictions;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.mapper.FriendRequestMapper;
@@ -71,6 +72,8 @@ class FriendServiceImplTest {
 
     private final ContentShareService shareService = mock(ContentShareService.class);
 
+    private final ChatRestrictions restrictions = mock(ChatRestrictions.class);
+
     private final ChatProperties properties = new ChatProperties();
 
     private final User me = user(ME, "我");
@@ -90,6 +93,7 @@ class FriendServiceImplTest {
         ReflectionTestUtils.setField(service, "realtimeHub", realtimeHub);
         ReflectionTestUtils.setField(service, "contentShareService", shareService);
         ReflectionTestUtils.setField(service, "chatProperties", properties);
+        ReflectionTestUtils.setField(service, "chatRestrictions", restrictions);
         when(userService.getById(anyLong())).thenAnswer(call -> user(call.getArgument(0), "用户"));
         when(requestMapper.selectCount(any())).thenReturn(0L);
         when(submitService.countSolvedByUsers(anyCollection())).thenReturn(Map.of());
@@ -154,6 +158,23 @@ class FriendServiceImplTest {
         BusinessException error = assertThrows(BusinessException.class, () -> service.sendRequest(OTHER, me));
 
         assertEquals("今天申请太多了，明天再来", error.getMessage());
+    }
+
+    @Test
+    void aMutedOrPausedUserCannotAskButCanStillAccept() {
+        me.setChatBanUntil(new Date(System.currentTimeMillis() + 60_000));
+        BusinessException muted = assertThrows(BusinessException.class, () -> service.sendRequest(OTHER, me));
+        assertTrue(muted.getMessage().startsWith("你被禁止私信到 "));
+
+        me.setChatBanUntil(null);
+        when(restrictions.isPaused(ME)).thenReturn(true);
+        BusinessException paused = assertThrows(BusinessException.class, () -> service.sendRequest(OTHER, me));
+        assertEquals(ChatRestrictions.PAUSED_REQUEST, paused.getMessage());
+        verify(requestMapper, never()).insert(any(FriendRequest.class));
+
+        // 对方先申请过：照样直接成为好友
+        when(relationService.pendingRequest(OTHER, ME)).thenReturn(request(7L, OTHER, ME, new Date()));
+        assertEquals("friends", service.sendRequest(OTHER, me));
     }
 
     @Test

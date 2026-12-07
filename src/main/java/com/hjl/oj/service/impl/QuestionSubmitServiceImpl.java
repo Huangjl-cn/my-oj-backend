@@ -17,6 +17,8 @@ import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
 import com.hjl.oj.mapper.QuestionSubmitMapper;
 import com.hjl.oj.model.dto.questionsubmit.*;
 import com.hjl.oj.model.dto.share.ShareStats;
+import com.hjl.oj.model.dto.questionsubmit.LanguageStatRow;
+import com.hjl.oj.model.dto.questionsubmit.QuestionProgressRow;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.QuestionSubmit;
 import com.hjl.oj.model.entity.User;
@@ -33,8 +35,10 @@ import com.hjl.oj.model.vo.QuestionSubmitRankVO;
 import com.hjl.oj.model.vo.QuestionSubmitSummaryVO;
 import com.hjl.oj.model.vo.QuestionSubmitVO;
 import com.hjl.oj.model.vo.SolvedQuestionVO;
+import com.hjl.oj.model.vo.SolvedRecordVO;
 import com.hjl.oj.model.vo.SubmitCalendarVO;
 import com.hjl.oj.model.vo.SubmitDayVO;
+import com.hjl.oj.model.vo.TagProgressVO;
 import com.hjl.oj.model.vo.VerdictCountVO;
 import com.hjl.oj.service.QuestionService;
 import com.hjl.oj.service.QuestionSubmitService;
@@ -107,6 +111,17 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
      * 「什么时候做题」看最近一年
      */
     private static final int HOUR_STATS_DAYS = 365;
+
+    /**
+     * 个人主页：日历看近一年，最近通过列几道，标签、语言列几个
+     */
+    private static final int HOME_CALENDAR_DAYS = 365;
+
+    private static final int HOME_RECENT_LIMIT = 20;
+
+    private static final int HOME_TAG_LIMIT = 5;
+
+    private static final int HOME_LANGUAGE_LIMIT = 3;
 
     /**
      * 归档排序字段：判题耗时（judgeInfo.time，ms）
@@ -690,6 +705,61 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
         int solved = toInt(countSolvedByUsers(List.of(userId)).get(userId));
         return new ShareStats(solved, currentStreak(submitsByDay.keySet(), today), weekSolved,
                 weekDays.stream().mapToInt(Integer::intValue).sum(), weekDays);
+    }
+
+    @Override
+    public SolvedRecordVO getSolvedRecord(long userId) {
+        String acceptedSql = JudgeResultEnum.ACCEPTED.getSqlFragment();
+        List<Question> questions = questionService.list(new QueryWrapper<Question>()
+                .select("id", "title", "tags")
+                .eq("isDelete", false)
+                .eq(QuestionServiceImpl.REVIEW_STATUS, QuestionReviewStatusEnum.APPROVED.getValue()));
+        Map<Long, Question> questionById = questions.stream()
+                .collect(Collectors.toMap(Question::getId, Function.identity(), (first, second) -> first));
+        List<QuestionProgressRow> progressRows = this.baseMapper.selectUserQuestionProgress(acceptedSql, userId);
+        SolvedRecordVO vo = new SolvedRecordVO();
+        // 按难度只要总数和通过数，不带每道题的状态（做过没过的也在里面）
+        QuestionProgressVO progress = QuestionStats.buildProgress(questions, progressRows);
+        vo.setTotal(progress.getTotal());
+        vo.setSolved(progress.getSolved());
+        vo.setTags(QuestionStats.buildTagProgress(questions, progressRows).stream()
+                .filter(tag -> tag.getSolved() != null && tag.getSolved() > 0)
+                .sorted(Comparator.comparing(TagProgressVO::getSolved).reversed())
+                .limit(HOME_TAG_LIMIT)
+                .map(tag -> new TagProgressVO(tag.getTag(), tag.getTotal(), tag.getSolved(), null))
+                .toList());
+        vo.setLanguages(this.baseMapper.selectUserLanguageStats(acceptedSql, userId).stream()
+                .filter(row -> toInt(row.getSolvedCount()) > 0)
+                .sorted(Comparator.comparing((LanguageStatRow row) -> toInt(row.getSolvedCount())).reversed())
+                .limit(HOME_LANGUAGE_LIMIT)
+                .map(row -> new LanguageStatVO(row.getLanguage(), languageName(row.getLanguage()), null, null,
+                        toInt(row.getSolvedCount())))
+                .toList());
+        vo.setRecentSolved(this.baseMapper.selectUserFirstAccepted(acceptedSql, userId).stream()
+                .filter(row -> questionById.containsKey(row.getQuestionId()))
+                .limit(HOME_RECENT_LIMIT)
+                .map(row -> {
+                    Question question = questionById.get(row.getQuestionId());
+                    return new SolvedQuestionVO(question.getId(), question.getTitle(),
+                            QuestionStats.parseTags(question.getTags()), row.getSolvedTime(),
+                            languageName(row.getLanguage()), null);
+                })
+                .toList());
+        List<SubmitDayVO> days = this.baseMapper.selectUserSubmitDays(acceptedSql, userId, HOME_CALENDAR_DAYS).stream()
+                .filter(row -> row.getDay() != null)
+                .map(row -> new SubmitDayVO(row.getDay(), toInt(row.getSubmitCount()), toInt(row.getAcceptedCount())))
+                .toList();
+        SubmitCalendarVO calendar = new SubmitCalendarVO();
+        calendar.setDays(days);
+        calendar.setRangeDays(HOME_CALENDAR_DAYS);
+        calendar.setTotalSubmits(days.stream().mapToInt(SubmitDayVO::getSubmitCount).sum());
+        calendar.setAcceptedSubmits(days.stream().mapToInt(SubmitDayVO::getAcceptedCount).sum());
+        vo.setCalendar(calendar);
+        Set<String> activeDays = days.stream().filter(day -> day.getSubmitCount() > 0)
+                .map(SubmitDayVO::getDate).collect(Collectors.toSet());
+        vo.setActiveDays(activeDays.size());
+        vo.setStreak(currentStreak(activeDays, LocalDate.now()));
+        return vo;
     }
 
     /**

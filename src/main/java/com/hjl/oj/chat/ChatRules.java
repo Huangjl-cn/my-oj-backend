@@ -113,6 +113,24 @@ public final class ChatRules {
     }
 
     /**
+     * 表情回应：好友和已经聊起来的陌生人才能回应；陌生人消息里（谁还没回）不能
+     *
+     * @return 不能回应的原因；能回应为空
+     */
+    public static String reactionRefusal(State state, boolean blockedByPeer) {
+        if (state == State.GONE) {
+            return "对方的账号已注销";
+        }
+        if (state == State.BLOCKED) {
+            return "你已拉黑对方";
+        }
+        if (blockedByPeer) {
+            return "对方不接收你的消息";
+        }
+        return state == State.FRIEND || state == State.OPEN ? null : "聊起来之后才能回应";
+    }
+
+    /**
      * @param blockedByPeer   对方拉黑了我（不告诉我是拉黑，只说对方不接收）
      * @param peerPermission  对方设的「谁能给我发消息」
      * @param greetingsToday  我今天已经给几个陌生人先打过招呼

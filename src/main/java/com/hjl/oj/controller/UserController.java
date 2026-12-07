@@ -16,13 +16,16 @@ import com.hjl.oj.model.enums.ImagePurposeEnum;
 import com.hjl.oj.model.enums.MessagePermissionEnum;
 import com.hjl.oj.model.enums.UserRoleEnum;
 import com.hjl.oj.model.vo.AdminUserVO;
+import com.hjl.oj.model.vo.CompareQuestionVO;
 import com.hjl.oj.model.vo.LoginUserVO;
 import com.hjl.oj.model.vo.UserCardVO;
+import com.hjl.oj.model.vo.UserHomeVO;
 import com.hjl.oj.model.vo.UserRoleVO;
 import com.hjl.oj.model.vo.UserVO;
 import com.hjl.oj.service.FriendService;
 import com.hjl.oj.service.ImageRefService;
 import com.hjl.oj.service.ImageService;
+import com.hjl.oj.service.UserHomeService;
 import com.hjl.oj.service.UserImageLimitService;
 import com.hjl.oj.service.UserService;
 import jakarta.annotation.Resource;
@@ -60,6 +63,9 @@ public class UserController {
 
     @Resource
     private FriendService friendService;
+
+    @Resource
+    private UserHomeService userHomeService;
 
     // region 登录相关
 
@@ -253,6 +259,28 @@ public class UserController {
     }
 
     /**
+     * 个人主页：资料和关系、做题记录（他关了只给自己看）、出的题数、和我比的三个数
+     */
+    @GetMapping("/home")
+    public BaseResponse<UserHomeVO> getUserHome(@RequestParam long id, HttpServletRequest request) {
+        ThrowUtils.throwIf(id <= 0, ErrorCode.PARAMS_ERROR);
+        return ResultUtils.success(userHomeService.getHome(id, userService.getLoginUser(request)));
+    }
+
+    /**
+     * 和我比：kind 为 both 都通过 / theirs 他过了我还没过 / mine 我过了他还没过；从易到难
+     */
+    @GetMapping("/home/compare")
+    public BaseResponse<Page<CompareQuestionVO>> compareUserSolved(@RequestParam long id, @RequestParam String kind,
+                                                                   @RequestParam(defaultValue = "1") long current,
+                                                                   @RequestParam(defaultValue = "20") long pageSize,
+                                                                   HttpServletRequest request) {
+        ThrowUtils.throwIf(id <= 0, ErrorCode.PARAMS_ERROR);
+        return ResultUtils.success(userHomeService.compare(id, kind, current, pageSize,
+                userService.getLoginUser(request)));
+    }
+
+    /**
      * 分页获取用户列表（仅管理员）
      */
     @PostMapping("/list/page")
@@ -317,6 +345,9 @@ public class UserController {
         User user = new User();
         BeanUtils.copyProperties(userUpdateMyRequest, user);
         user.setId(loginUser.getId());
+        if (userUpdateMyRequest.getShowSolved() != null) {
+            user.setShowSolved(userUpdateMyRequest.getShowSolved() ? 1 : 0);
+        }
         user.setUserAvatar(imageService.checkAvatar(userUpdateMyRequest.getUserAvatar(), user.getId()));
         boolean result = userService.updateById(user);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);

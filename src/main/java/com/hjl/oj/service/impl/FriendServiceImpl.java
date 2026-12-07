@@ -3,6 +3,7 @@ package com.hjl.oj.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.hjl.oj.chat.ChatProperties;
+import com.hjl.oj.chat.ChatRestrictions;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.exception.ThrowUtils;
@@ -84,6 +85,9 @@ public class FriendServiceImpl implements FriendService {
     @Resource
     private ChatProperties chatProperties;
 
+    @Resource
+    private ChatRestrictions chatRestrictions;
+
     // region 申请
 
     @Override
@@ -106,6 +110,10 @@ public class FriendServiceImpl implements FriendService {
         if (relationService.pendingRequest(me, targetId) != null) {
             return SENT;
         }
+        // 被禁止私信、被多人举报还没处理：不能再申请（对方先申请的上面已经直接通过了）
+        String muted = ChatRestrictions.mutedRefusal(loginUser);
+        ThrowUtils.throwIf(muted != null, ErrorCode.FORBIDDEN_ERROR, muted);
+        ThrowUtils.throwIf(chatRestrictions.isPaused(me), ErrorCode.FORBIDDEN_ERROR, ChatRestrictions.PAUSED_REQUEST);
         Date now = new Date();
         Date cooldownStart = daysBefore(now, chatProperties.getRequestCooldownDays());
         boolean ignoredLately = friendRequestMapper.exists(new QueryWrapper<FriendRequest>()

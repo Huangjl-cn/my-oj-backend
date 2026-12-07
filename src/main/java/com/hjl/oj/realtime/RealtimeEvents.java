@@ -21,9 +21,14 @@ public final class RealtimeEvents {
     public static final String MESSAGE = "message";
 
     /**
-     * 撤回，data 是 {conversationId, messageId}
+     * 撤回，data 是 {conversationId, messageId, removed}；removed 为 true 是管理员因举报删掉的
      */
     public static final String RECALL = "recall";
+
+    /**
+     * 表情回应变了，data 是 {conversationId, messageId, reactions}（这条消息现在全部的回应）
+     */
+    public static final String REACTION = "reaction";
 
     /**
      * 我在别的标签页读了，data 是 {conversationId, lastReadId}

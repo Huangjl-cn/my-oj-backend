@@ -3,9 +3,12 @@ package com.hjl.oj.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.hjl.oj.chat.ChatCards;
+import com.hjl.oj.chat.ChatEmoji;
 import com.hjl.oj.chat.ChatProperties;
 import com.hjl.oj.chat.ChatRateLimiter;
+import com.hjl.oj.chat.ChatRestrictions;
 import com.hjl.oj.chat.ChatRules;
+import com.hjl.oj.chat.ChatStickers;
 import com.hjl.oj.chat.SensitiveWordFilter;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.exception.BusinessException;
@@ -13,12 +16,14 @@ import com.hjl.oj.exception.ThrowUtils;
 import com.hjl.oj.mapper.ChatConversationMapper;
 import com.hjl.oj.mapper.ChatMemberMapper;
 import com.hjl.oj.mapper.ChatMessageMapper;
+import com.hjl.oj.mapper.ChatReactionMapper;
 import com.hjl.oj.model.dto.chat.ChatConversationUpdateRequest;
 import com.hjl.oj.model.dto.chat.ChatSendRequest;
 import com.hjl.oj.model.dto.chat.ConversationUnreadRow;
 import com.hjl.oj.model.entity.ChatConversation;
 import com.hjl.oj.model.entity.ChatMember;
 import com.hjl.oj.model.entity.ChatMessage;
+import com.hjl.oj.model.entity.ChatReaction;
 import com.hjl.oj.model.entity.Friendship;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.ChatCardTypeEnum;
@@ -26,6 +31,7 @@ import com.hjl.oj.model.enums.ChatMessageTypeEnum;
 import com.hjl.oj.model.enums.MessagePermissionEnum;
 import com.hjl.oj.model.vo.ChatCardVO;
 import com.hjl.oj.model.vo.ChatMessageVO;
+import com.hjl.oj.model.vo.ChatReactionVO;
 import com.hjl.oj.model.vo.ChatUnreadVO;
 import com.hjl.oj.model.vo.ChatUserVO;
 import com.hjl.oj.model.vo.ConversationVO;
@@ -105,6 +111,12 @@ public class ChatServiceImpl implements ChatService {
 
     @Resource
     private ContentShareService contentShareService;
+
+    @Resource
+    private ChatReactionMapper reactionMapper;
+
+    @Resource
+    private ChatRestrictions chatRestrictions;
 
     // region 会话
 
@@ -202,9 +214,14 @@ public class ChatServiceImpl implements ChatService {
     @Transactional(rollbackFor = Exception.class)
     public ChatMessageVO sendMessage(ChatSendRequest request, User loginUser) {
         ThrowUtils.throwIf(request == null || request.getConversationId() == null, ErrorCode.PARAMS_ERROR);
+        String sticker = StringUtils.trimToNull(request.getSticker());
         String content = request.getContent();
-        ThrowUtils.throwIf(content == null || content.isBlank(), ErrorCode.PARAMS_ERROR, "消息不能为空");
-        checkLength(content);
+        if (sticker != null) {
+            ThrowUtils.throwIf(!ChatStickers.isValid(sticker), ErrorCode.PARAMS_ERROR, "没有这个表情");
+        } else {
+            ThrowUtils.throwIf(content == null || content.isBlank(), ErrorCode.PARAMS_ERROR, "消息不能为空");
+            checkLength(content);
+        }
         String clientId = StringUtils.trimToNull(request.getClientId());
         ThrowUtils.throwIf(clientId != null && clientId.length() > MAX_CLIENT_ID_LENGTH, ErrorCode.PARAMS_ERROR);
 
@@ -216,10 +233,13 @@ public class ChatServiceImpl implements ChatService {
         }
 
         ChatMember mine = requireMember(request.getConversationId(), me);
-        ChatMessage message = newMessage(mine.getConversationId(), me, ChatMessageTypeEnum.TEXT,
-                sensitiveWordFilter.mask(content));
+        ChatMessage message = sticker != null
+                ? newMessage(mine.getConversationId(), me, ChatMessageTypeEnum.STICKER, sticker)
+                : newMessage(mine.getConversationId(), me, ChatMessageTypeEnum.TEXT, sensitiveWordFilter.mask(content));
         message.setClientId(clientId);
-        ChatMessage stored = deliver(mine, userService.getById(mine.getPeerId()), message, null);
+        // 表情和公开卡片一个规则：要聊起来或者是回复，第一条只能是文字
+        ChatMessage stored = deliver(loginUser, mine, userService.getById(mine.getPeerId()), message,
+                sticker != null ? Boolean.FALSE : null);
         if (stored != message) {
             // 同一条同时重试了两次，另一次已经存好、推过了
             return toMessageVO(stored);
@@ -250,7 +270,7 @@ public class ChatServiceImpl implements ChatService {
         message.setCardType(type.getValue());
         message.setCardId(cardId);
         message.setCardData(cardData);
-        deliver(mine, peer, message, type);
+        deliver(loginUser, mine, peer, message, type.isGrantsAccess());
         if (grant && cardId != null) {
             contentShareService.grant(type.getValue(), cardId, me, peerId);
         }
@@ -283,18 +303,24 @@ public class ChatServiceImpl implements ChatService {
 
     /**
      * 按规则检查后存一条我发的消息，把会话的最后一条往后挪，更新两边的成员（我：发过了、读到这条；对方：出现在列表里）。
-     * card 不为空时是卡片，多查一遍卡片的规则。页面重发撞上唯一索引时返回已经存过的那条
+     * grantsAccess 不为空时不是文字（卡片、OJ 表情），多查一遍卡片的规则。页面重发撞上唯一索引时返回已经存过的那条
      *
-     * @param peer 对方；账号删了是 null
+     * @param peer         对方；账号删了是 null
+     * @param grantsAccess 为空是文字；卡片是这种卡片会不会开权限（笔记、题单），OJ 表情是 false
      */
-    private ChatMessage deliver(ChatMember mine, User peer, ChatMessage message, ChatCardTypeEnum card) {
+    private ChatMessage deliver(User sender, ChatMember mine, User peer, ChatMessage message, Boolean grantsAccess) {
         long me = mine.getUserId();
         long conversationId = mine.getConversationId();
         long peerId = mine.getPeerId();
+        String muted = ChatRestrictions.mutedRefusal(sender);
+        if (muted != null) {
+            throw new BusinessException(ErrorCode.FORBIDDEN_ERROR, muted);
+        }
         ChatMember peerMember = memberOf(conversationId, peerId);
-        ChatRules.State state = ChatRules.state(peer == null, relationService.hasBlocked(me, peerId),
-                peer != null && relationService.isFriend(me, peerId), flag(mine.getHasSent()),
-                peerMember != null && flag(peerMember.getHasSent()));
+        ChatRules.State state = stateOf(mine, peer, peerMember);
+        if (state != ChatRules.State.FRIEND && chatRestrictions.isPaused(me)) {
+            throw new BusinessException(ErrorCode.FORBIDDEN_ERROR, ChatRestrictions.PAUSED);
+        }
         long greetings = state == ChatRules.State.NEW ? countRecentGreetings(me) : 0;
         ChatRules.SendCheck check = ChatRules.checkSend(state,
                 peer != null && relationService.hasBlocked(peerId, me),
@@ -303,7 +329,7 @@ public class ChatServiceImpl implements ChatService {
         if (!check.allowed()) {
             throw new BusinessException(ErrorCode.FORBIDDEN_ERROR, check.refusal());
         }
-        String cardRefusal = card == null ? null : ChatRules.cardRefusal(state, card.isGrantsAccess());
+        String cardRefusal = grantsAccess == null ? null : ChatRules.cardRefusal(state, grantsAccess);
         if (cardRefusal != null) {
             throw new BusinessException(ErrorCode.FORBIDDEN_ERROR, cardRefusal);
         }
@@ -337,6 +363,19 @@ public class ChatServiceImpl implements ChatService {
         return message;
     }
 
+    /**
+     * 会话对我来说是什么状态
+     *
+     * @param peer 对方；账号删了是 null
+     */
+    private ChatRules.State stateOf(ChatMember mine, User peer, ChatMember peerMember) {
+        long me = mine.getUserId();
+        long peerId = mine.getPeerId();
+        return ChatRules.state(peer == null, relationService.hasBlocked(me, peerId),
+                peer != null && relationService.isFriend(me, peerId), flag(mine.getHasSent()),
+                peerMember != null && flag(peerMember.getHasSent()));
+    }
+
     private void checkLength(String text) {
         int maxLength = chatProperties.getMaxMessageLength();
         ThrowUtils.throwIf(text.length() > maxLength, ErrorCode.PARAMS_ERROR, "一条消息最多 " + maxLength + " 字");
@@ -349,7 +388,7 @@ public class ChatServiceImpl implements ChatService {
         ChatMessage message = messageMapper.selectById(messageId);
         boolean card = message != null && ChatMessageTypeEnum.CARD.getValue().equals(message.getType());
         ThrowUtils.throwIf(message == null || !Objects.equals(message.getSenderId(), me)
-                        || !(card || ChatMessageTypeEnum.TEXT.getValue().equals(message.getType())),
+                        || ChatMessageTypeEnum.SYSTEM.getValue().equals(message.getType()),
                 ErrorCode.NOT_FOUND_ERROR, "消息不存在");
         if (flag(message.getRecalled())) {
             return true;
@@ -362,14 +401,131 @@ public class ChatServiceImpl implements ChatService {
                 .eq("id", messageId).eq("recalled", 0)
                 .set("recalled", 1)
                 .set("content", ""));
+        reactionMapper.delete(new QueryWrapper<ChatReaction>().eq("messageId", messageId));
         ChatMember mine = memberOf(message.getConversationId(), me);
         if (card && mine != null) {
             revokeIfLastCard(message, mine.getPeerId());
         }
         List<Long> targets = mine == null ? List.of(me) : List.of(me, mine.getPeerId());
         realtimeHub.publish(targets, RealtimeEvents.RECALL,
-                Map.of("conversationId", message.getConversationId(), "messageId", messageId));
+                Map.of("conversationId", message.getConversationId(), "messageId", messageId, "removed", false));
         return true;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public boolean removeMessage(long messageId) {
+        ChatMessage message = messageMapper.selectById(messageId);
+        if (message == null || flag(message.getRemoved())) {
+            return false;
+        }
+        messageMapper.update(null, new UpdateWrapper<ChatMessage>()
+                .eq("id", messageId)
+                .set("recalled", 1)
+                .set("removed", 1)
+                .set("content", "")
+                .set("cardData", null));
+        reactionMapper.delete(new QueryWrapper<ChatReaction>().eq("messageId", messageId));
+        ChatMember sender = memberOf(message.getConversationId(), message.getSenderId());
+        if (ChatMessageTypeEnum.CARD.getValue().equals(message.getType()) && sender != null) {
+            revokeIfLastCard(message, sender.getPeerId());
+        }
+        ChatConversation conversation = conversationMapper.selectById(message.getConversationId());
+        List<Long> targets = conversation == null ? List.of(message.getSenderId())
+                : List.of(conversation.getUserLow(), conversation.getUserHigh());
+        realtimeHub.publish(targets, RealtimeEvents.RECALL,
+                Map.of("conversationId", message.getConversationId(), "messageId", messageId, "removed", true));
+        return true;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public List<ChatReactionVO> react(long messageId, String emoji, User loginUser) {
+        long me = loginUser.getId();
+        String value = StringUtils.trimToNull(emoji);
+        ThrowUtils.throwIf(value != null && !ChatEmoji.isEmoji(value), ErrorCode.PARAMS_ERROR, "只能用表情回应");
+        ChatMessage message = messageMapper.selectById(messageId);
+        ThrowUtils.throwIf(message == null, ErrorCode.NOT_FOUND_ERROR, "消息不存在");
+        ChatMember mine = requireMember(message.getConversationId(), me);
+        ThrowUtils.throwIf(message.getId() <= nz(mine.getClearedId()), ErrorCode.NOT_FOUND_ERROR, "消息不存在");
+        ThrowUtils.throwIf(flag(message.getRecalled())
+                        || ChatMessageTypeEnum.SYSTEM.getValue().equals(message.getType()),
+                ErrorCode.FORBIDDEN_ERROR, "这条消息不能回应");
+        long peerId = mine.getPeerId();
+        // 取消自己的回应什么时候都可以
+        if (value != null) {
+            String muted = ChatRestrictions.mutedRefusal(loginUser);
+            ThrowUtils.throwIf(muted != null, ErrorCode.FORBIDDEN_ERROR, muted);
+            User peer = userService.getById(peerId);
+            ChatRules.State state = stateOf(mine, peer, memberOf(message.getConversationId(), peerId));
+            String refusal = ChatRules.reactionRefusal(state, peer != null && relationService.hasBlocked(peerId, me));
+            ThrowUtils.throwIf(refusal != null, ErrorCode.FORBIDDEN_ERROR, refusal);
+            ThrowUtils.throwIf(state != ChatRules.State.FRIEND && chatRestrictions.isPaused(me),
+                    ErrorCode.FORBIDDEN_ERROR, ChatRestrictions.PAUSED);
+            if (!rateLimiter.tryAcquire(ChatRateLimiter.REACTION, me, chatProperties.getReactionsPerMinute())) {
+                throw new BusinessException(ErrorCode.CHAT_RATE_LIMITED);
+            }
+        }
+        if (!saveReaction(message, me, value)) {
+            return reactionsOf(List.of(messageId)).getOrDefault(messageId, new ArrayList<>());
+        }
+        List<ChatReactionVO> reactions = reactionsOf(List.of(messageId)).getOrDefault(messageId, new ArrayList<>());
+        Map<String, Object> event = new HashMap<>();
+        event.put("conversationId", message.getConversationId());
+        event.put("messageId", messageId);
+        event.put("reactions", reactions);
+        realtimeHub.publish(List.of(me, peerId), RealtimeEvents.REACTION, event);
+        return reactions;
+    }
+
+    /**
+     * 存我的回应：为空是删掉；每人一条，换表情就改那条。没变时返回 false
+     */
+    private boolean saveReaction(ChatMessage message, long me, String emoji) {
+        QueryWrapper<ChatReaction> mineQuery = new QueryWrapper<ChatReaction>()
+                .eq("messageId", message.getId()).eq("userId", me);
+        if (emoji == null) {
+            return reactionMapper.delete(mineQuery) > 0;
+        }
+        ChatReaction existing = reactionMapper.selectOne(mineQuery);
+        if (existing != null) {
+            if (emoji.equals(existing.getEmoji())) {
+                return false;
+            }
+            reactionMapper.update(null, new UpdateWrapper<ChatReaction>().eq("id", existing.getId())
+                    .set("emoji", emoji).set("createTime", new Date()));
+            return true;
+        }
+        ChatReaction reaction = new ChatReaction();
+        reaction.setConversationId(message.getConversationId());
+        reaction.setMessageId(message.getId());
+        reaction.setUserId(me);
+        reaction.setEmoji(emoji);
+        reaction.setCreateTime(new Date());
+        try {
+            reactionMapper.insert(reaction);
+        } catch (DuplicateKeyException e) {
+            // 两个标签页同时回应：改成这次的
+            reactionMapper.update(null, new UpdateWrapper<ChatReaction>()
+                    .eq("messageId", message.getId()).eq("userId", me)
+                    .set("emoji", emoji).set("createTime", new Date()));
+        }
+        return true;
+    }
+
+    /**
+     * 这些消息的回应，按消息分组，先回应的在前（一次查完）
+     */
+    private Map<Long, List<ChatReactionVO>> reactionsOf(Collection<Long> messageIds) {
+        Map<Long, List<ChatReactionVO>> result = new HashMap<>();
+        if (messageIds.isEmpty()) {
+            return result;
+        }
+        reactionMapper.selectList(new QueryWrapper<ChatReaction>()
+                        .in("messageId", messageIds).orderByAsc("createTime").orderByAsc("id"))
+                .forEach(row -> result.computeIfAbsent(row.getMessageId(), id -> new ArrayList<>())
+                        .add(new ChatReactionVO(row.getUserId(), row.getEmoji())));
+        return result;
     }
 
     /**
@@ -435,6 +591,8 @@ public class ChatServiceImpl implements ChatService {
         vo.setQuiet(quiet);
         vo.setStrangers(strangers);
         vo.setFriendRequests((int) relationService.countPendingTo(me));
+        vo.setMutedUntil(ChatRestrictions.mutedUntil(loginUser));
+        vo.setPaused(chatRestrictions.isPaused(me));
         return vo;
     }
 
@@ -558,7 +716,9 @@ public class ChatServiceImpl implements ChatService {
         vo.setType(message.getType());
         boolean recalled = flag(message.getRecalled());
         vo.setRecalled(recalled);
+        vo.setRemoved(flag(message.getRemoved()));
         vo.setContent(recalled ? null : message.getContent());
+        vo.setReactions(new ArrayList<>());
         if (!recalled && ChatMessageTypeEnum.CARD.getValue().equals(message.getType())) {
             // 只用快照；要按看的人算时用 withCards
             vo.setCardType(message.getCardType());
@@ -571,15 +731,23 @@ public class ChatServiceImpl implements ChatService {
     }
 
     /**
-     * 消息转 VO，卡片按看的人算（没有卡片时不查库）
+     * 消息转 VO，卡片按看的人算（没有卡片时不查库），带上回应（一次查完）
      */
     private List<ChatMessageVO> withCards(List<ChatMessage> rows, User viewer) {
         Map<Long, ChatCardVO> cards = chatCardService.resolve(rows, viewer);
+        Map<Long, List<ChatReactionVO>> reactions = reactionsOf(rows.stream()
+                .filter(row -> !flag(row.getRecalled()))
+                .map(ChatMessage::getId)
+                .toList());
         return rows.stream().map(row -> {
             ChatMessageVO vo = toMessageVO(row);
             ChatCardVO card = cards.get(row.getId());
             if (card != null) {
                 vo.setCard(card);
+            }
+            List<ChatReactionVO> list = reactions.get(row.getId());
+            if (list != null) {
+                vo.setReactions(list);
             }
             return vo;
         }).toList();

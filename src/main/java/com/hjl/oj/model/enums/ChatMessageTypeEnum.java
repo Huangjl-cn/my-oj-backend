@@ -16,7 +16,11 @@ public enum ChatMessageTypeEnum {
     /**
      * 分享卡片（题目、题解、提交、笔记、题单、战绩），见 ChatCardTypeEnum
      */
-    CARD("card");
+    CARD("card"),
+    /**
+     * OJ 表情（AC、orz……），content 是表情的标识，见 ChatStickers
+     */
+    STICKER("sticker");
 
     private final String value;
 
