@@ -50,5 +50,20 @@ public class ChatMessage implements Serializable {
 
     private Integer recalled;
 
+    /**
+     * 卡片类型（ChatCardTypeEnum）；不是卡片为空
+     */
+    private String cardType;
+
+    /**
+     * 卡片指向的对象 id（战绩为空）
+     */
+    private Long cardId;
+
+    /**
+     * 分享时的快照（JSON）：标题等，对象没了时还能显示；战绩的数字
+     */
+    private String cardData;
+
     private Date createTime;
 }

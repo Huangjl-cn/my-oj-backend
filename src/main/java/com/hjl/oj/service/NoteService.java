@@ -11,8 +11,10 @@ import com.hjl.oj.model.vo.NoteOverviewVO;
 import com.hjl.oj.model.vo.NoteSummaryVO;
 import com.hjl.oj.model.vo.NoteVO;
 
+import java.util.List;
+
 /**
- * 笔记：只有作者自己能看能改，别人的笔记当作不存在
+ * 笔记：作者能看能改；分享给了好友的，那个好友能只读地看（还是好友才行）。其他人当作不存在
  */
 public interface NoteService extends IService<Note> {
 
@@ -29,11 +31,14 @@ public interface NoteService extends IService<Note> {
 
     boolean deleteNote(long noteId, User loginUser);
 
+    /**
+     * 自己的笔记可以改；好友分享给我的只读（readOnly = true，带作者）
+     */
     NoteVO getNote(long noteId, User loginUser);
 
     /**
-     * 这个人能不能看这篇笔记：现在只有作者能看。笔记里的图也按它判断（ImageService.canView），
-     * 以后加分享时改这里，getNote 也改成用它
+     * 这个人能不能看这篇笔记：作者本人，或者作者分享给了他、而且两人还是好友。
+     * 笔记里的图也按它判断（ImageService.canView）
      */
     boolean isVisibleTo(Note note, User user);
 
@@ -41,6 +46,11 @@ public interface NoteService extends IService<Note> {
      * 我的笔记，按最近修改排；keyword 在标题和正文里找
      */
     Page<NoteSummaryVO> listMyNotes(NoteQueryRequest request, User loginUser);
+
+    /**
+     * 好友分享给我的笔记（作者还是好友的），新分享的在前
+     */
+    List<NoteSummaryVO> listSharedWithMe(User loginUser);
 
     /**
      * 我的笔记总览：一共几篇、挂题的和自由的各几篇、笔记最多的几个标签

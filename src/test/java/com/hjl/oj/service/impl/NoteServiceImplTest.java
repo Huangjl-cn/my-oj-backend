@@ -9,14 +9,21 @@ import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.model.dto.note.NoteAddRequest;
 import com.hjl.oj.model.dto.note.NoteQueryRequest;
 import com.hjl.oj.model.dto.note.NoteUpdateRequest;
+import com.hjl.oj.model.entity.ContentShare;
+import com.hjl.oj.model.entity.Friendship;
 import com.hjl.oj.model.entity.Note;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.ImagePurposeEnum;
 import com.hjl.oj.model.vo.NoteOverviewVO;
+import com.hjl.oj.model.vo.NoteSummaryVO;
 import com.hjl.oj.model.vo.NoteTagVO;
+import com.hjl.oj.model.vo.NoteVO;
+import com.hjl.oj.service.ContentShareService;
 import com.hjl.oj.service.ImageRefService;
 import com.hjl.oj.service.QuestionService;
+import com.hjl.oj.service.RelationService;
+import com.hjl.oj.service.UserService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -31,6 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -46,6 +55,12 @@ class NoteServiceImplTest {
 
     private final ImageRefService imageRefService = mock(ImageRefService.class);
 
+    private final ContentShareService shareService = mock(ContentShareService.class);
+
+    private final RelationService relationService = mock(RelationService.class);
+
+    private final UserService userService = mock(UserService.class);
+
     private NoteServiceImpl service;
 
     private final User me = user(1L);
@@ -55,6 +70,9 @@ class NoteServiceImplTest {
         service = spy(new NoteServiceImpl());
         ReflectionTestUtils.setField(service, "questionService", questionService);
         ReflectionTestUtils.setField(service, "imageRefService", imageRefService);
+        ReflectionTestUtils.setField(service, "contentShareService", shareService);
+        ReflectionTestUtils.setField(service, "relationService", relationService);
+        ReflectionTestUtils.setField(service, "userService", userService);
         doReturn(0L).when(service).count(any(Wrapper.class));
         doReturn(List.of()).when(service).list(any(Wrapper.class));
         when(questionService.list(any(Wrapper.class))).thenReturn(List.of());
@@ -226,17 +244,79 @@ class NoteServiceImplTest {
         doReturn(true).when(service).removeById(9L);
         service.deleteNote(9L, me);
         verify(imageRefService).clearRefs(ImagePurposeEnum.NOTE, 9L);
+        // 分享出去的也收回
+        verify(shareService).removeResource("note", 9L);
     }
 
+    // region 分享
+
     @Test
-    void onlyTheAuthorCanSeeANoteForNow() {
+    void aNoteIsVisibleToItsAuthorAndToFriendsItWasSharedWith() {
         Note note = note(9L, 1L);
+        User friend = user(2L);
+        User stranger = user(3L);
+        when(shareService.isSharedWith("note", 9L, 2L)).thenReturn(true);
+        when(shareService.isSharedWith("note", 9L, 3L)).thenReturn(true);
+        when(relationService.isFriend(1L, 2L)).thenReturn(true);
 
         assertTrue(service.isVisibleTo(note, me));
-        assertFalse(service.isVisibleTo(note, user(2L)));
+        assertTrue(service.isVisibleTo(note, friend));
+        // 分享过、但已经不是好友了
+        assertFalse(service.isVisibleTo(note, stranger));
+        assertFalse(service.isVisibleTo(note, user(4L)));
         assertFalse(service.isVisibleTo(note, null));
         assertFalse(service.isVisibleTo(null, me));
     }
+
+    @Test
+    void aSharedNoteOpensReadOnlyWithItsAuthor() {
+        doReturn(note(9L, 2L)).when(service).getById(9L);
+        when(shareService.isSharedWith("note", 9L, 1L)).thenReturn(true);
+        when(relationService.isFriend(2L, 1L)).thenReturn(true);
+        User author = user(2L);
+        author.setUserName("小明");
+        when(userService.getById(2L)).thenReturn(author);
+
+        NoteVO vo = service.getNote(9L, me);
+
+        assertTrue(vo.getReadOnly());
+        assertEquals(2L, vo.getOwnerId());
+        assertEquals("小明", vo.getOwnerName());
+        // 只读也不能改
+        doReturn(false).when(service).update(any(Wrapper.class));
+        assertEquals(ErrorCode.NOT_FOUND_ERROR.getCode(),
+                assertThrows(BusinessException.class, () -> service.updateNote(update(9L, 4), me)).getCode());
+    }
+
+    @Test
+    void myOwnNoteIsEditable() {
+        doReturn(note(9L, 1L)).when(service).getById(9L);
+
+        NoteVO vo = service.getNote(9L, me);
+
+        assertFalse(vo.getReadOnly());
+        assertNull(vo.getOwnerId());
+    }
+
+    @Test
+    void sharedWithMeListsNotesFromFriendsOnly() {
+        when(shareService.sharedTo("note", 1L)).thenReturn(List.of(share(21L, 2L), share(22L, 3L)));
+        when(relationService.friendships(eq(1L), anyCollection())).thenReturn(Map.of(2L, new Friendship()));
+        Note note = note(21L, 2L);
+        note.setContent("# 思路\n双指针");
+        doReturn(List.of(note)).when(service).list(any(Wrapper.class));
+        User author = user(2L);
+        author.setUserName("小明");
+        when(userService.listByIds(anyCollection())).thenReturn(List.of(author));
+
+        List<NoteSummaryVO> shared = service.listSharedWithMe(me);
+
+        assertEquals(1, shared.size());
+        assertEquals(21L, shared.get(0).getId());
+        assertEquals("小明", shared.get(0).getOwnerName());
+    }
+
+    // endregion
 
     private ArgumentCaptor<Note> captureSave() {
         ArgumentCaptor<Note> captor = ArgumentCaptor.forClass(Note.class);
@@ -265,6 +345,15 @@ class NoteServiceImplTest {
         note.setTitle("笔记");
         note.setVersion(4);
         return note;
+    }
+
+    private static ContentShare share(long noteId, long ownerId) {
+        ContentShare share = new ContentShare();
+        share.setResourceType("note");
+        share.setResourceId(noteId);
+        share.setOwnerId(ownerId);
+        share.setUserId(1L);
+        return share;
     }
 
     private static Question question(long id, String title) {

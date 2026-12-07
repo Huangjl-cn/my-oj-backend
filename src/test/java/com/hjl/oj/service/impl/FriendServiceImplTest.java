@@ -17,6 +17,7 @@ import com.hjl.oj.model.vo.UserCardVO;
 import com.hjl.oj.realtime.RealtimeEvents;
 import com.hjl.oj.realtime.RealtimeHub;
 import com.hjl.oj.service.ChatService;
+import com.hjl.oj.service.ContentShareService;
 import com.hjl.oj.service.QuestionSubmitService;
 import com.hjl.oj.service.RelationService;
 import com.hjl.oj.service.UserService;
@@ -68,6 +69,8 @@ class FriendServiceImplTest {
 
     private final RealtimeHub realtimeHub = mock(RealtimeHub.class);
 
+    private final ContentShareService shareService = mock(ContentShareService.class);
+
     private final ChatProperties properties = new ChatProperties();
 
     private final User me = user(ME, "我");
@@ -85,6 +88,7 @@ class FriendServiceImplTest {
         ReflectionTestUtils.setField(service, "userService", userService);
         ReflectionTestUtils.setField(service, "questionSubmitService", submitService);
         ReflectionTestUtils.setField(service, "realtimeHub", realtimeHub);
+        ReflectionTestUtils.setField(service, "contentShareService", shareService);
         ReflectionTestUtils.setField(service, "chatProperties", properties);
         when(userService.getById(anyLong())).thenAnswer(call -> user(call.getArgument(0), "用户"));
         when(requestMapper.selectCount(any())).thenReturn(0L);
@@ -218,6 +222,8 @@ class FriendServiceImplTest {
 
         verify(friendshipMapper).delete(any());
         verify(chatService).resetGreetings(ME, OTHER);
+        // 互相分享的笔记、题单也看不了了
+        verify(shareService).removeBetween(ME, OTHER);
         verify(realtimeHub).publish(List.of(ME), RealtimeEvents.FRIEND, Map.of("kind", "removed"));
     }
 
@@ -230,6 +236,15 @@ class FriendServiceImplTest {
         assertEquals(OTHER, saved.getValue().getBlockedId());
         verify(friendshipMapper).delete(any());
         verify(chatService).resetGreetings(ME, OTHER);
+        verify(shareService).removeBetween(ME, OTHER);
+    }
+
+    @Test
+    void deletingAUserRemovesTheirShares() {
+        service.removeUser(OTHER);
+
+        verify(shareService).removeUser(OTHER);
+        verify(chatService).removeUser(OTHER);
     }
 
     @Test

@@ -16,10 +16,13 @@ import com.hjl.oj.model.entity.ChatMember;
 import com.hjl.oj.model.entity.ChatMessage;
 import com.hjl.oj.model.entity.Friendship;
 import com.hjl.oj.model.entity.User;
+import com.hjl.oj.model.enums.ChatCardTypeEnum;
 import com.hjl.oj.model.vo.ChatMessageVO;
 import com.hjl.oj.model.vo.ChatUnreadVO;
 import com.hjl.oj.realtime.RealtimeEvents;
 import com.hjl.oj.realtime.RealtimeHub;
+import com.hjl.oj.service.ChatCardService;
+import com.hjl.oj.service.ContentShareService;
 import com.hjl.oj.service.RelationService;
 import com.hjl.oj.service.UserService;
 import org.junit.jupiter.api.BeforeEach;
@@ -71,6 +74,10 @@ class ChatServiceImplTest {
 
     private final SensitiveWordFilter filter = mock(SensitiveWordFilter.class);
 
+    private final ChatCardService cardService = mock(ChatCardService.class);
+
+    private final ContentShareService shareService = mock(ContentShareService.class);
+
     private final ChatProperties properties = new ChatProperties();
 
     private final List<ChatMember> members = new ArrayList<>();
@@ -97,6 +104,8 @@ class ChatServiceImplTest {
         ReflectionTestUtils.setField(service, "rateLimiter", new ChatRateLimiter());
         ReflectionTestUtils.setField(service, "sensitiveWordFilter", filter);
         ReflectionTestUtils.setField(service, "chatProperties", properties);
+        ReflectionTestUtils.setField(service, "chatCardService", cardService);
+        ReflectionTestUtils.setField(service, "contentShareService", shareService);
 
         mine = member(100L, CONVERSATION, ME, PEER);
         theirs = member(200L, CONVERSATION, PEER, ME);
@@ -240,6 +249,122 @@ class ChatServiceImplTest {
         BusinessException error = assertThrows(BusinessException.class, () -> service.sendMessage(request, me));
 
         assertEquals(ErrorCode.NOT_FOUND_ERROR.getCode(), error.getCode());
+    }
+
+    // endregion
+
+    // region 卡片
+
+    @Test
+    void theFirstMessageToAStrangerCannotBeACard() {
+        BusinessException error = assertThrows(BusinessException.class, () -> sendCard(ChatCardTypeEnum.QUESTION));
+
+        assertEquals("第一条消息只能是文字", error.getMessage());
+        verify(messageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    @Test
+    void publicCardsCanBeSentOnceAStrangerReplied() {
+        mine.setHasSent(1);
+        theirs.setHasSent(1);
+
+        ChatMessageVO sent = sendCard(ChatCardTypeEnum.SUBMISSION);
+
+        assertEquals("card", sent.getType());
+        assertEquals("submission", sent.getCardType());
+        assertEquals("看看我这个", sent.getContent());
+        // 两边各推各的（卡片按看的人算）
+        verify(realtimeHub).publish(eq(List.of(ME)), eq(RealtimeEvents.MESSAGE), any());
+        verify(realtimeHub).publish(eq(List.of(PEER)), eq(RealtimeEvents.MESSAGE), any());
+        verify(shareService, never()).grant(any(), anyLong(), anyLong(), anyLong());
+    }
+
+    @Test
+    void replyingToAStrangerWithACardIsFine() {
+        theirs.setHasSent(1);
+
+        assertEquals("question", sendCard(ChatCardTypeEnum.QUESTION).getCardType());
+    }
+
+    @Test
+    void notesOnlyGoToFriends() {
+        mine.setHasSent(1);
+        theirs.setHasSent(1);
+
+        BusinessException error = assertThrows(BusinessException.class, () -> sendCard(ChatCardTypeEnum.NOTE));
+
+        assertEquals("笔记和题单只能发给好友", error.getMessage());
+        verify(shareService, never()).grant(any(), anyLong(), anyLong(), anyLong());
+    }
+
+    @Test
+    void aNoteSentToAFriendCanBeRead() {
+        when(relationService.isFriend(ME, PEER)).thenReturn(true);
+
+        sendCard(ChatCardTypeEnum.NOTE);
+
+        verify(shareService).grant("note", 7L, ME, PEER);
+    }
+
+    @Test
+    void cardsFollowTheBlockRules() {
+        when(relationService.isFriend(ME, PEER)).thenReturn(true);
+        when(relationService.hasBlocked(PEER, ME)).thenReturn(true);
+
+        BusinessException error = assertThrows(BusinessException.class, () -> sendCard(ChatCardTypeEnum.NOTE));
+
+        assertEquals("对方不接收你的消息", error.getMessage());
+        verify(shareService, never()).grant(any(), anyLong(), anyLong(), anyLong());
+    }
+
+    @Test
+    void recallingTheLastNoteCardTakesBackAccess() {
+        when(messageMapper.selectById(400L)).thenReturn(card(400L, "note", 7L));
+
+        service.recallMessage(400L, me);
+
+        verify(shareService).revoke("note", 7L, ME, PEER);
+    }
+
+    @Test
+    void anotherCopyOfTheCardKeepsAccess() {
+        when(messageMapper.selectById(400L)).thenReturn(card(400L, "note", 7L));
+        when(messageMapper.exists(any())).thenReturn(true);
+
+        service.recallMessage(400L, me);
+
+        verify(shareService, never()).revoke(any(), anyLong(), anyLong(), anyLong());
+    }
+
+    @Test
+    void recalledCardsHideTheCard() {
+        ChatMessage recalled = card(400L, "note", 7L);
+        recalled.setRecalled(1);
+
+        ChatMessageVO vo = ChatServiceImpl.toMessageVO(recalled);
+
+        assertNull(vo.getCard());
+        assertNull(vo.getCardType());
+    }
+
+    @Test
+    void theSharedPanelOnlyTakesKnownTypes() {
+        assertThrows(BusinessException.class, () -> service.listShared(CONVERSATION, "video", null, null, me));
+    }
+
+    private ChatMessageVO sendCard(ChatCardTypeEnum type) {
+        when(conversationMapper.selectOne(any())).thenReturn(conversation(CONVERSATION, null));
+        return service.sendCard(PEER, type, 7L, "{\"title\":\"两数之和\"}", "看看我这个",
+                type.isGrantsAccess(), me);
+    }
+
+    private static ChatMessage card(long id, String cardType, long cardId) {
+        ChatMessage message = message(id, ME, "");
+        message.setType("card");
+        message.setCardType(cardType);
+        message.setCardId(cardId);
+        message.setCardData("{\"title\":\"我的笔记\"}");
+        return message;
     }
 
     // endregion

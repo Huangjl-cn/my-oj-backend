@@ -1,7 +1,10 @@
 package com.hjl.oj.service.impl;
 
 import com.hjl.oj.mapper.QuestionSubmitMapper;
+import com.hjl.oj.model.dto.questionsubmit.FirstAcceptedRow;
 import com.hjl.oj.model.dto.questionsubmit.SubmitDayRow;
+import com.hjl.oj.model.dto.questionsubmit.UserSolvedCountRow;
+import com.hjl.oj.model.dto.share.ShareStats;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.JudgeResultEnum;
 import com.hjl.oj.model.vo.SubmitCalendarVO;
@@ -14,9 +17,14 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.Date;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -69,6 +77,49 @@ class QuestionSubmitServiceImplCalendarTest {
         assertEquals(0, tooLong.getAcceptedSubmits());
         verify(questionSubmitMapper).selectUserSubmitDays(ACCEPTED, 7L, 366);
         verify(questionSubmitMapper).selectUserSubmitDays(ACCEPTED, 7L, 7);
+    }
+
+    @Test
+    void theStreakCountsBackFromTodayOrYesterday() {
+        LocalDate today = LocalDate.of(2026, 12, 7);
+
+        assertEquals(3, QuestionSubmitServiceImpl.currentStreak(
+                Set.of("2026-12-07", "2026-12-06", "2026-12-05", "2026-12-03"), today));
+        // 今天还没做，昨天做了：还算连续
+        assertEquals(2, QuestionSubmitServiceImpl.currentStreak(Set.of("2026-12-06", "2026-12-05"), today));
+        assertEquals(0, QuestionSubmitServiceImpl.currentStreak(Set.of("2026-12-05"), today));
+        assertEquals(0, QuestionSubmitServiceImpl.currentStreak(Set.of(), today));
+    }
+
+    @Test
+    void shareStatsLookAtTheLastSevenDays() {
+        LocalDate today = LocalDate.now();
+        when(questionSubmitMapper.selectUserSubmitDays(ACCEPTED, 7L, 366)).thenReturn(List.of(
+                day(today.minusDays(10).toString(), 5L, 0L),
+                day(today.minusDays(3).toString(), 4L, 1L),
+                day(today.minusDays(1).toString(), 1L, 0L),
+                day(today.toString(), 2L, 1L)));
+        when(questionSubmitMapper.selectUserFirstAccepted(ACCEPTED, 7L)).thenReturn(List.of(
+                solved(1L, today), solved(2L, today.minusDays(6)), solved(3L, today.minusDays(7))));
+        UserSolvedCountRow count = new UserSolvedCountRow();
+        count.setUserId(7L);
+        count.setSolved(12L);
+        when(questionSubmitMapper.selectSolvedCounts(eq(ACCEPTED), any())).thenReturn(List.of(count));
+
+        ShareStats stats = questionSubmitService.getShareStats(user);
+
+        assertEquals(12, stats.solved());
+        assertEquals(2, stats.streak());
+        assertEquals(2, stats.weekSolved());
+        assertEquals(7, stats.weekSubmits());
+        assertEquals(List.of(0, 0, 0, 4, 0, 1, 2), stats.weekDays());
+    }
+
+    private static FirstAcceptedRow solved(long questionId, LocalDate day) {
+        FirstAcceptedRow row = new FirstAcceptedRow();
+        row.setQuestionId(questionId);
+        row.setSolvedTime(Date.from(day.atTime(9, 0).atZone(ZoneId.systemDefault()).toInstant()));
+        return row;
     }
 
     private static SubmitDayRow day(String date, Long submits, Long accepted) {

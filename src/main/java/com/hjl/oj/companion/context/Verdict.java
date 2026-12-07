@@ -34,4 +34,20 @@ public enum Verdict {
     public boolean terminal() {
         return this != JUDGING;
     }
+
+    /**
+     * 给前端的标识：accepted / wrong_answer / time_limit / memory_limit / runtime_error / compile_error，
+     * 系统错误、认不出的、判题中都是 other（学习统计的结果分布、分享的提交卡片都用它）
+     */
+    public String key() {
+        return switch (this) {
+            case ACCEPTED -> "accepted";
+            case WRONG_ANSWER -> "wrong_answer";
+            case TIME_LIMIT_EXCEEDED -> "time_limit";
+            case MEMORY_LIMIT_EXCEEDED -> "memory_limit";
+            case RUNTIME_ERROR -> "runtime_error";
+            case COMPILE_ERROR -> "compile_error";
+            default -> "other";
+        };
+    }
 }

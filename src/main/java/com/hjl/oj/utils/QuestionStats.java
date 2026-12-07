@@ -83,7 +83,7 @@ public final class QuestionStats {
     /**
      * 通过过就算已通过；否则有提交还在判题算判题中；其余算没通过
      */
-    static String statusOf(QuestionProgressRow row) {
+    public static String statusOf(QuestionProgressRow row) {
         if (isTrue(row.getAccepted())) {
             return STATUS_PASSED;
         }

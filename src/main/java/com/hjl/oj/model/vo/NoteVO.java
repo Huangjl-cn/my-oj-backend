@@ -40,4 +40,18 @@ public class NoteVO implements Serializable {
     private Date createTime;
 
     private Date updateTime;
+
+    /**
+     * 别人分享给我的：只读
+     */
+    private Boolean readOnly;
+
+    /**
+     * 作者（别人分享给我的时候才有）
+     */
+    private Long ownerId;
+
+    private String ownerName;
+
+    private String ownerAvatar;
 }

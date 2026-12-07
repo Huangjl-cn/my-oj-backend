@@ -74,7 +74,8 @@ GET  /api/chat/unread
 
 - 往上翻传 `beforeId`（当前最早一条的 id）；补拉传 `afterId`（当前最后一条的 id）。
 - `clientId`：页面生成（最长 64），失败重发时带同一个，后端不会存两条。
-- `ChatMessageVO`：`id`（按 id 排就是发送顺序）、`conversationId`、`senderId`、`type`（`text` / `system`，系统提示如「你们已经是好友了」显示在中间）、`content`（撤回后为空）、`recalled`、`clientId`、`createTime`。
+- `ChatMessageVO`：`id`（按 id 排就是发送顺序）、`conversationId`、`senderId`、`type`（`text` / `system` / `card`，系统提示如「你们已经是好友了」显示在中间）、`content`（撤回后为空；卡片消息是附言，可以为空）、`recalled`、`clientId`、`createTime`；卡片消息另有 `cardType`、`cardId`、`card`（见「分享」）。
+- 撤回：文字和卡片都能撤（2 分钟内）。
 - 发送被拒的 `message`：「对方回复前只能发一条」「对方只接收好友的消息」「今天打招呼的人太多了，明天再来」「对方不接收你的消息」「你已拉黑对方」「对方的账号已注销」。
 
 `/chat/unread`（侧栏红点）：
@@ -84,6 +85,38 @@ GET  /api/chat/unread
 ```
 
 数字 = `messages + friendRequests`（`messages` 不含免打扰和陌生人消息）；为 0 但 `quiet` 时只亮小圆点。
+
+## 分享
+
+题目、题解、提交、笔记、题单、战绩发到聊天里是一张卡片（`type = card`）。
+
+```http
+POST /api/share/send    {"type": "note", "id": "9", "userIds": ["2", "3"], "message": "看看这个"}
+POST /api/share/revoke  {"type": "note", "id": "9", "userId": "2"}     # 收回笔记、题单：对方不能再看
+GET  /api/share/list?type=note&id=9                                    # 分享给了谁（还是好友的）
+GET  /api/chat/shared?conversationId=&type=&beforeId=&limit=           # 「分享过的」：新的在前，type 为空是全部
+GET  /api/note/shared                                                  # 好友分享给我的笔记
+GET  /api/question_list/shared                                         # 好友分享给我的题单
+POST /api/question_list/copy    {"id": "30"}                           # 复制成我的题单，返回新 id
+```
+
+- `type`：`question` 题目 / `solution` 题解（`id` 填题目 id）/ `submission` 提交 / `note` 笔记 / `list` 题单 / `stats` 战绩（不填 `id`）。一次最多 20 人，附言最多 200 字。在聊天里用「+」或粘贴链接发卡片，也走这个接口（`userIds` 只有对方一个）。
+- 规则：好友什么都能发；不是好友时只能发题目、题解、提交、战绩，而且要已经聊起来（或者对方先发来、我这是回复），第一条只能是文字；笔记、题单只能发给好友。只能分享自己的笔记和题单（官方题单谁都能分享）、审核通过的题、判完的提交。
+- 返回每个人的结果 `[{userId, success, error, message}]`：一个人发不了（被拒的原因在 `error`，如「笔记和题单只能发给好友」「第一条消息只能是文字」，以及发消息的那些）不影响其他人；`message` 是发出的卡片消息。
+- 笔记、自己的题单发给好友时同时开只读：对方在 `/note/get` 拿到 `readOnly = true` 和作者（`ownerId`、`ownerName`、`ownerAvatar`），题单的 `editable = false`、带作者；别人的「我的收藏」叫「某某的收藏」。删好友、拉黑、删掉笔记或题单、收回、撤回最后一张这样的卡片时权限就没了。
+
+`card`（`ChatCardVO`）是分享时存下的快照加上按看的人现算的信息，不同类型用到的字段不同：
+
+| 类型 | 字段 |
+|---|---|
+| 公共 | `type`、`id`、`available`（`false` 显示「已失效」：删了、收回了、不再是好友、题目下架）、`title`（失效时是分享时的标题） |
+| 题目、题解 | `tags`、`submitNum`、`acceptedNum`、`viewerStatus` / `senderStatus`（看的人、发的人：`passed` / `failed` / `judging`，没做过为空）。题解卡片不显示内容，点开先确认 |
+| 提交 | `questionId`、`questionTitle`、`judgeResult`（`accepted` / `wrong_answer` / `time_limit` / `memory_limit` / `runtime_error` / `compile_error` / `other`）、`judgeText`、`language`、`time`（ms）、`memory`（KB）、`beatPercent`（通过的才有，0～100）、`authorId` / `authorName` |
+| 笔记 | `excerpt`（能打开时才有）、`updateTime`、`questionId`、`questionTitle`、`authorName` |
+| 题单 | `listType`、`questionCount`、`solvedCount`（看的人通过了几道）、`authorName`（官方题单为空） |
+| 战绩 | `solved`、`streak`、`weekSolved`、`weekSubmits`、`weekDays`（最近 7 天每天的提交次数，从 6 天前到今天）、`authorName`，都是分享那一刻的 |
+
+- 消息列表、`/chat/shared` 和推送的 `message` 事件里的卡片都是按看的人算好的；会话列表里最后一条消息的 `card` 只有快照（够显示摘要「[题目] 两数之和」）。
 
 ## 好友
 

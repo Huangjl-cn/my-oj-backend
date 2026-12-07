@@ -16,6 +16,7 @@ import com.hjl.oj.exception.ThrowUtils;
 import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
 import com.hjl.oj.mapper.QuestionSubmitMapper;
 import com.hjl.oj.model.dto.questionsubmit.*;
+import com.hjl.oj.model.dto.share.ShareStats;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.QuestionSubmit;
 import com.hjl.oj.model.entity.User;
@@ -47,6 +48,9 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
@@ -80,6 +84,11 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
      */
     private static final int MIN_CALENDAR_DAYS = 7;
     private static final int MAX_CALENDAR_DAYS = 366;
+
+    /**
+     * 战绩里「最近几天」
+     */
+    private static final int SHARE_WEEK_DAYS = 7;
     /**
      * 学习统计里「最近通过」最多列几道
      */
@@ -628,15 +637,7 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
         Map<String, String> texts = new HashMap<>();
         for (VerdictCountRow row : rows) {
             Verdict verdict = VerdictClassifier.classify(row.getStatus(), row.getMessage());
-            String key = switch (verdict) {
-                case ACCEPTED -> "accepted";
-                case WRONG_ANSWER -> "wrong_answer";
-                case TIME_LIMIT_EXCEEDED -> "time_limit";
-                case MEMORY_LIMIT_EXCEEDED -> "memory_limit";
-                case RUNTIME_ERROR -> "runtime_error";
-                case COMPILE_ERROR -> "compile_error";
-                default -> "other";
-            };
+            String key = verdict.key();
             texts.putIfAbsent(key, "other".equals(key) ? "其他" : verdict.getText());
             counts.computeIfAbsent(key, ignored -> new int[1])[0] += toInt(row.getSubmitCount());
         }
@@ -666,6 +667,60 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
                 .filter(row -> row.getAccepted() != null && row.getAccepted() > 0)
                 .map(QuestionProgressRow::getQuestionId)
                 .toList();
+    }
+
+    @Override
+    public ShareStats getShareStats(User loginUser) {
+        long userId = loginUser.getId();
+        String acceptedSql = JudgeResultEnum.ACCEPTED.getSqlFragment();
+        Map<String, Integer> submitsByDay = new HashMap<>();
+        this.baseMapper.selectUserSubmitDays(acceptedSql, userId, MAX_CALENDAR_DAYS).stream()
+                .filter(row -> row.getDay() != null)
+                .forEach(row -> submitsByDay.merge(row.getDay(), toInt(row.getSubmitCount()), Integer::sum));
+        LocalDate today = LocalDate.now();
+        List<Integer> weekDays = new ArrayList<>();
+        for (int back = SHARE_WEEK_DAYS - 1; back >= 0; back--) {
+            weekDays.add(submitsByDay.getOrDefault(today.minusDays(back).toString(), 0));
+        }
+        Date weekStart = Date.from(today.minusDays(SHARE_WEEK_DAYS - 1L).atStartOfDay(ZoneId.systemDefault())
+                .toInstant());
+        int weekSolved = (int) this.baseMapper.selectUserFirstAccepted(acceptedSql, userId).stream()
+                .filter(row -> row.getSolvedTime() != null && !row.getSolvedTime().before(weekStart))
+                .count();
+        int solved = toInt(countSolvedByUsers(List.of(userId)).get(userId));
+        return new ShareStats(solved, currentStreak(submitsByDay.keySet(), today), weekSolved,
+                weekDays.stream().mapToInt(Integer::intValue).sum(), weekDays);
+    }
+
+    /**
+     * 连续做题天数：今天做了就从今天往前数；今天还没做但昨天做了，也算还在连续（和前端学习统计页一样）
+     *
+     * @param activeDays 有提交的日子，yyyy-MM-dd
+     */
+    static int currentStreak(Set<String> activeDays, LocalDate today) {
+        LocalDate cursor = activeDays.contains(today.toString()) ? today : today.minusDays(1);
+        int streak = 0;
+        while (activeDays.contains(cursor.toString())) {
+            streak++;
+            cursor = cursor.minusDays(1);
+        }
+        return streak;
+    }
+
+    @Override
+    public Map<Long, String> questionStatuses(long userId, Collection<Long> questionIds) {
+        Map<Long, String> statuses = new HashMap<>();
+        if (questionIds == null || questionIds.isEmpty()) {
+            return statuses;
+        }
+        Set<Long> wanted = new HashSet<>(questionIds);
+        for (QuestionProgressRow row : this.baseMapper.selectUserQuestionProgress(
+                JudgeResultEnum.ACCEPTED.getSqlFragment(), userId)) {
+            if (wanted.contains(row.getQuestionId())) {
+                statuses.put(row.getQuestionId(), QuestionStats.statusOf(row));
+            }
+        }
+        return statuses;
     }
 
     @Override

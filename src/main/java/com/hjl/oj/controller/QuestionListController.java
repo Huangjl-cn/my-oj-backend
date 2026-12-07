@@ -7,6 +7,7 @@ import com.hjl.oj.common.ResultUtils;
 import com.hjl.oj.exception.ThrowUtils;
 import com.hjl.oj.model.dto.questionlist.QuestionFavoriteRequest;
 import com.hjl.oj.model.dto.questionlist.QuestionListAddRequest;
+import com.hjl.oj.model.dto.questionlist.QuestionListCopyRequest;
 import com.hjl.oj.model.dto.questionlist.QuestionListItemRequest;
 import com.hjl.oj.model.dto.questionlist.QuestionListSortRequest;
 import com.hjl.oj.model.dto.questionlist.QuestionListUpdateRequest;
@@ -56,7 +57,15 @@ public class QuestionListController {
     }
 
     /**
-     * 题单详情和里面的题；别人的自建题单和收藏返回「不存在」
+     * 好友分享给我的题单（作者还是好友的），新分享的在前；只读
+     */
+    @GetMapping("/shared")
+    public BaseResponse<List<QuestionListVO>> listSharedQuestionLists(HttpServletRequest request) {
+        return ResultUtils.success(questionListService.listSharedWithMe(userService.getLoginUser(request)));
+    }
+
+    /**
+     * 题单详情和里面的题；别人的自建题单和收藏返回「不存在」，好友分享给我的只读（editable = false）
      */
     @GetMapping("/get")
     public BaseResponse<QuestionListDetailVO> getQuestionList(@RequestParam long id, HttpServletRequest request) {
@@ -69,6 +78,17 @@ public class QuestionListController {
     @PostMapping("/add")
     public BaseResponse<Long> addQuestionList(@RequestBody QuestionListAddRequest addRequest, HttpServletRequest request) {
         return ResultUtils.success(questionListService.addList(addRequest, userService.getLoginUser(request)));
+    }
+
+    /**
+     * 把能看的题单（官方、好友分享的、自己的）复制成我的自建题单，返回新题单的 id
+     */
+    @PostMapping("/copy")
+    public BaseResponse<Long> copyQuestionList(@RequestBody QuestionListCopyRequest copyRequest,
+                                               HttpServletRequest request) {
+        ThrowUtils.throwIf(copyRequest == null || copyRequest.getId() == null, ErrorCode.PARAMS_ERROR);
+        return ResultUtils.success(questionListService.copyList(copyRequest.getId(),
+                userService.getLoginUser(request)));
     }
 
     @PostMapping("/update")
