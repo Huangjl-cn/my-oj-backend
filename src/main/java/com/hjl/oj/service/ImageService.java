@@ -9,6 +9,7 @@ import com.hjl.oj.model.vo.ImageCleanupRunVO;
 import com.hjl.oj.model.vo.ImageOverviewVO;
 import com.hjl.oj.model.vo.ImageUploadVO;
 import com.hjl.oj.model.vo.ImageUsageVO;
+import com.hjl.oj.model.vo.UserImageLimitVO;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
@@ -91,4 +92,9 @@ public interface ImageService extends IService<Image> {
      * @param running 现在是不是正在清理（不在清理时，还停在「进行中」的记录是服务重启中断的）
      */
     List<ImageCleanupRunVO> listCleanupRuns(boolean running);
+
+    /**
+     * 单独设了上传限额的人（最近改的在前），带上他们现在用了多少空间
+     */
+    List<UserImageLimitVO> listUserLimits();
 }

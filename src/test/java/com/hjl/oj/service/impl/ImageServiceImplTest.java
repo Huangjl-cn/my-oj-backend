@@ -13,13 +13,15 @@ import com.hjl.oj.model.entity.ImageRef;
 import com.hjl.oj.model.entity.Note;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.User;
+import com.hjl.oj.model.entity.UserImageLimit;
 import com.hjl.oj.model.vo.ImageCleanupRunVO;
 import com.hjl.oj.model.vo.ImageUploadVO;
 import com.hjl.oj.model.vo.ImageUsageVO;
+import com.hjl.oj.model.vo.UserImageLimitVO;
 import com.hjl.oj.service.ImageRefService;
 import com.hjl.oj.service.NoteService;
 import com.hjl.oj.service.QuestionService;
-import com.hjl.oj.service.SystemSettingService;
+import com.hjl.oj.service.UserImageLimitService;
 import com.hjl.oj.service.UserService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -59,7 +61,7 @@ class ImageServiceImplTest {
 
     private final ImageStorage storage = mock(ImageStorage.class);
 
-    private final SystemSettingService settings = mock(SystemSettingService.class);
+    private final UserImageLimitService limits = mock(UserImageLimitService.class);
 
     private final ImageRefService refs = mock(ImageRefService.class);
 
@@ -84,13 +86,13 @@ class ImageServiceImplTest {
         service = spy(new ImageServiceImpl());
         ReflectionTestUtils.setField(service, "imageStorage", storage);
         ReflectionTestUtils.setField(service, "imageProperties", properties);
-        ReflectionTestUtils.setField(service, "systemSettingService", settings);
+        ReflectionTestUtils.setField(service, "userImageLimitService", limits);
         ReflectionTestUtils.setField(service, "imageRefService", refs);
         ReflectionTestUtils.setField(service, "noteService", noteService);
         ReflectionTestUtils.setField(service, "questionService", questionService);
         ReflectionTestUtils.setField(service, "userService", userService);
         ReflectionTestUtils.setField(service, "cleanupRunMapper", runMapper);
-        when(settings.getImageLimits()).thenReturn(ImageLimits.defaults());
+        when(limits.getLimits(anyLong())).thenAnswer(call -> ImageLimits.defaults());
         when(userService.isAdmin(admin)).thenReturn(true);
         doReturn(true).when(service).save(any(Image.class));
         doReturn(0L).when(service).todayCount(anyLong());
@@ -184,12 +186,27 @@ class ImageServiceImplTest {
     }
 
     @Test
-    void zeroInTheSettingsTurnsUploadsOff() {
+    void zeroInTheLimitsTurnsUploadsOff() {
         ImageLimits off = ImageLimits.defaults();
         off.setDailyCount(0);
-        when(settings.getImageLimits()).thenReturn(off);
+        when(limits.getLimits(1L)).thenReturn(off);
 
         assertMessage(() -> service.upload(png(10, 10, 0), "note", me), "图片上传已关闭");
+    }
+
+    @Test
+    void aPersonalLimitAppliesToThatUserOnly() {
+        ImageLimits mine = ImageLimits.defaults();
+        mine.setMaxBytes(100L * 1024);
+        mine.setDailyCount(5);
+        when(limits.getLimits(1L)).thenReturn(mine);
+        MockMultipartFile picture = png(10, 10, 200 * 1024);
+
+        assertMessage(() -> service.upload(picture, "note", me), "图片超过 100KB");
+        ImageUsageVO usage = service.getUsage(me);
+        assertEquals(5, usage.getDailyCount());
+        assertEquals(100L * 1024, usage.getMaxBytes());
+        assertTrue(service.upload(picture, "note", user(2L)).getUrl().startsWith("/img/check/note/"));
     }
 
     @Test
@@ -380,6 +397,40 @@ class ImageServiceImplTest {
         assertEquals("管理员小王", whileRunning.get(0).getOperatorName());
         assertNull(whileRunning.get(1).getOperatorName());
         assertEquals("interrupted", afterRestart.get(0).getStatus());
+    }
+
+    @Test
+    void listsPersonalLimitsWithTheirUsersAndUsage() {
+        UserImageLimit mine = new UserImageLimit();
+        mine.setUserId(1L);
+        mine.setDailyCount(5);
+        UserImageLimit deletedUsers = new UserImageLimit();
+        deletedUsers.setUserId(7L);
+        deletedUsers.setQuotaBytes(0L);
+        when(limits.list(any(Wrapper.class))).thenReturn(List.of(mine, deletedUsers));
+        me.setUserName("小明");
+        me.setUserAccount("xiaoming");
+        doReturn(List.of(me)).when(userService).listByIds(any());
+        doReturn(4096L).when(service).usedBytes(1L);
+
+        List<UserImageLimitVO> list = service.listUserLimits();
+
+        assertEquals(1, list.size());
+        UserImageLimitVO vo = list.get(0);
+        assertEquals(1L, vo.getUserId());
+        assertEquals("小明", vo.getUserName());
+        assertEquals("xiaoming", vo.getUserAccount());
+        assertEquals(5, vo.getDailyCount());
+        assertNull(vo.getMaxBytes());
+        assertEquals(4096L, vo.getUsedBytes());
+    }
+
+    @Test
+    void noPersonalLimitsNeedNoUserLookup() {
+        when(limits.list(any(Wrapper.class))).thenReturn(List.of());
+
+        assertTrue(service.listUserLimits().isEmpty());
+        verify(userService, never()).listByIds(any());
     }
 
     private static void assertMessage(Runnable action, String message) {

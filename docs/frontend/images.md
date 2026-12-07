@@ -63,7 +63,7 @@ GET /api/image/usage
 
 ## 图片管理（管理员）
 
-### 上传限额
+### 默认限额
 
 ```http
 GET  /api/setting/image-limits
@@ -71,6 +71,27 @@ POST /api/setting/image-limits/update
 ```
 
 只管普通用户，管理员不受限额。字段：`maxBytes`、`gifMaxBytes`（100KB～10MB）、`dailyCount`（0～10000）、`quotaBytes`（0～100GB），单位字节；每天张数或空间为 0 时普通用户不能上传。更新时没传的字段不变，改完立刻生效，返回改后的全部值；超出范围返回 40000，比如「单张图片上限：100KB～10MB」。
+
+### 单独限额
+
+给某个人单独设，没设的项照样用默认限额。
+
+```http
+GET  /api/image/admin/limit/list
+POST /api/image/admin/limit/update
+POST /api/image/admin/limit/delete
+```
+
+`list` 返回单独设了限额的人，最近改的在前：
+
+| 字段 | 说明 |
+|---|---|
+| `userId` / `userName` / `userAccount` / `userAvatar` | 是谁 |
+| `maxBytes` / `gifMaxBytes` / `dailyCount` / `quotaBytes` | 单独设的值；null 表示这一项用默认限额 |
+| `usedBytes` | 现在用了多少空间（同「我的用量」） |
+| `updateTime` | 最后改的时间 |
+
+`update` 传 `{ "userId": "…", "maxBytes": …, "gifMaxBytes": …, "dailyCount": …, "quotaBytes": … }`：传的就是这个人现在的全部单独值，没传或 null 的项用默认限额，全部为 null 等于恢复默认。范围和默认限额一样，超出返回 40000；用户不存在返回 40400「用户不存在」，给管理员设返回 40000「管理员不受限额」。`delete` 传 `{ "id": "<用户 id>" }`，恢复默认。删用户时他的单独限额一起删掉。
 
 ### 概览
 
