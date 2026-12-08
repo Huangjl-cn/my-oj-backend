@@ -26,14 +26,31 @@ public class EmailCodes {
      * 用途：注册、找回密码、绑定邮箱。同一个邮箱不同用途的验证码互不相干
      */
     public enum Purpose {
-        REGISTER("注册 MyOJ 账号"),
-        RESET("找回 MyOJ 账号的密码"),
-        BIND("给 MyOJ 账号绑定这个邮箱");
+        REGISTER("验证你的邮箱", "注册 MyOJ 账号"),
+        RESET("重置密码", "找回 MyOJ 账号的密码"),
+        BIND("绑定邮箱", "给 MyOJ 账号绑定这个邮箱");
+
+        private final String title;
 
         private final String action;
 
-        Purpose(String action) {
+        Purpose(String title, String action) {
+            this.title = title;
             this.action = action;
+        }
+
+        /**
+         * 邮件里的标题
+         */
+        String title() {
+            return title;
+        }
+
+        /**
+         * 「你正在……」
+         */
+        String action() {
+            return action;
         }
     }
 
@@ -100,7 +117,8 @@ public class EmailCodes {
         }
         String code = String.format("%06d", random.nextInt(1_000_000));
         try {
-            mailer.send(email, "MyOJ 验证码：" + code, text(purpose, code));
+            mailer.send(email, CodeMail.of(purpose, code, properties.getCodeTtlMinutes(),
+                    properties.getMail().getSiteUrl()));
         } catch (RuntimeException e) {
             log.error("给 {} 发验证码失败", Emails.mask(email), e);
             throw new BusinessException(ErrorCode.OPERATION_ERROR, "邮件没发出去，稍后再试");
@@ -141,12 +159,6 @@ public class EmailCodes {
 
     int pending() {
         return codes.size();
-    }
-
-    private String text(Purpose purpose, String code) {
-        return "你好！\n\n你正在" + purpose.action + "，验证码是：" + code + "\n\n"
-                + properties.getCodeTtlMinutes() + " 分钟内有效，不要告诉别人。如果不是你本人操作，忽略这封邮件即可。\n\n"
-                + "—— MyOJ";
     }
 
     private void sweep(long now) {

@@ -172,6 +172,8 @@ account:
     # log：只把邮件内容（含验证码）打进日志，开发用；线上在 application-prod.yml 里改成 smtp
     mode: log
     from-name: MyOJ
+    # 网站地址，写在邮件底部
+    site-url: https://myoj.space
 # 实时推送（realtime/ 包，GET /realtime/stream）。连接记在内存里，只适用于单实例部署
 realtime:
   # 心跳间隔（秒），要比 nginx 的读超时（/api/realtime/ 是 1 小时）短得多

@@ -172,7 +172,8 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 - **注册**：账号 4 到 20 位字母、数字、下划线（老账号不受影响），昵称 1 到 20 字，邮箱要验证码（`purpose=register`，发之前查邮箱没被占用）；一个 IP 一天最多注册 5 个（`account.registrations-per-ip-per-day`）。
 - **人机校验**（`ProofOfWork`）：工作量证明，浏览器找 nonce 让 `SHA-256(challenge + nonce)` 开头有 N 个 0 比特（发验证码 18，登录 20）。题目自带用途、难度、到期时间和 HMAC 签名（密钥每次启动随机生成，重启后旧题作废），后端不存题目；用过的记到过期，不能用两次。发验证码、找回密码一定要；登录只在 15 分钟内这个账号输错 5 次或这个 IP 输错 20 次以后要（返回 `CHALLENGE_REQUIRED` 42800）。
 - **验证码**（`EmailCodes`）：6 位数字，10 分钟、最多试 5 次、用过作废，只存哈希，在内存里（重启后要重新获取）。发之前查频率（`ACCOUNT_RATE_LIMITED` 42920）：同一邮箱同一用途 60 秒、一个邮箱一天 10 封、一个 IP 一天 20 封、全站一天 200 封（阿里云邮件推送的免费额度一天最多用 200 封）。计数都在 `AttemptCounter`（内存，单实例内有效）。
-- **发信**（`AccountMailer`，按 `account.mail.mode` 选）：dev 是 `log`，只把邮件（含验证码）打进日志；prod 是 `smtp`，经阿里云邮件推送的 SMTP（`smtpdm.aliyun.com:465`，SSL），账号即发件地址 `MAIL_USERNAME`，密码 `MAIL_PASSWORD`。健康检查不包括邮件（`management.health.mail.enabled=false`）。
+- **发信**（`AccountMailer`，按 `account.mail.mode` 选）：dev 是 `log`，只把邮件的标题和纯文字版（含验证码）打进日志；prod 是 `smtp`，经阿里云邮件推送的 SMTP（`smtpdm.aliyun.com:465`，SSL），账号即发件地址 `MAIL_USERNAME`，密码 `MAIL_PASSWORD`。健康检查不包括邮件（`management.health.mail.enabled=false`）。
+- **验证码邮件**（`CodeMail`）：HTML 版套 `resources/mail/code.html`（表格排版 + 行内样式，各家邮箱才显示得一样），和内容相同的纯文字版一起发，鸭鸭 `mail/logo.png` 作为附件嵌在信里（`cid:logo`）；三种用途只换标题和第一句。邮件标题「123456 是你的 MyOJ 验证码」，底部的网站地址是 `account.mail.site-url`（默认 `https://myoj.space`）。
 - **IP**（`ClientIp`）：取 nginx 的 `X-Real-IP`（nginx 会覆盖浏览器带的同名头；后端端口只在本机，外面伪造不了），没有就用连接地址。
 - **找回密码**：账号或邮箱 → 验证码发到绑定的邮箱（返回打码的邮箱）；没绑邮箱的账号提示找管理员；填的邮箱没有账号时照样说发了、但不发。设新密码后清掉这个账号的失败次数。
 - **绑定 / 更换邮箱**：验证码发到新邮箱（`purpose=bind`，要登录），再输现在的密码。
