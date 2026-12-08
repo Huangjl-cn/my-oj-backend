@@ -114,7 +114,7 @@ class AccountServiceImplTest {
         assertMessage("账号要 4 到 20 位，只能用字母、数字和下划线", () -> service.register(chinese, IP));
         UserRegisterRequest mismatch = registerRequest();
         mismatch.setCheckPassword("password-2");
-        assertMessage("两次输入的密码不一致", () -> service.register(mismatch, IP));
+        assertMessage("两次输入的密码不一样",() -> service.register(mismatch, IP));
         UserRegisterRequest badEmail = registerRequest();
         badEmail.setEmail("alice");
         assertMessage("邮箱格式不对", () -> service.register(badEmail, IP));
