@@ -24,7 +24,7 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 - **数据库结构**由 Flyway 管，表结构的唯一来源是 `src/main/resources/db/migration/`：`V1__init.sql` 是 Flyway 接管前的全部表，之后每次改表加一个新版本（`V2__question_review.sql`、`V3__hint_levels.sql`……）。后端启动时按版本号执行还没执行过的，记录在 `flyway_schema_history`；已经有表、但没有记录的库（接管前建的）把现有结构记为第 1 版（`baseline-on-migrate`）。
   - 要读写数据、靠 SQL 写不出来的迁移用 Java 写，放在 `src/main/java/db/migration/`（例如 `V5__starter_code_stdin`：把没人改过的初始代码换成标准输入的新模板，判断用冻结在旁边的旧生成逻辑 `LegacyArgsStarterCode`；`V8__cpp_starter_oj_io` 同样把没人改过的 C++ 初始代码换成用判题读写库的模板，旧逻辑冻结在 `LegacyJsonCppStarterCode`；`V9__cpp_starter_using_std` 再换成带 `using namespace std` 的，冻结在 `LegacyStdCppStarterCode`）。冻结的生成逻辑里按值类型的 `switch` 都有 `default`：之后加的类型不会出现在当时的模板里，加类型时不用改它们。
   - **执行过的版本不能再改**（校验值对不上会拒绝启动），要调整就再加一个版本；MySQL 的表结构变更不能回滚，迁移失败时后端起不来、部署脚本会切回上一版，修好后再部署。新加的列要有默认值，让切回的旧版本照常能跑。
-  - 开发用管理员 admin / 12345678 在 `db/dev/R__dev_admin.sql`，只在 dev 下执行（`application-dev.yml` 多加了这个目录），只在 user 表为空时插入；线上没有默认管理员。
+  - 开发用管理员 admin / 12345678 在 `db/dev/R__dev_admin.sql`，只在 dev 下执行（`application-dev.yml` 多加了这个目录），只在 user 表为空时插入；线上没有默认管理员。它存的是老的 MD5 摘要，第一次登录时换成 BCrypt。
   - 测试不连数据库，`application-test.yml` 关掉了 Flyway。
 
 ## 架构
@@ -156,9 +156,23 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 - **调用约束**：同一用户同一时间只有一个进行中的 AI 调用（`AiCallGuard`，单实例内生效）；提交后反应在没配 Key 或调用失败时用兜底话术（只表达情绪，不给解题信息），同一次提交重复调用返回同一结果。
 - **上下文占用**：流式结束时 LangChain4j 给的是整轮累计用量，当前上下文取最后一次调用的输入加输出（总数减去中间各次）。
 
+### 账号（`account/` + `AccountServiceImpl`，接口在 `AccountController`：`/user/register`、`/user/login`、`/user/challenge`、`/user/email/*`、`/user/password/*`、`/user/admin/password/reset`）
+
+前端对接见 `docs/frontend/account.md`。表结构 `V15__account_security.sql`：`user.email`（小写，唯一索引；删用户时清空）、`lastLoginTime`、`lastLoginIp`、`registerIp`。
+
+- **密码**（`PasswordHasher`）：BCrypt（Hutool，2^10 轮）。以前的「固定盐 + MD5」照样认，登录成功时换成 BCrypt，不用迁移数据。**换过的密码旧版本认不出**：上线后别手动回滚到这之前的版本，真要回滚，这期间登录过、注册的人要管理员重置密码。密码 8 到 64 位；管理员新建用户、重置密码都生成 10 位临时密码（`newTempPassword`，去掉了容易看混的字符），只在那次返回里给。
+- **注册**：账号 4 到 20 位字母、数字、下划线（老账号不受影响），昵称 1 到 20 字，邮箱要验证码（`purpose=register`，发之前查邮箱没被占用）；一个 IP 一天最多注册 5 个（`account.registrations-per-ip-per-day`）。
+- **人机校验**（`ProofOfWork`）：工作量证明，浏览器找 nonce 让 `SHA-256(challenge + nonce)` 开头有 N 个 0 比特（发验证码 18，登录 20）。题目自带用途、难度、到期时间和 HMAC 签名（密钥每次启动随机生成，重启后旧题作废），后端不存题目；用过的记到过期，不能用两次。发验证码、找回密码一定要；登录只在 15 分钟内这个账号输错 5 次或这个 IP 输错 20 次以后要（返回 `CHALLENGE_REQUIRED` 42800）。
+- **验证码**（`EmailCodes`）：6 位数字，10 分钟、最多试 5 次、用过作废，只存哈希，在内存里（重启后要重新获取）。发之前查频率（`ACCOUNT_RATE_LIMITED` 42920）：同一邮箱同一用途 60 秒、一个邮箱一天 10 封、一个 IP 一天 20 封、全站一天 200 封（阿里云邮件推送的免费额度一天最多用 200 封）。计数都在 `AttemptCounter`（内存，单实例内有效）。
+- **发信**（`AccountMailer`，按 `account.mail.mode` 选）：dev 是 `log`，只把邮件（含验证码）打进日志；prod 是 `smtp`，经阿里云邮件推送的 SMTP（`smtpdm.aliyun.com:465`，SSL），账号即发件地址 `MAIL_USERNAME`，密码 `MAIL_PASSWORD`。健康检查不包括邮件（`management.health.mail.enabled=false`）。
+- **IP**（`ClientIp`）：取 nginx 的 `X-Real-IP`（nginx 会覆盖浏览器带的同名头；后端端口只在本机，外面伪造不了），没有就用连接地址。
+- **找回密码**：账号或邮箱 → 验证码发到绑定的邮箱（返回打码的邮箱）；没绑邮箱的账号提示找管理员；填的邮箱没有账号时照样说发了、但不发。设新密码后清掉这个账号的失败次数。
+- **绑定 / 更换邮箱**：验证码发到新邮箱（`purpose=bind`，要登录），再输现在的密码。
+- **会话**：登录时 `changeSessionId`，会话里存用户和这次之前那一次登录（`PREVIOUS_LOGIN`，`/user/get/login` 的 `lastLoginTime` / `lastLoginIp`），登录不改 `updateTime`。`getLoginUser` 每次从库里重新取用户，**和会话里存的密码哈希不一样就当作没登录**：自己改密码（改的那个会话随即更新）、找回、管理员重置后，别处的会话都失效；同时 `RealtimeHub.disconnect` 断开他的推送连接。
+
 ### 鉴权
 
-- 登录态存在 session：`UserService.getLoginUser(request)` 读 session 属性 `user_login`（`UserConstant.USER_LOGIN_STATE`），登出即删除该属性。会话 Cookie 的路径是 `/`（`server.servlet.session.cookie.path`），不是默认的 `/api`：取 `/img/check/` 下的图片时浏览器也要带上它。
+- 登录态存在 session：`UserService.getLoginUser(request)` 读 session 属性 `user_login`（`UserConstant.USER_LOGIN_STATE`），登出即删除该属性；密码在别处改过的会话当作没登录（见「账号」）。会话 Cookie 的路径是 `/`（`server.servlet.session.cookie.path`），不是默认的 `/api`：取 `/img/check/` 下的图片时浏览器也要带上它。
 - 接口权限：`@AuthCheck(mustRole = "admin")` 注解 + `AuthInterceptor` 切面校验。
 - 提交代码公开（产品决策"公开代码促进学习"）：`list/page`、`group/page`、`rank`、`get` 登录即可访问，提交的 `code` 对所有登录用户可见；`userAccount` 脱敏不返回（与 UserVO 一致）。
 
@@ -177,7 +191,7 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 公共项在 `application.yml`，环境差异在 profile 文件中覆盖。**`application.yml` 不设默认 profile**：`mvn spring-boot:run` 由 pom 自动激活 dev，IDE 运行需加 `-Dspring.profiles.active=dev`，Docker 镜像固定 `SPRING_PROFILES_ACTIVE=prod`。不指定 profile 时应用因缺少数据库配置而启动失败，不会退回开发配置。
 
 - `application-dev.yml`：写全开发默认值，clone 即可运行。监听 127.0.0.1:8102（`SERVER_ADDRESS` 可覆盖）；MySQL `localhost:3306/oj_db`，root / oj_dev（`MYSQL_URL` / `MYSQL_USERNAME` / `MYSQL_PASSWORD` 可覆盖）；SQL 日志和 Knife4j 打开；沙箱默认 `example`，联调真实沙箱设 `CODESANDBOX_TYPE=remote` 和 `CODESANDBOX_URL`（默认 `http://localhost:8100`）。内置**开发专用**签名密钥对（key-id `sandbox-key-dev-2026`，与沙箱 dev 公钥配对；私钥已公开，生产沙箱不信任）。本机差异用环境变量或项目根目录的 `config/application-dev.yml`（已 gitignore）覆盖，不要改仓库里的文件。
-- `application-prod.yml`：生产配置的唯一来源。端口 8101，数据库 `my-oj-db:3306/oj_db`，账号 `oj_app`；SQL 日志和接口文档关闭，session 24 小时，HikariCP 池 10，响应压缩开。密码、沙箱地址、签名密钥和 OSS 的 AccessKey 从环境变量读取（`MYSQL_PASSWORD`、`CODESANDBOX_URL`、`CODESANDBOX_AUTH_KEY_ID`、`CODESANDBOX_AUTH_PRIVATE_KEY`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`），缺失时启动失败。图片存 OSS（`image.storage=oss`，Bucket `myoj-img`，北京内网地址）。
+- `application-prod.yml`：生产配置的唯一来源。端口 8101，数据库 `my-oj-db:3306/oj_db`，账号 `oj_app`；SQL 日志和接口文档关闭，session 24 小时，HikariCP 池 10，响应压缩开。密码、沙箱地址、签名密钥、OSS 的 AccessKey 和发信账号从环境变量读取（`MYSQL_PASSWORD`、`CODESANDBOX_URL`、`CODESANDBOX_AUTH_KEY_ID`、`CODESANDBOX_AUTH_PRIVATE_KEY`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`MAIL_USERNAME`、`MAIL_PASSWORD`），缺失时启动失败。验证码邮件走阿里云邮件推送的 SMTP（`spring.mail.*`，`account.mail.mode=smtp`）。图片存 OSS（`image.storage=oss`，Bucket `myoj-img`，北京内网地址）。
 - `src/test/resources/application-test.yml`：叠加在 dev 之上，关闭判题调度器（`judge.queue.enabled=false`）和图片清理（`image.cleanup.enabled=false`）。
 - AI 配置（`ai.*`，绑定到 `AiProperties`，启动时由 `AiConfig` 校验）：公共部分在 `application.yml`（DeepSeek 地址、可选模型及上下文窗口、超时、陪练参数）；dev 的 `ai.mode` 默认 `mock`（模拟模型，不需要任何 Key，`AI_MODE=live` 切到真实模型），并内置**开发专用**的 Key 加密主密钥；prod 为 `live`，主密钥从 `AI_KEY_ENCRYPTION_KEY` 读取，缺失时启动失败。用户 Key 用 AES-GCM 加密存进 `user_ai_setting`，接口只返回后 4 位。
 
@@ -203,7 +217,7 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 ## 安全与凭据
 
 - 仓库里只允许出现开发专用、只能访问本机开发资源的凭据，并注释标明（见 `application-dev.yml`）。
-- 生产的数据库密码、沙箱签名私钥、AI Key 加密主密钥、OSS 的 AccessKey 只通过服务器上的 `deploy/.env` 注入，不进仓库、镜像和日志。主密钥部署后不要更换，否则已保存的用户 Key 全部无法解密。
+- 生产的数据库密码、沙箱签名私钥、AI Key 加密主密钥、OSS 的 AccessKey、发信的 SMTP 密码只通过服务器上的 `deploy/.env` 注入，不进仓库、镜像和日志。主密钥部署后不要更换，否则已保存的用户 Key 全部无法解密。
 - 与环境有关的值放在 profile 配置中，不写进公共配置或代码。
 
 ## 部署（`deploy/` 和 `.github/workflows/`）

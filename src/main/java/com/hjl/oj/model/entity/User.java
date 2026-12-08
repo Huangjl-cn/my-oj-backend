@@ -53,6 +53,10 @@ public class User implements Serializable {
      */
     private String userProfile;
     /**
+     * 绑定的邮箱（小写），找回密码用；老账号可能为空
+     */
+    private String email;
+    /**
      * 用户角色：user/admin/ban
      */
     private String userRole;
@@ -70,6 +74,15 @@ public class User implements Serializable {
      * 主页显示做题记录：1 显示 / 0 只显示资料、通过数和出的题
      */
     private Integer showSolved;
+
+    /**
+     * 最近一次登录的时间和 IP；注册时的 IP（只有管理员看）
+     */
+    private Date lastLoginTime;
+
+    private String lastLoginIp;
+
+    private String registerIp;
     /**
      * 创建时间
      */

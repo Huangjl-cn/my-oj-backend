@@ -29,6 +29,23 @@ public class AdminUserVO implements Serializable {
 
     private String userRole;
 
+    /**
+     * 绑定的邮箱；为空是没绑
+     */
+    private String email;
+
+    /**
+     * 最近一次登录的时间和 IP
+     */
+    private Date lastLoginTime;
+
+    private String lastLoginIp;
+
+    /**
+     * 注册时的 IP（管理员建的账号为空）
+     */
+    private String registerIp;
+
     private Date createTime;
 
     private Date updateTime;

@@ -40,6 +40,10 @@ management:
     health:
       show-details: never
       show-components: never
+  # 不把邮件服务器算进健康检查：容器每 10 秒查一次健康，不能每次都去连 SMTP，邮件发不出去也不该让后端被判成不健康
+  health:
+    mail:
+      enabled: false
 mybatis-plus:
   configuration:
     map-underscore-to-camel-case: false
@@ -144,6 +148,30 @@ chat:
   report-pause-reporters: 3
   # 管理员「禁止私信」禁几天
   mute-days: 7
+# 账号安全（account/ 包，规则见 AGENTS.md「账号」，前端对接见 docs/frontend/account.md）。计数都在内存里，只适用于单实例
+account:
+  # 验证码几分钟内有效、最多试几次、同一邮箱隔多少秒才能再发
+  code-ttl-minutes: 10
+  code-max-attempts: 5
+  code-cooldown-seconds: 60
+  # 24 小时内：一个邮箱最多收几封、一个 IP 最多发几封、全站最多发几封（阿里云邮件推送的免费额度一天最多用 200 封）
+  codes-per-email-per-day: 10
+  codes-per-ip-per-day: 20
+  mails-per-day: 200
+  # 一个 IP 24 小时内最多注册几个账号
+  registrations-per-ip-per-day: 5
+  # 人机校验的难度（哈希开头几个 0 比特，每加 1 浏览器要多算一倍）：发验证码时、登录输错多了以后；题目几秒内有效
+  pow-difficulty: 18
+  pow-login-difficulty: 20
+  pow-ttl-seconds: 300
+  # 15 分钟内一个账号输错 5 次、一个 IP 输错 20 次以后，登录要先过人机校验
+  login-failure-window-minutes: 15
+  login-failures-per-account: 5
+  login-failures-per-ip: 20
+  mail:
+    # log：只把邮件内容（含验证码）打进日志，开发用；线上在 application-prod.yml 里改成 smtp
+    mode: log
+    from-name: MyOJ
 # 实时推送（realtime/ 包，GET /realtime/stream）。连接记在内存里，只适用于单实例部署
 realtime:
   # 心跳间隔（秒），要比 nginx 的读超时（/api/realtime/ 是 1 小时）短得多

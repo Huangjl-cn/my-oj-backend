@@ -1,6 +1,9 @@
 package com.hjl.oj.controller;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
+import com.hjl.oj.account.PasswordHasher;
+import com.hjl.oj.account.PreviousLogin;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.hjl.oj.annotation.AuthCheck;
 import com.hjl.oj.common.BaseResponse;
@@ -18,10 +21,12 @@ import com.hjl.oj.model.enums.UserRoleEnum;
 import com.hjl.oj.model.vo.AdminUserVO;
 import com.hjl.oj.model.vo.CompareQuestionVO;
 import com.hjl.oj.model.vo.LoginUserVO;
+import com.hjl.oj.model.vo.TempPasswordVO;
 import com.hjl.oj.model.vo.UserCardVO;
 import com.hjl.oj.model.vo.UserHomeVO;
 import com.hjl.oj.model.vo.UserRoleVO;
 import com.hjl.oj.model.vo.UserVO;
+import com.hjl.oj.service.AccountService;
 import com.hjl.oj.service.FriendService;
 import com.hjl.oj.service.ImageRefService;
 import com.hjl.oj.service.ImageService;
@@ -33,13 +38,11 @@ import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.BeanUtils;
-import org.springframework.util.DigestUtils;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Arrays;
 import java.util.List;
 
-import static com.hjl.oj.service.impl.UserServiceImpl.SALT;
 
 /**
  * 用户接口
@@ -67,43 +70,13 @@ public class UserController {
     @Resource
     private UserHomeService userHomeService;
 
+    @Resource
+    private AccountService accountService;
+
+    @Resource
+    private PasswordHasher passwordHasher;
+
     // region 登录相关
-
-    /**
-     * 用户注册
-     */
-    @PostMapping("/register")
-    public BaseResponse<Long> userRegister(@RequestBody UserRegisterRequest userRegisterRequest) {
-        if (userRegisterRequest == null) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR);
-        }
-        String userName = userRegisterRequest.getUserName();
-        String userAccount = userRegisterRequest.getUserAccount();
-        String userPassword = userRegisterRequest.getUserPassword();
-        String checkPassword = userRegisterRequest.getCheckPassword();
-        if (StringUtils.isAnyBlank(userName, userAccount, userPassword, checkPassword)) {
-            return null;
-        }
-        long result = userService.userRegister(userAccount, userPassword, checkPassword, userName);
-        return ResultUtils.success(result);
-    }
-
-    /**
-     * 用户登录
-     */
-    @PostMapping("/login")
-    public BaseResponse<LoginUserVO> userLogin(@RequestBody UserLoginRequest userLoginRequest, HttpServletRequest request) {
-        if (userLoginRequest == null) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR);
-        }
-        String userAccount = userLoginRequest.getUserAccount();
-        String userPassword = userLoginRequest.getUserPassword();
-        if (StringUtils.isAnyBlank(userAccount, userPassword)) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR);
-        }
-        LoginUserVO loginUserVO = userService.userLogin(userAccount, userPassword, request);
-        return ResultUtils.success(loginUserVO);
-    }
 
     /**
      * 用户注销
@@ -123,7 +96,13 @@ public class UserController {
     @GetMapping("/get/login")
     public BaseResponse<LoginUserVO> getLoginUser(HttpServletRequest request) {
         User user = userService.getLoginUser(request);
-        return ResultUtils.success(userService.getLoginUserVO(user));
+        LoginUserVO vo = userService.getLoginUserVO(user);
+        // 上次登录：这次之前的那一次，登录时放进了会话
+        if (request.getSession().getAttribute(UserConstant.PREVIOUS_LOGIN) instanceof PreviousLogin previous) {
+            vo.setLastLoginTime(previous.time());
+            vo.setLastLoginIp(previous.ip());
+        }
+        return ResultUtils.success(vo);
     }
 
     // endregion
@@ -131,11 +110,12 @@ public class UserController {
     // region 增删改查
 
     /**
-     * 创建用户
+     * 创建用户：密码随机生成，只在这次返回里出现，管理员转告本人后让他自己改
      */
     @PostMapping("/add")
     @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
-    public BaseResponse<Long> addUser(@RequestBody UserAddRequest userAddRequest, HttpServletRequest request) {
+    public BaseResponse<TempPasswordVO> addUser(@RequestBody UserAddRequest userAddRequest,
+                                                HttpServletRequest request) {
         if (userAddRequest == null) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR);
         }
@@ -149,10 +129,8 @@ public class UserController {
         user.setUserRole(userRole);
         // 新用户还没传过图，只能用预设头像
         user.setUserAvatar(imageService.checkAvatar(userAddRequest.getUserAvatar(), null));
-        // 默认密码 12345678
-        String defaultPassword = "12345678";
-        String encryptPassword = DigestUtils.md5DigestAsHex((SALT + defaultPassword).getBytes());
-        user.setUserPassword(encryptPassword);
+        String password = accountService.newTempPassword();
+        user.setUserPassword(passwordHasher.hash(password));
         // 账号、昵称不能为空
         String userAccount = user.getUserAccount();
         String userName = user.getUserName();
@@ -168,7 +146,7 @@ public class UserController {
         }
         boolean result = userService.save(user);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
-        return ResultUtils.success(user.getId());
+        return ResultUtils.success(new TempPasswordVO(user.getId(), password));
     }
 
     /**
@@ -184,6 +162,8 @@ public class UserController {
         if (loginUser.getId().equals(deleteRequest.getId())) {
             throw new BusinessException(ErrorCode.OPERATION_ERROR, "不能删除当前登录用户");
         }
+        // 邮箱腾出来，可以再拿去注册（唯一索引不管有没有删除）
+        userService.update(new UpdateWrapper<User>().eq("id", deleteRequest.getId()).set("email", null));
         boolean b = userService.removeById(deleteRequest.getId());
         // 这个用户传的头像没人用了，过几天被清理；单独设的图片限额也不要了
         imageRefService.clearRefs(ImagePurposeEnum.AVATAR, deleteRequest.getId());
@@ -377,7 +357,7 @@ public class UserController {
     }
 
     /**
-     * 修改个人密码。
+     * 修改个人密码。这个会话照常登录着，别处登录的会话失效
      */
     @PostMapping("/update/password")
     public BaseResponse<Boolean> updateMyPassword(@RequestBody UserPasswordUpdateRequest passwordRequest,
@@ -386,11 +366,11 @@ public class UserController {
             throw new BusinessException(ErrorCode.PARAMS_ERROR);
         }
         User loginUser = userService.getLoginUser(request);
-        boolean result = userService.updateMyPassword(loginUser,
+        User updated = accountService.changePassword(loginUser,
                 passwordRequest.getOldPassword(),
                 passwordRequest.getNewPassword(),
                 passwordRequest.getCheckPassword());
-        ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
+        request.getSession().setAttribute(UserConstant.USER_LOGIN_STATE, updated);
         return ResultUtils.success(true);
     }
 

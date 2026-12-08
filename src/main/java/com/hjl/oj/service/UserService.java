@@ -17,27 +17,7 @@ import java.util.List;
 public interface UserService extends IService<User> {
 
     /**
-     * 用户注册
-     *
-     * @param userAccount   用户账户
-     * @param userPassword  用户密码
-     * @param checkPassword 校验密码
-     * @param userName      用户名
-     * @return 新用户 id
-     */
-    long userRegister(String userAccount, String userPassword, String checkPassword, String userName);
-
-    /**
-     * 用户登录
-     *
-     * @param userAccount  用户账户
-     * @param userPassword 用户密码
-     * @return 脱敏后的用户信息
-     */
-    LoginUserVO userLogin(String userAccount, String userPassword, HttpServletRequest request);
-
-    /**
-     * 获取当前登录用户
+     * 获取当前登录用户（每次从库里重新取）。密码在别处改过（重置、改密码）的会话算失效：清掉登录态、当作没登录
      */
     User getLoginUser(HttpServletRequest request);
 
@@ -71,11 +51,6 @@ public interface UserService extends IService<User> {
      * 获取脱敏的已登录用户信息
      */
     LoginUserVO getLoginUserVO(User user);
-
-    /**
-     * 修改当前用户密码。
-     */
-    boolean updateMyPassword(User loginUser, String oldPassword, String newPassword, String checkPassword);
 
     /**
      * 获取脱敏的用户信息

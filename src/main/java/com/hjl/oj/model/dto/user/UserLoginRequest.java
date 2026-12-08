@@ -7,7 +7,8 @@ import java.io.Serial;
 import java.io.Serializable;
 
 /**
- * 用户登录请求
+ * 用户登录请求。这个账号或 IP 最近输错太多次时要带人机校验（challenge + nonce，用途 login），
+ * 没带会返回 42800
  */
 @Data
 public class UserLoginRequest implements Serializable {
@@ -19,4 +20,14 @@ public class UserLoginRequest implements Serializable {
 
     @ToString.Exclude
     private String userPassword;
+
+    /**
+     * 人机校验的题目（/user/challenge）
+     */
+    private String challenge;
+
+    /**
+     * 算出来的答案
+     */
+    private String nonce;
 }

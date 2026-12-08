@@ -38,6 +38,11 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-aop</artifactId>
         </dependency>
+        <!-- 发邮件（注册、找回密码的验证码）：线上经 SMTP 走阿里云邮件推送，开发时只打日志 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-mail</artifactId>
+        </dependency>
         <!-- 健康检查接口 /api/actuator/health：容器 healthcheck 和部署脚本靠它判断新版本是否正常 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

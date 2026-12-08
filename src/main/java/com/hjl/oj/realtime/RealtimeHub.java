@@ -122,6 +122,16 @@ public class RealtimeHub {
         }
     }
 
+    /**
+     * 关掉这个人的所有连接（改了密码、重置了密码时）：页面会自己重连，会话已失效的连不上
+     */
+    public void disconnect(long userId) {
+        List<SseEmitter> list = connections.remove(userId);
+        if (list != null) {
+            list.forEach(SseEmitter::complete);
+        }
+    }
+
     public int connectionCount(long userId) {
         List<SseEmitter> list = connections.get(userId);
         return list == null ? 0 : list.size();
