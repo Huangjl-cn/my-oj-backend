@@ -45,6 +45,12 @@ public final class RealtimeEvents {
      */
     public static final String FRIEND = "friend";
 
+    /**
+     * 好友上线、下线或改了「显示在线状态」，data 是 FriendPresenceVO（online 为空：看不到了）；
+     * userId 是我自己时，是我在别的标签页改了这个开关，重新拉 /friend/presence
+     */
+    public static final String PRESENCE = "presence";
+
     private RealtimeEvents() {
     }
 }

@@ -110,6 +110,74 @@ class RealtimeHubTest {
         assertTrue(created.get(1).text().contains(":hb"));
     }
 
+    // region 在线状态的通知
+
+    @Test
+    void theListenerHearsTheFirstAndLastConnectionOnly() {
+        List<String> heard = listen();
+        hub.connect(1);
+        hub.connect(1);
+        assertEquals(List.of("on 1"), heard);
+
+        created.get(0).complete();
+        assertEquals(List.of("on 1"), heard);
+        created.get(1).timeout();
+        assertEquals(List.of("on 1", "off 1"), heard);
+    }
+
+    @Test
+    void closingTheOldestTabForANewOneIsNotLeaving() {
+        List<String> heard = listen();
+        hub.connect(1);
+        hub.connect(1);
+        hub.connect(1);
+        assertEquals(List.of("on 1"), heard);
+    }
+
+    @Test
+    void aBrokenLastConnectionCountsAsLeaving() {
+        List<String> heard = listen();
+        hub.connect(1);
+        created.get(0).broken = true;
+        hub.publish(List.of(1L), RealtimeEvents.MESSAGE, Map.of());
+        assertEquals(List.of("on 1", "off 1"), heard);
+    }
+
+    @Test
+    void disconnectingSomeoneIsLeavingOnce() {
+        List<String> heard = listen();
+        hub.connect(1);
+        hub.connect(1);
+        hub.disconnect(1);
+        assertEquals(List.of("on 1", "off 1"), heard);
+    }
+
+    @Test
+    void shuttingDownIsNotLeaving() {
+        List<String> heard = listen();
+        hub.connect(1);
+        hub.stop();
+        assertEquals(List.of("on 1"), heard);
+    }
+
+    private List<String> listen() {
+        List<String> heard = new ArrayList<>();
+        hub.setConnectionListener(new ConnectionListener() {
+            @Override
+            public void firstConnected(long userId) {
+                heard.add("on " + userId);
+            }
+
+            @Override
+            public void lastDisconnected(long userId) {
+                heard.add("off " + userId);
+            }
+        });
+        return heard;
+    }
+
+    // endregion
+
     /**
      * 记下发了什么；可以模拟浏览器断开（send 抛 IOException）和结束、超时
      */

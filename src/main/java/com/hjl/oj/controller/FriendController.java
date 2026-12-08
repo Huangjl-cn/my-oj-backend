@@ -8,10 +8,12 @@ import com.hjl.oj.model.dto.friend.FriendRemarkRequest;
 import com.hjl.oj.model.dto.friend.FriendRequestHandleRequest;
 import com.hjl.oj.model.dto.friend.FriendTargetRequest;
 import com.hjl.oj.model.vo.ChatUserVO;
+import com.hjl.oj.model.vo.FriendPresenceVO;
 import com.hjl.oj.model.vo.FriendRequestVO;
 import com.hjl.oj.model.vo.FriendVO;
 import com.hjl.oj.model.vo.UserCardVO;
 import com.hjl.oj.service.FriendService;
+import com.hjl.oj.service.PresenceService;
 import com.hjl.oj.service.UserService;
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.annotation.Resource;
@@ -34,6 +36,9 @@ public class FriendController {
 
     @Resource
     private FriendService friendService;
+
+    @Resource
+    private PresenceService presenceService;
 
     @Resource
     private UserService userService;
@@ -66,6 +71,12 @@ public class FriendController {
     @GetMapping("/list")
     public BaseResponse<List<FriendVO>> listFriends(HttpServletRequest request) {
         return ResultUtils.success(friendService.listFriends(userService.getLoginUser(request)));
+    }
+
+    @Operation(summary = "好友的在线状态（我关了在线状态时为空）；之后的变化走推送的 presence 事件")
+    @GetMapping("/presence")
+    public BaseResponse<List<FriendPresenceVO>> listFriendPresence(HttpServletRequest request) {
+        return ResultUtils.success(presenceService.listFriends(userService.getLoginUser(request)));
     }
 
     @Operation(summary = "改好友备注；空就去掉")
