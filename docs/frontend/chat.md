@@ -28,7 +28,8 @@ GET /api/realtime/stream          # EventSource，带会话 Cookie
 | `reaction` | `{conversationId, messageId, reactions}` | 这条消息的回应变了（`reactions` 是现在全部的，直接替换） |
 | `read` | `{conversationId, lastReadId}` | 我在别的标签页读了：清掉这个会话的未读 |
 | `conversation` | `{conversationId}` | 我改了置顶、免打扰或删了会话：重新拉会话列表 |
-| `friend` | `{kind}` | `request` 收到申请 / `added` 成了好友 / `removed` 删了好友 / `blocked` 拉黑或解除 / `remark` 改了备注：重新拉好友、申请和会话 |
+| `friend` | `{kind}` | `request` 收到申请 / `added` 成了好友 / `removed` 删了好友 / `blocked` 拉黑或解除 / `remark` 改了备注：重新拉好友、申请和会话（和在线状态） |
+| `presence` | `FriendPresenceVO` | 好友上线、下线或改了开关：按 `userId` 替换这个人的状态；`online` 为空是看不到了，去掉。`userId` 是我自己时，是我在别的标签页改了开关：重新拉 `/friend/presence` |
 
 - 推送只是提醒：数据先写库，推丢了不丢数据。连上就有 `ready`，以它为准重新拉一遍。
 - 后端每 25 秒发一行心跳注释，一条连接最长 30 分钟，到时浏览器自己重连。每人最多 5 条连接，多了关掉最早的。
@@ -178,12 +179,22 @@ POST /api/friend/unblock  {"userId": "2"}
 GET  /api/friend/block/list                            # [ChatUserVO]
 GET  /api/friend/search?account=xiaoming               # 按完整账号找人，没找到 data 为空
 GET  /api/user/card?id=2                               # 用户卡片（卡片上「主页」去 /u/:id）
+GET  /api/friend/presence                              # 好友的在线状态：[FriendPresenceVO]
 ```
+
+### 在线状态
+
+`FriendPresenceVO`：`userId`、`online`（开着网站）、`lastSeenDays`（不在线时最近哪天来过：`0` 今天、`1` 昨天、`N` 是 N 天前）。
+
+- 开着网站（有推送连接）就算在线；最后一个标签页关掉 60 秒后还没连回来才算下线，刷新页面不会闪。
+- 只有好友看得到，而且两个人都要开着「显示在线状态」：我关了就一个都看不到（列表为空）；对方关了就不列出他。
+- 不给具体时间，只说到哪天。不在线、30 天内也没来过的人不列出来，页面什么都不显示。
+- 列表在 `ready`、`friend` 事件和改了开关以后重新拉，中间的变化走 `presence` 事件。
 
 `UserCardVO`：`id`、`userName`、`userAvatar`、`userProfile`、`userRole`、`solvedCount`（通过的题库题数）、`self`、`friend`、`remark`、`blocked`（我拉黑了他）、`requestSent`、`requestId`。不含账号。
 
 ## 设置
 
-「谁能给我发消息」随 `/api/user/update/my` 改：`{"messagePermission": "friends"}`（`all` 所有人 / `friends` 只有好友）；「主页显示做题记录」是 `{"showSolved": false}`（默认显示）。`/api/user/get/login` 返回当前值。
+「谁能给我发消息」随 `/api/user/update/my` 改：`{"messagePermission": "friends"}`（`all` 所有人 / `friends` 只有好友）；「主页显示做题记录」是 `{"showSolved": false}`（默认显示）；「显示在线状态」是 `{"showOnline": false}`（默认显示，关了也看不到好友的）。`/api/user/get/login` 返回当前值。
 
 `/api/user/list/page/vo` 现在要登录，也不能再按账号、第三方 id 查（按账号找人用 `/friend/search`）。

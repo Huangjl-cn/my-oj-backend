@@ -24,4 +24,9 @@ public class RealtimeProperties {
      * 每人最多同时几条连接（每个标签页一条），多出来的关掉最早的
      */
     private int maxConnectionsPerUser = 5;
+
+    /**
+     * 最后一条连接断了多少秒还没连回来才算下线：刷新页面、到时重连都会先断一下，免得状态来回闪
+     */
+    private int offlineGraceSeconds = 60;
 }

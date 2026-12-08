@@ -109,6 +109,14 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 - **找人**：`/friend/search` 只认完整账号；`/user/list/page/vo` 要登录，且不能按账号、第三方 id 查（账号不公开，免得被一个个试出来）。用户卡片 `/user/card` 带通过题数（`QuestionSubmitService.countSolvedByUsers`，只算题库里的题）和与我的关系，不含账号。
 - **表情**（`V14__chat_reaction_report_home.sql`）：表情面板在前端，表情就是文字里的字符。OJ 表情是 `type = sticker` 的消息，`content` 是 `ChatStickers` 里的标识（图在前端，两边的标识要一致），规则和公开卡片一样（`deliver` 的 `grantsAccess = false`）。表情回应存在 `chat_reaction`（`(messageId, userId)` 唯一，每人一个，换表情就改那行），只收 `ChatEmoji.isEmoji` 认的（Java 21 的 `Character.isEmoji` 等）；好友和 `open` 的陌生人才能回应（`ChatRules.reactionRefusal`），取消随时可以；每人每分钟 60 次（`ChatRateLimiter.REACTION`）。消息列表的回应按页一次查出（`withCards` 里的 `reactionsOf`），变了推 `reaction` 给两边。
 
+### 在线状态（`PresenceServiceImpl`，接口 `/friend/presence`，推送 `presence`）
+
+前端对接见 `docs/frontend/chat.md`「在线状态」。表结构 `V16__online_status.sql`：`user.lastSeenTime`（上线、下线时写，迁移时先用 `lastLoginTime` 填上）、`user.showOnline`（默认 1）。
+
+- **在线 = 有推送连接**：`RealtimeHub` 在一个人第一条连接连上、最后一条断开时通知 `ConnectionListener`（`PresenceServiceImpl` 启动时登记自己）。断开后等 `realtime.offline-grace-seconds`（60 秒）还没连回来才算下线：刷新页面、30 分钟一次的到时重连都会先断一下。在线的人记在内存里，只适用于单实例；停机时把还在线的人的 `lastSeenTime` 一起写一次，停机关连接不算下线。
+- **谁看得到**：只有好友，而且两个人都开着 `showOnline`（关了的人别人看不到他，他也看不到别人）。只给「在线」或「最近哪天来过」（`lastSeenDays`，按日历算，超过 30 天不给），不给具体时间。
+- **推送**：上线、下线时写 `lastSeenTime`（不改 `updateTime`），推 `presence` 给开着网站、也开着 `showOnline` 的好友。改开关（`/user/update/my` 的 `showOnline`）时 `settingChanged`：告诉这些好友他现在的状态或「看不到了」（`online` 为空），他自己的其他标签页重新拉。写库和推送在虚拟线程上做，不占连接的线程。
+
 ### 分享（`ShareServiceImpl` / `ChatCardServiceImpl` / `ContentShareService`，接口 `/share/*`、`/chat/shared`）
 
 前端对接见 `docs/frontend/chat.md`「分享」。

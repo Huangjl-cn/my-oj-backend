@@ -30,6 +30,7 @@ import com.hjl.oj.service.AccountService;
 import com.hjl.oj.service.FriendService;
 import com.hjl.oj.service.ImageRefService;
 import com.hjl.oj.service.ImageService;
+import com.hjl.oj.service.PresenceService;
 import com.hjl.oj.service.UserHomeService;
 import com.hjl.oj.service.UserImageLimitService;
 import com.hjl.oj.service.UserService;
@@ -72,6 +73,9 @@ public class UserController {
 
     @Resource
     private AccountService accountService;
+
+    @Resource
+    private PresenceService presenceService;
 
     @Resource
     private PasswordHasher passwordHasher;
@@ -328,10 +332,19 @@ public class UserController {
         if (userUpdateMyRequest.getShowSolved() != null) {
             user.setShowSolved(userUpdateMyRequest.getShowSolved() ? 1 : 0);
         }
+        boolean onlineChanged = false;
+        if (userUpdateMyRequest.getShowOnline() != null) {
+            user.setShowOnline(userUpdateMyRequest.getShowOnline() ? 1 : 0);
+            boolean wasShown = loginUser.getShowOnline() == null || loginUser.getShowOnline() != 0;
+            onlineChanged = wasShown != userUpdateMyRequest.getShowOnline();
+        }
         user.setUserAvatar(imageService.checkAvatar(userUpdateMyRequest.getUserAvatar(), user.getId()));
         boolean result = userService.updateById(user);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
         syncAvatarRef(user);
+        if (onlineChanged) {
+            presenceService.settingChanged(user.getId());
+        }
         return ResultUtils.success(true);
     }
 

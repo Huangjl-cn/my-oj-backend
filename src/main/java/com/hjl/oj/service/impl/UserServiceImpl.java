@@ -101,6 +101,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         LoginUserVO loginUserVO = new LoginUserVO();
         BeanUtils.copyProperties(user, loginUserVO);
         loginUserVO.setShowSolved(user.getShowSolved() == null || user.getShowSolved() != 0);
+        loginUserVO.setShowOnline(user.getShowOnline() == null || user.getShowOnline() != 0);
         // 「上次登录」是这次之前那一次，在会话里（PREVIOUS_LOGIN），由调用方填
         loginUserVO.setLastLoginTime(null);
         loginUserVO.setLastLoginIp(null);

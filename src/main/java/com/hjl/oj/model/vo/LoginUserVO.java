@@ -48,6 +48,12 @@ public class LoginUserVO implements Serializable {
      * 主页显示做题记录
      */
     private Boolean showSolved;
+
+    /**
+     * 显示我的在线状态（关了也看不到好友的）
+     */
+    private Boolean showOnline;
+
     /**
      * 绑定的邮箱（找回密码用）；为空是没绑
      */

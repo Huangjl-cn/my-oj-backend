@@ -83,6 +83,16 @@ public class User implements Serializable {
     private String lastLoginIp;
 
     private String registerIp;
+
+    /**
+     * 最近一次在网站上的时间（推送连接上线、下线时写），好友只看到粗略的「今天 / N 天前」
+     */
+    private Date lastSeenTime;
+
+    /**
+     * 显示我的在线状态：1 显示 / 0 不显示（也看不到别人的）
+     */
+    private Integer showOnline;
     /**
      * 创建时间
      */

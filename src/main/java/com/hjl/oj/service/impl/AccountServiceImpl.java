@@ -153,7 +153,7 @@ public class AccountServiceImpl implements AccountService {
             user.setEmail(email);
             user.setRegisterIp(ip);
             try {
-                ThrowUtils.throwIf(!userService.save(user), ErrorCode.SYSTEM_ERROR, "注册失败，数据库错误");
+                ThrowUtils.throwIf(!userService.save(user), ErrorCode.SYSTEM_ERROR, "注册失败，稍后再试");
             } catch (DuplicateKeyException e) {
                 throw new BusinessException(ErrorCode.PARAMS_ERROR, EMAIL_TAKEN);
             }
@@ -327,7 +327,7 @@ public class AccountServiceImpl implements AccountService {
                 "密码至少 " + MIN_PASSWORD + " 位");
         ThrowUtils.throwIf(password.length() > MAX_PASSWORD, ErrorCode.PARAMS_ERROR,
                 "密码最多 " + MAX_PASSWORD + " 位");
-        ThrowUtils.throwIf(!password.equals(checkPassword), ErrorCode.PARAMS_ERROR, "两次输入的密码不一致");
+        ThrowUtils.throwIf(!password.equals(checkPassword), ErrorCode.PARAMS_ERROR, "两次输入的密码不一样");
     }
 
     private void ensureEmailFree(String email, Long exceptUserId) {

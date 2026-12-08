@@ -35,4 +35,9 @@ public class UserUpdateMyRequest implements Serializable {
      * 主页显示做题记录；为空不改
      */
     private Boolean showSolved;
+
+    /**
+     * 显示我的在线状态（关了也看不到好友的）；为空不改
+     */
+    private Boolean showOnline;
 }

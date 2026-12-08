@@ -49,6 +49,8 @@ public class RealtimeHub {
 
     private Supplier<SseEmitter> emitterFactory;
 
+    private volatile ConnectionListener listener;
+
     public RealtimeHub(RealtimeProperties properties) {
         this.properties = properties;
         long timeout = Duration.ofMinutes(properties.getConnectionTimeoutMinutes()).toMillis();
@@ -63,6 +65,8 @@ public class RealtimeHub {
 
     @PreDestroy
     void stop() {
+        // 停机时关掉连接不算有人下线（在线状态自己在停机时记下最近在线时间）
+        listener = null;
         heartbeat.shutdownNow();
         connections.values().forEach(list -> list.forEach(SseEmitter::complete));
         connections.clear();
@@ -78,7 +82,9 @@ public class RealtimeHub {
         emitter.onTimeout(() -> remove(userId, emitter));
         emitter.onError(error -> remove(userId, emitter));
         List<SseEmitter> overflow = new ArrayList<>();
+        boolean[] first = {false};
         connections.compute(userId, (id, list) -> {
+            first[0] = list == null;
             CopyOnWriteArrayList<SseEmitter> emitters = list == null ? new CopyOnWriteArrayList<>() : list;
             emitters.add(emitter);
             while (emitters.size() > Math.max(1, properties.getMaxConnectionsPerUser())) {
@@ -87,6 +93,10 @@ public class RealtimeHub {
             return emitters;
         });
         overflow.forEach(SseEmitter::complete);
+        ConnectionListener current = listener;
+        if (first[0] && current != null) {
+            current.firstConnected(userId);
+        }
         send(userId, emitter, SseEmitter.event().name(RealtimeEvents.READY).reconnectTime(3000).data("ok"));
         return emitter;
     }
@@ -129,12 +139,20 @@ public class RealtimeHub {
         List<SseEmitter> list = connections.remove(userId);
         if (list != null) {
             list.forEach(SseEmitter::complete);
+            notifyLast(userId);
         }
     }
 
     public int connectionCount(long userId) {
         List<SseEmitter> list = connections.get(userId);
         return list == null ? 0 : list.size();
+    }
+
+    /**
+     * 在线状态登记自己（只有一个）
+     */
+    public void setConnectionListener(ConnectionListener listener) {
+        this.listener = listener;
     }
 
     void setEmitterFactory(Supplier<SseEmitter> emitterFactory) {
@@ -175,9 +193,23 @@ public class RealtimeHub {
     }
 
     private void remove(long userId, SseEmitter emitter) {
+        boolean[] last = {false};
         connections.computeIfPresent(userId, (id, list) -> {
-            list.remove(emitter);
-            return list.isEmpty() ? null : list;
+            if (!list.remove(emitter)) {
+                return list;
+            }
+            last[0] = list.isEmpty();
+            return last[0] ? null : list;
         });
+        if (last[0]) {
+            notifyLast(userId);
+        }
+    }
+
+    private void notifyLast(long userId) {
+        ConnectionListener current = listener;
+        if (current != null) {
+            current.lastDisconnected(userId);
+        }
     }
 }
