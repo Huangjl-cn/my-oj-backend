@@ -95,5 +95,10 @@ public class AccountProperties {
          * 发件人名字
          */
         private String fromName = "MyOJ";
+
+        /**
+         * 网站地址，写在邮件底部
+         */
+        private String siteUrl = "https://myoj.space";
     }
 }

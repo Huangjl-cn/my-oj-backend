@@ -1,0 +1,36 @@
+<!doctype html>
+<!-- 验证码邮件（CodeMail 填 {{…}}）：表格排版 + 行内样式，各家邮箱才显示得一样；鸭鸭 logo.png 作为附件嵌在信里（cid:logo） -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light only">
+<meta name="supported-color-schemes" content="light only">
+<title>{{title}}</title>
+</head>
+<body style="margin:0;padding:0;background:#f4f4f5;">
+<div style="display:none;max-height:0;overflow:hidden;">{{minutes}} 分钟内有效，不要告诉别人。</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f5;">
+<tr><td align="center" style="padding:40px 16px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:440px;background:#ffffff;border:1px solid #e4e4e7;border-radius:18px;">
+    <tr><td style="padding:28px 32px 0;">
+      <table role="presentation" cellpadding="0" cellspacing="0"><tr>
+        <td><img src="cid:logo" width="32" height="32" alt="" style="display:block;border:0;"></td>
+        <td style="padding-left:8px;font:700 17px/1 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;color:#18181b;">MyOJ</td>
+      </tr></table>
+    </td></tr>
+    <tr><td style="padding:28px 32px 0;font:700 22px/1.35 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;color:#18181b;">{{title}}</td></tr>
+    <tr><td style="padding:6px 32px 0;font:14px/1.7 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;color:#52525b;">{{lead}}</td></tr>
+    <tr><td style="padding:18px 32px 0;">
+      <div style="background:#f4f4f5;border-radius:12px;padding:20px 0;text-align:center;font:700 34px/1 'SFMono-Regular',Consolas,'Liberation Mono',Menlo,monospace;letter-spacing:12px;text-indent:12px;color:#18181b;">{{code}}</div>
+    </td></tr>
+    <tr><td style="padding:12px 32px 0;font:13px/1.7 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;color:#71717a;">{{minutes}} 分钟内有效，不要告诉别人。</td></tr>
+    <tr><td style="padding:28px 32px 28px;">
+      <div style="border-top:1px solid #e4e4e7;padding-top:16px;font:12px/1.8 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;color:#a1a1aa;">不是你本人操作就忽略这封邮件，不会有任何变化。<br>这是系统发的邮件，回复没人看。</div>
+    </td></tr>
+  </table>
+  <div style="padding-top:16px;font:12px/1.6 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;color:#a1a1aa;">MyOJ · 在题海里，慢慢游 · <a href="{{siteUrl}}" style="color:#71717a;text-decoration:none;">{{siteHost}}</a></div>
+</td></tr>
+</table>
+</body>
+</html>

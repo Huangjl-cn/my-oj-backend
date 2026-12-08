@@ -34,11 +34,11 @@ class EmailCodesTest {
 
     @BeforeEach
     void setUp() {
-        AccountMailer mailer = (to, subject, text) -> {
+        AccountMailer mailer = (to, mail) -> {
             if (mailFails) {
                 throw new IllegalStateException("smtp down");
             }
-            sent.add(new String[]{to, subject, text});
+            sent.add(new String[]{to, mail.subject(), mail.text(), mail.html()});
         };
         codes = new EmailCodes(properties, mailer, new AttemptCounter(now::get), now::get);
     }
@@ -50,7 +50,8 @@ class EmailCodesTest {
         assertEquals(EMAIL, sent.get(0)[0]);
         assertTrue(sent.get(0)[2].contains("注册 MyOJ 账号"), sent.get(0)[2]);
         String code = lastCode();
-        assertTrue(sent.get(0)[1].contains(code));
+        assertTrue(sent.get(0)[2].contains(code));
+        assertTrue(sent.get(0)[3].contains(code));
         assertDoesNotThrow(() -> codes.verify(EmailCodes.Purpose.REGISTER, EMAIL, " " + code + " "));
         BusinessException again = assertThrows(BusinessException.class,
                 () -> codes.verify(EmailCodes.Purpose.REGISTER, EMAIL, code));
@@ -136,7 +137,7 @@ class EmailCodesTest {
     }
 
     private String lastCode() {
-        Matcher matcher = Pattern.compile("验证码是：(\\d{6})").matcher(sent.get(sent.size() - 1)[2]);
+        Matcher matcher = Pattern.compile("^(\\d{6}) 是你的 MyOJ 验证码$").matcher(sent.get(sent.size() - 1)[1]);
         assertTrue(matcher.find());
         return matcher.group(1);
     }
