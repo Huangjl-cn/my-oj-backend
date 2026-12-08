@@ -10,7 +10,9 @@ import java.util.regex.Pattern;
 public final class NoteSnippets {
 
     private static final Pattern CODE_FENCE = Pattern.compile("(?s)```.*?(```|$)");
-    private static final Pattern IMAGE = Pattern.compile("!\\[([^\\]]*)]\\([^)]*\\)");
+    /** 图片只留说明；说明后面的大小（Obsidian 的写法 `|300`、`|300x200`）不要 */
+    private static final Pattern IMAGE =
+            Pattern.compile("!\\[([^\\]]*?)(?:\\s*\\|\\s*\\d+(?:\\s*[xX×]\\s*\\d+)?)?\\s*]\\([^)]*\\)");
     private static final Pattern LINK = Pattern.compile("\\[([^\\]]*)]\\([^)]*\\)");
     private static final Pattern LINE_MARKS = Pattern.compile("(?m)^\\s{0,3}(#{1,6}\\s+|>\\s?|[-*+]\\s+\\[[ xX]]\\s+|[-*+]\\s+|\\d+[.)]\\s+)");
     private static final Pattern INLINE_MARKS = Pattern.compile("[*_~`]+");

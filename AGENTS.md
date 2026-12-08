@@ -77,7 +77,7 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 
 - 表 `note`：`questionId` 可空（自由笔记），一道题可以有多篇；只有作者能改；作者和分享给了的好友能看（`isVisibleTo`，好友打开是只读的，`NoteVO.readOnly` 带作者），其他人当作不存在（NOT_FOUND）。
 - 保存带版本号：`UpdateWrapper` 条件里带 `version`，`setSql("version = version + 1")`；没更新到时再查一次，区分「不存在」和「在别处改过了」（`ErrorCode.CONFLICT_ERROR` 40900）。
-- 列表按 `updateTime` 倒序，只取 `LEFT(content, 800)`：`NoteSnippets.plain` 做纯文字摘要，`NoteSnippets.excerpt` 做卡片墙用的 Markdown 片段（约 600 字，整行截断，截进代码块就补上结尾）。关键词在标题和正文里 LIKE，`escapeLike` 让 `%`、`_` 按普通字符找；`linked` 只看挂题的 / 自由的，`tag` 按挂的题的标签筛（`tags LIKE '%"标签"%'`，参数绑定）。`/note/overview` 给总数、挂题和自由的篇数、笔记最多的标签。
+- 列表按 `updateTime` 倒序，只取 `LEFT(content, 800)`：`NoteSnippets.plain` 做纯文字摘要（图片只留说明，说明后面 Obsidian 写法的大小 `|300` 去掉），`NoteSnippets.excerpt` 做卡片墙用的 Markdown 片段（约 600 字，整行截断，截进代码块就补上结尾）。关键词在标题和正文里 LIKE，`escapeLike` 让 `%`、`_` 按普通字符找；`linked` 只看挂题的 / 自由的，`tag` 按挂的题的标签筛（`tags LIKE '%"标签"%'`，参数绑定）。`/note/overview` 给总数、挂题和自由的篇数、笔记最多的标签。
 - 自由笔记没有题目：取题目信息用 `questionOf`（`Map.of()` 不能用 null 查）。
 - 限制：每人 2000 篇，标题 80 字，正文 10 万字；挂题时默认标题「题目名 笔记」，否则「未命名笔记」。
 

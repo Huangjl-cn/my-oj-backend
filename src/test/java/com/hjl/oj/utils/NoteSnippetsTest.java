@@ -25,6 +25,12 @@ class NoteSnippetsTest {
     }
 
     @Test
+    void imageSizeIsNotPartOfTheText() {
+        assertEquals("宽图 方图 a|b 图|", NoteSnippets.plain(
+                "![宽图|240](/img/a.png) ![方图 | 300x200](/img/b.png) ![a|b](/img/c.png) ![图|](/img/d.png)", 50));
+    }
+
+    @Test
     void longTextIsCutByCharactersNotBytes() {
         assertEquals("一二三…", NoteSnippets.plain("一二三四五", 3));
         assertEquals("😀😀…", NoteSnippets.plain("😀😀😀", 2));
