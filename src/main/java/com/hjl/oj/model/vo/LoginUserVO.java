@@ -49,6 +49,18 @@ public class LoginUserVO implements Serializable {
      */
     private Boolean showSolved;
     /**
+     * 绑定的邮箱（找回密码用）；为空是没绑
+     */
+    private String email;
+
+    /**
+     * 上一次登录（不是这一次）的时间和 IP，让本人看看有没有别人登过；第一次登录为空
+     */
+    private Date lastLoginTime;
+
+    private String lastLoginIp;
+
+    /**
      * 创建时间
      */
     private Date createTime;

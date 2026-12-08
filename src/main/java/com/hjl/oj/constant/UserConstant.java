@@ -10,6 +10,11 @@ public interface UserConstant {
      */
     String USER_LOGIN_STATE = "user_login";
 
+    /**
+     * 这次登录之前那一次的时间和 IP（PreviousLogin），登录时放进会话
+     */
+    String PREVIOUS_LOGIN = "previous_login";
+
     //  region 权限
 
     /**

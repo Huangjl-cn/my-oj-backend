@@ -1,6 +1,7 @@
 package com.hjl.oj.model.dto.user;
 
 import com.hjl.oj.model.entity.User;
+import com.hjl.oj.model.vo.TempPasswordVO;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -37,6 +38,35 @@ class PasswordToStringTest {
         request.setNewPassword(SECRET);
         request.setCheckPassword(SECRET);
         assertFalse(request.toString().contains(SECRET), request.toString());
+    }
+
+    @Test
+    void registerRequestHidesTheEmailCode() {
+        UserRegisterRequest request = new UserRegisterRequest();
+        request.setUserAccount("alice");
+        request.setEmailCode(SECRET);
+        assertHidden(request.toString());
+    }
+
+    @Test
+    void resetAndBindRequestsHideCodesAndPasswords() {
+        PasswordResetRequest reset = new PasswordResetRequest();
+        reset.setAccount("alice");
+        reset.setCode(SECRET);
+        reset.setNewPassword(SECRET);
+        reset.setCheckPassword(SECRET);
+        assertHidden(reset.toString());
+        EmailBindRequest bind = new EmailBindRequest();
+        bind.setEmail("alice@qq.com");
+        bind.setCode(SECRET);
+        bind.setPassword(SECRET);
+        assertHidden(bind.toString());
+    }
+
+    @Test
+    void temporaryPasswordsStayOutOfLogs() {
+        TempPasswordVO vo = new TempPasswordVO(1L, SECRET);
+        assertFalse(vo.toString().contains(SECRET), vo.toString());
     }
 
     @Test
