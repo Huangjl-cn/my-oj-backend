@@ -27,9 +27,11 @@ GET /api/realtime/stream          # EventSource，带会话 Cookie
 | `recall` | `{conversationId, messageId, removed}` | 那条消息变成「撤回了一条消息」；`removed` 为 `true` 是管理员因举报删的，显示「一条消息因违规被删除」 |
 | `reaction` | `{conversationId, messageId, reactions}` | 这条消息的回应变了（`reactions` 是现在全部的，直接替换） |
 | `read` | `{conversationId, lastReadId}` | 我在别的标签页读了：清掉这个会话的未读 |
-| `conversation` | `{conversationId}` | 我改了置顶、免打扰或删了会话：重新拉会话列表 |
+| `conversation` | `{conversationId}` | 我改了置顶、免打扰、标为完成或删了会话：重新拉会话列表 |
 | `friend` | `{kind}` | `request` 收到申请 / `added` 成了好友 / `removed` 删了好友 / `blocked` 拉黑或解除 / `remark` 改了备注：重新拉好友、申请和会话（和在线状态） |
 | `presence` | `FriendPresenceVO` | 好友上线、下线或改了开关：按 `userId` 替换这个人的状态；`online` 为空是看不到了，去掉。`userId` 是我自己时，是我在别的标签页改了开关：重新拉 `/friend/presence` |
+| `notification` | `NotificationVO` | 新通知（见「通知」）：加到通知列表最前面，未读加一，「通知」回到消息列表 |
+| `notification-state` | `{unread, done}` | 我在别的标签页读了通知、标为完成或移回列表：照着改 |
 
 - 推送只是提醒：数据先写库，推丢了不丢数据。连上就有 `ready`，以它为准重新拉一遍。
 - 后端每 25 秒发一行心跳注释，一条连接最长 30 分钟，到时浏览器自己重连。每人最多 5 条连接，多了关掉最早的。
@@ -41,7 +43,7 @@ GET /api/realtime/stream          # EventSource，带会话 Cookie
 GET  /api/chat/conversation/list                 # 置顶的在前，其余按最后一条消息的时间（最多 200 个）
 GET  /api/chat/conversation/get?id=
 POST /api/chat/conversation/open   {"userId": "2"}            # 没有就建一个；对方在我发消息前看不到
-POST /api/chat/conversation/update {"conversationId": "10", "pinned": true, "muted": false}   # 为空的项不改
+POST /api/chat/conversation/update {"conversationId": "10", "pinned": true, "muted": false, "done": true}   # 为空的项不改
 POST /api/chat/conversation/delete {"id": "10"}
 ```
 
@@ -53,7 +55,7 @@ POST /api/chat/conversation/delete {"id": "10"}
   "peer": { "id": "2", "userName": "小明", "userAvatar": "avatar_…", "userProfile": "…", "userRole": "user" },
   "remark": "老同学",
   "state": "friend",
-  "pinned": false, "muted": false,
+  "pinned": false, "muted": false, "done": false,
   "unread": 3, "lastReadId": "…",
   "lastMessage": { "…": "ChatMessageVO" },
   "lastMessageTime": "2026-12-07T10:00:00.000+08:00",
@@ -64,6 +66,7 @@ POST /api/chat/conversation/delete {"id": "10"}
 - `state`：`friend` 好友 / `open` 不是好友、两边都发过 / `waiting` 我发了一条，等对方回（不能再发）/ `request` 对方先发的、我还没回（放进「陌生人消息」）/ `new` 都没发过 / `blocked` 我拉黑了对方 / `gone` 对方账号已删除（`peer` 为空）。
 - `requestId`：对方发给我的待处理好友申请（顶部显示「通过 / 忽略」）；`requestSent`：我已经申请、对方还没处理。
 - `lastMessage` 为空：还没有消息，或删除会话前的消息。`lastMessageTime` 没有消息时是会话创建时间。
+- **完成**（像飞书）：`done: true` 把会话收进「已完成」，同时读完；`done: false` 移回消息列表。后端记下当时的最后一条消息，之后来了新消息（包括自己发的、系统提示）`done` 自动变回 `false`。完成的会话照样在列表接口里（`done` 为 `true`），页面分开放、搜索也搜它们；`/conversation/open`（主动去聊）把它移回列表。删除会话和完成无关。
 
 ## 消息
 
@@ -86,10 +89,10 @@ GET  /api/chat/unread
 `/chat/unread`（侧栏红点）：
 
 ```json
-{ "messages": 3, "quiet": true, "strangers": 1, "friendRequests": 2, "mutedUntil": null, "paused": false }
+{ "messages": 3, "quiet": true, "strangers": 1, "friendRequests": 2, "notifications": 1, "mutedUntil": null, "paused": false }
 ```
 
-数字 = `messages + friendRequests`（`messages` 不含免打扰和陌生人消息）；为 0 但 `quiet` 时只亮小圆点。`mutedUntil`（被禁止私信到什么时候）、`paused`（被多人举报、还没处理完）用来锁输入框。
+数字 = `messages + friendRequests + notifications`（`messages` 不含免打扰和陌生人消息）；为 0 但 `quiet` 时只亮小圆点。`mutedUntil`（被禁止私信到什么时候）、`paused`（被多人举报、还没处理完）用来锁输入框。
 
 ## 表情
 
@@ -120,6 +123,45 @@ GET  /api/chat/admin/report/count                                               
 - `ChatReportVO`：`targetType`（`message` / `user`）、`reason` / `reasonText`、`detail`、`status`、`result`、`reporter` / `target`（`ChatUserVO`，账号删了为空）、`targetUserId`、`message`（举报时的消息）或 `profile`（举报时的资料）、`targetPending` / `targetReporters`（这个人还没处理的举报有几条、几个人）、`handlerName`、`handleTime`、`createTime`；单独取一条时另有 `context`（被举报的消息和前后各 5 条，撤回的没有正文）、`targetTotal`（一共被举报过几次）、`targetMutedUntil`。
 - 处理：`reject` 为 `true` 是驳回；否则可以删掉这条消息（`deleteMessage`，两边显示「一条消息因违规被删除」，推 `recall`）或清空昵称、头像和简介（`clearProfile`，举报资料时），再加处罚 `penalty`：`none` / `mute`（禁止私信 7 天）/ `ban`（封号）；至少选一样。管理员不能被处罚。`includeOthers` 把这个人其他待处理的举报一起结掉（`result` 记 `together`）。
 - `result`：做了哪些，逗号分隔：`delete`、`clear`、`mute`、`ban`；驳回是 `reject`。已经处理过的返回「这条举报已经处理过了」。
+- 处理完举报的人收到通知（见「通知」）：只说已处理还是没有违规，不说怎么处罚的；`includeOthers` 一起结掉的，那些举报的人也收到，同一个人只收一条。管理员自己举报的不发。
+
+## 通知
+
+举报、题目反馈、题目审核有了结果，发给当事人；只能看，不能回复。
+
+```http
+GET  /api/notification/list?beforeId=&limit=     # 新的在前；limit 默认 20，最多 50；beforeId 往前翻
+POST /api/notification/read                       # 全部标为已读
+POST /api/notification/done  {"done": true}       # 「通知」收进「已完成」（同时全部已读）/ false 移回消息列表
+```
+
+`/notification/list` 返回：
+
+```json
+{
+  "records": [
+    {
+      "id": "…", "type": "feedback", "result": "fixed", "refId": "…",
+      "questionId": "…", "subType": "case", "title": "两数之和", "content": "改好了，谢谢",
+      "read": false, "createTime": "2026-12-09T10:36:00.000+08:00"
+    }
+  ],
+  "hasMore": false,
+  "unread": 1,
+  "done": false
+}
+```
+
+| `type` | `result` | `questionId` / `subType` / `title` / `content` |
+|---|---|---|
+| `feedback` 我反馈的题目问题 | `fixed` 已修复 / `declined` 不用改 | 题目 / 反馈的类型（`statement` 等）/ 题目名 / 管理员的回复 |
+| `report` 我的举报 | `handled` 已处理 / `rejected` 没有违规 | 空 / 举报的是 `message` 消息还是 `user` 资料 / 被举报人的名字 / 空 |
+| `review` 我出的题 | `approved` 通过 / `rejected` 没通过 / `removed` 下架（通过后又被驳回）| 题目 / 空 / 题目名 / 没通过的理由 |
+
+- 文字由页面按 `type` + `result` 拼；`title` 是发通知时的快照（题目改名、对方改昵称不变），可能为空（题目删了、对方资料被清空）。
+- `read`：读过了。`unread` 是没读的条数（也在 `/chat/unread` 的 `notifications`）；打开通知列表时调 `/read`。
+- `done`：「通知」标为完成以后没有新通知。来了新通知自动变回 `false`。没有任何通知时为 `false`。
+- 有新通知时推 `notification`（`NotificationVO`）；读了、完成、移回时推 `notification-state` 给我的其他标签页。
 
 ## 个人主页
 

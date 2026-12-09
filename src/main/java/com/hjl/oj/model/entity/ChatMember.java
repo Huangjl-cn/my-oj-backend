@@ -53,6 +53,11 @@ public class ChatMember implements Serializable {
     private Integer muted;
 
     /**
+     * 标为完成时的最后一条消息；有更新的消息就回到列表
+     */
+    private Long doneId;
+
+    /**
      * 我在这个会话里发过消息：不是好友时用来判断能不能接着发
      */
     private Integer hasSent;

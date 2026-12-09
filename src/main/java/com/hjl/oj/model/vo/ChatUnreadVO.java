@@ -29,6 +29,9 @@ public class ChatUnreadVO implements Serializable {
     @Schema(description = "待处理的好友申请个数")
     private Integer friendRequests;
 
+    @Schema(description = "没读的通知条数")
+    private Integer notifications;
+
     @Schema(description = "我被禁止私信到什么时候；没禁为空")
     private Date mutedUntil;
 

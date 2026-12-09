@@ -18,12 +18,15 @@ import com.hjl.oj.model.dto.report.ChatReportRequest;
 import com.hjl.oj.model.entity.ChatMember;
 import com.hjl.oj.model.entity.ChatMessage;
 import com.hjl.oj.model.entity.ChatReport;
+import com.hjl.oj.model.entity.Notification;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.ChatMessageTypeEnum;
 import com.hjl.oj.model.enums.ChatReportReasonEnum;
 import com.hjl.oj.model.enums.ChatReportStatusEnum;
 import com.hjl.oj.model.enums.ChatReportTargetEnum;
 import com.hjl.oj.model.enums.ImagePurposeEnum;
+import com.hjl.oj.model.enums.NotificationResultEnum;
+import com.hjl.oj.model.enums.NotificationTypeEnum;
 import com.hjl.oj.model.enums.UserRoleEnum;
 import com.hjl.oj.model.vo.ChatMessageVO;
 import com.hjl.oj.model.vo.ChatReportVO;
@@ -32,6 +35,7 @@ import com.hjl.oj.service.ChatReportService;
 import com.hjl.oj.service.ChatService;
 import com.hjl.oj.service.FriendService;
 import com.hjl.oj.service.ImageRefService;
+import com.hjl.oj.service.NotificationService;
 import com.hjl.oj.service.RelationService;
 import com.hjl.oj.service.UserService;
 import jakarta.annotation.Resource;
@@ -48,6 +52,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 @Service
@@ -105,6 +110,9 @@ public class ChatReportServiceImpl implements ChatReportService {
 
     @Resource
     private ChatProperties chatProperties;
+
+    @Resource
+    private NotificationService notificationService;
 
     // region 举报
 
@@ -269,6 +277,9 @@ public class ChatReportServiceImpl implements ChatReportService {
                 .eq("id", report.getId()).eq("status", ChatReportStatusEnum.PENDING.getValue())
                 .set("status", status).set("handlerId", admin.getId()).set("handleTime", now));
         ThrowUtils.throwIf(claimed == 0, ErrorCode.OPERATION_ERROR, "这条举报已经处理过了");
+        // 通知里写被举报人的名字：先记下，清空资料以后就没了
+        User target = userService.getById(report.getTargetUserId());
+        String targetName = target == null ? null : target.getUserName();
 
         List<String> results = new ArrayList<>();
         if (reject) {
@@ -279,16 +290,49 @@ public class ChatReportServiceImpl implements ChatReportService {
         }
         reportMapper.update(null, new UpdateWrapper<ChatReport>().eq("id", report.getId())
                 .set("result", String.join(",", results)));
+        List<ChatReport> closed = new ArrayList<>(List.of(report));
         if (Boolean.TRUE.equals(request.getIncludeOthers())) {
-            reportMapper.update(null, new UpdateWrapper<ChatReport>()
+            List<ChatReport> others = reportMapper.selectList(new QueryWrapper<ChatReport>()
                     .eq("targetUserId", report.getTargetUserId())
                     .eq("status", ChatReportStatusEnum.PENDING.getValue())
-                    .set("status", status)
-                    .set("result", reject ? RESULT_REJECT : RESULT_TOGETHER)
-                    .set("handlerId", admin.getId())
-                    .set("handleTime", now));
+                    .ne("id", report.getId())
+                    .orderByAsc("id"));
+            // 一条条条件更新，知道结掉了哪几条（要通知举报的人）
+            for (ChatReport other : others) {
+                int changed = reportMapper.update(null, new UpdateWrapper<ChatReport>()
+                        .eq("id", other.getId())
+                        .eq("status", ChatReportStatusEnum.PENDING.getValue())
+                        .set("status", status)
+                        .set("result", reject ? RESULT_REJECT : RESULT_TOGETHER)
+                        .set("handlerId", admin.getId())
+                        .set("handleTime", now));
+                if (changed > 0) {
+                    closed.add(other);
+                }
+            }
         }
+        notifyReporters(closed, reject, targetName, admin);
         return true;
+    }
+
+    /**
+     * 告诉举报的人结果：只说处理了还是没有违规，不说怎么处罚的；同一个人这次结掉几条只发一条，管理员自己举报的不发
+     */
+    private void notifyReporters(List<ChatReport> closed, boolean reject, String targetName, User admin) {
+        NotificationResultEnum result = reject ? NotificationResultEnum.REJECTED : NotificationResultEnum.HANDLED;
+        Set<Long> told = new HashSet<>();
+        List<Notification> notifications = new ArrayList<>();
+        for (ChatReport row : closed) {
+            if (Objects.equals(row.getReporterId(), admin.getId()) || !told.add(row.getReporterId())) {
+                continue;
+            }
+            Notification notification = Notification.of(row.getReporterId(), NotificationTypeEnum.REPORT, result,
+                    row.getId());
+            notification.setSubType(row.getTargetType());
+            notification.setTitle(targetName);
+            notifications.add(notification);
+        }
+        notificationService.send(notifications);
     }
 
     /**

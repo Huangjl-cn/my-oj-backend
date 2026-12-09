@@ -7,10 +7,12 @@ import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.model.dto.question.QuestionQueryRequest;
 import com.hjl.oj.model.dto.question.QuestionReviewRequest;
 import com.hjl.oj.model.dto.question.QuestionStarterCodeSaveRequest;
+import com.hjl.oj.model.entity.Notification;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.QuestionStarterCode;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.QuestionReviewStatusEnum;
+import com.hjl.oj.service.NotificationService;
 import com.hjl.oj.service.QuestionStarterCodeService;
 import com.hjl.oj.service.UserService;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,6 +48,8 @@ class QuestionServiceImplReviewTest {
 
     private final QuestionStarterCodeService starterCodeService = mock(QuestionStarterCodeService.class);
 
+    private final NotificationService notificationService = mock(NotificationService.class);
+
     private final User author = user(1L);
 
     private final User someoneElse = user(2L);
@@ -59,6 +63,7 @@ class QuestionServiceImplReviewTest {
         service = spy(new QuestionServiceImpl());
         ReflectionTestUtils.setField(service, "userService", userService);
         ReflectionTestUtils.setField(service, "questionStarterCodeService", starterCodeService);
+        ReflectionTestUtils.setField(service, "notificationService", notificationService);
         when(userService.isAdmin(admin)).thenReturn(true);
     }
 
@@ -212,6 +217,44 @@ class QuestionServiceImplReviewTest {
     }
 
     @Test
+    void theAuthorIsToldTheResult() {
+        doReturn(true).when(service).update(any(Wrapper.class));
+
+        doReturn(question(PENDING)).when(service).getById(10L);
+        service.review(reviewRequest(true, null), admin);
+        doReturn(question(PENDING)).when(service).getById(10L);
+        service.review(reviewRequest(false, " 用例太少 "), admin);
+        // 通过以后又驳回是下架
+        doReturn(question(APPROVED)).when(service).getById(10L);
+        service.review(reviewRequest(false, "题面抄的"), admin);
+
+        List<Notification> sent = sentNotifications();
+        assertEquals(List.of("approved", "rejected", "removed"),
+                sent.stream().map(Notification::getResult).toList());
+        Notification rejected = sent.get(1);
+        assertEquals(author.getId(), rejected.getUserId());
+        assertEquals("review", rejected.getType());
+        assertEquals(10L, rejected.getQuestionId());
+        assertEquals("两数之和", rejected.getTitle());
+        assertEquals("用例太少", rejected.getContent());
+        assertNull(sent.getFirst().getContent());
+    }
+
+    @Test
+    void noNotificationForMyOwnQuestionOrApprovingItAgain() {
+        doReturn(true).when(service).update(any(Wrapper.class));
+
+        Question own = question(PENDING);
+        own.setUserId(admin.getId());
+        doReturn(own).when(service).getById(10L);
+        service.review(reviewRequest(true, null), admin);
+        doReturn(question(APPROVED)).when(service).getById(10L);
+        service.review(reviewRequest(true, null), admin);
+
+        verify(notificationService, never()).send(any());
+    }
+
+    @Test
     void reviewingAMissingQuestionIsNotFound() {
         doReturn(null).when(service).getById(10L);
         assertNotFound(() -> service.review(reviewRequest(true, null), admin));
@@ -241,6 +284,13 @@ class QuestionServiceImplReviewTest {
         starterCode.setLanguage(language);
         starterCode.setStarterCode(code);
         return starterCode;
+    }
+
+    private List<Notification> sentNotifications() {
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Notification>> captor = ArgumentCaptor.forClass(List.class);
+        verify(notificationService, org.mockito.Mockito.atLeastOnce()).send(captor.capture());
+        return captor.getAllValues().stream().flatMap(List::stream).toList();
     }
 
     private static QuestionReviewRequest reviewRequest(boolean approved, String message) {

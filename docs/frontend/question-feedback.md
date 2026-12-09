@@ -35,7 +35,7 @@
 | `reply` | 管理员的回复（可能为空） |
 | `createTime`、`handleTime` | |
 
-处理结果不推送、不发消息，反馈的人再打开反馈时看到。
+处理后反馈的人收到通知（`chat.md`「通知」，`type: feedback`），带结果和回复。
 
 ## 截图谁能看
 
@@ -46,5 +46,5 @@
 都要管理员。
 
 - `POST /question/feedback/admin/list`：`{ "status": 0, "questionId": null, "current": 1, "pageSize": 20 }`。`status` 不传是待处理；待处理的先来的在前，处理过的新处理的在前。每条除了上表的字段，还有 `questionTitle`（题目删了为空）、`user`（反馈的人：`id`、`userName`、`userAvatar`；账号删了为空）、`handlerName`、`questionPending`（这道题一共几条待处理）。
-- `POST /question/feedback/admin/handle`：`{ "id": "…", "status": 1, "reply": "改好了，谢谢", "includeSameQuestion": false }`。`status` 是 `1` 已修复或 `2` 不用改，`reply` 可选、最多 200 字。`includeSameQuestion: true` 把这道题其他待处理的反馈一起结掉（同样的结果和回复）。已经处理过的返回「这条反馈已经处理过了」。
+- `POST /question/feedback/admin/handle`：`{ "id": "…", "status": 1, "reply": "改好了，谢谢", "includeSameQuestion": false }`。`status` 是 `1` 已修复或 `2` 不用改，`reply` 可选、最多 200 字。`includeSameQuestion: true` 把这道题其他待处理的反馈一起结掉（同样的结果和回复）。已经处理过的返回「这条反馈已经处理过了」。结掉的每个人收到一条通知（同一个人只收一条；管理员自己的反馈不发）。
 - `GET /question/feedback/admin/count`：待处理的条数（侧边栏的数字）。

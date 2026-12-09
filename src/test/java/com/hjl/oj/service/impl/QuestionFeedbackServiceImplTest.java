@@ -9,12 +9,14 @@ import com.hjl.oj.mapper.QuestionFeedbackMapper;
 import com.hjl.oj.model.dto.feedback.QuestionFeedbackAddRequest;
 import com.hjl.oj.model.dto.feedback.QuestionFeedbackHandleRequest;
 import com.hjl.oj.model.entity.Image;
+import com.hjl.oj.model.entity.Notification;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.QuestionFeedback;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.ImagePurposeEnum;
 import com.hjl.oj.model.vo.QuestionFeedbackVO;
 import com.hjl.oj.service.ImageRefService;
+import com.hjl.oj.service.NotificationService;
 import com.hjl.oj.service.QuestionService;
 import com.hjl.oj.service.UserService;
 import org.junit.jupiter.api.BeforeEach;
@@ -59,6 +61,8 @@ class QuestionFeedbackServiceImplTest {
 
     private final UserService userService = mock(UserService.class);
 
+    private final NotificationService notificationService = mock(NotificationService.class);
+
     private final User me = user(ME);
 
     private final User admin = user(9L);
@@ -73,9 +77,12 @@ class QuestionFeedbackServiceImplTest {
         ReflectionTestUtils.setField(service, "imageRefService", imageRefService);
         ReflectionTestUtils.setField(service, "questionService", questionService);
         ReflectionTestUtils.setField(service, "userService", userService);
+        ReflectionTestUtils.setField(service, "notificationService", notificationService);
         Question question = new Question();
         question.setId(QUESTION);
+        question.setTitle("两数之和");
         when(questionService.getVisibleQuestion(QUESTION, me)).thenReturn(question);
+        when(questionService.getById(QUESTION)).thenReturn(question);
         when(feedbackMapper.selectCount(any(Wrapper.class))).thenReturn(0L);
         when(feedbackMapper.insert(any(QuestionFeedback.class))).thenAnswer(call -> {
             call.<QuestionFeedback>getArgument(0).setId(40L);
@@ -194,6 +201,16 @@ class QuestionFeedbackServiceImplTest {
         assertTrue(sql.contains("status") && sql.contains("id"), sql);
         assertFalse(sql.contains("questionId"), sql);
         assertTrue(update.getValue().getSqlSet().contains("reply"), update.getValue().getSqlSet());
+        // 反馈的人收到结果和回复
+        Notification sent = sentNotifications().getFirst();
+        assertEquals(ME, sent.getUserId());
+        assertEquals("feedback", sent.getType());
+        assertEquals("fixed", sent.getResult());
+        assertEquals(40L, sent.getRefId());
+        assertEquals(QUESTION, sent.getQuestionId());
+        assertEquals("case", sent.getSubType());
+        assertEquals("两数之和", sent.getTitle());
+        assertEquals("改好了", sent.getContent());
 
         // 已经被别人处理了
         when(feedbackMapper.update(isNull(), any(Wrapper.class))).thenReturn(0);
@@ -203,13 +220,28 @@ class QuestionFeedbackServiceImplTest {
     @Test
     void handlingCanCloseTheWholeQuestion() {
         when(feedbackMapper.selectById(40L)).thenReturn(feedback(40L, 0));
-        when(feedbackMapper.update(isNull(), any(Wrapper.class))).thenReturn(3);
+        QuestionFeedback mineAgain = feedback(42L, 0);
+        QuestionFeedback someoneElses = feedback(43L, 0);
+        someoneElses.setUserId(2L);
+        QuestionFeedback takenMeanwhile = feedback(44L, 0);
+        takenMeanwhile.setUserId(3L);
+        when(feedbackMapper.selectList(any(Wrapper.class))).thenReturn(List.of(mineAgain, someoneElses,
+                takenMeanwhile));
+        // 这一条、另外三条（最后一条被别的管理员先处理了）
+        when(feedbackMapper.update(isNull(), any(Wrapper.class))).thenReturn(1, 1, 1, 0);
 
-        assertTrue(service.handle(handle(40L, 1, null, true), admin));
+        assertTrue(service.handle(handle(40L, 2, "题面没问题", true), admin));
 
         ArgumentCaptor<UpdateWrapper<QuestionFeedback>> update = updateCaptor();
-        verify(feedbackMapper).update(isNull(), update.capture());
-        assertTrue(update.getValue().getSqlSegment().contains("questionId"), update.getValue().getSqlSegment());
+        verify(feedbackMapper, org.mockito.Mockito.times(4)).update(isNull(), update.capture());
+        for (UpdateWrapper<QuestionFeedback> each : update.getAllValues()) {
+            assertTrue(each.getSqlSegment().contains("status"), each.getSqlSegment());
+        }
+        // 每个反馈的人一条：我两条只发一条，没结掉的那条不发
+        List<Notification> sent = sentNotifications();
+        assertEquals(List.of(ME, 2L), sent.stream().map(Notification::getUserId).toList());
+        assertTrue(sent.stream().allMatch(n -> "declined".equals(n.getResult())
+                && "题面没问题".equals(n.getContent())));
 
         // 这一条已经处理过了，就不拿它去结别的
         when(feedbackMapper.selectById(41L)).thenReturn(feedback(41L, 1));
@@ -227,6 +259,18 @@ class QuestionFeedbackServiceImplTest {
     }
 
     @Test
+    void anAdminsOwnFeedbackSendsNoNotification() {
+        QuestionFeedback own = feedback(40L, 0);
+        own.setUserId(admin.getId());
+        when(feedbackMapper.selectById(40L)).thenReturn(own);
+        when(feedbackMapper.update(isNull(), any(Wrapper.class))).thenReturn(1);
+
+        assertTrue(service.handle(handle(40L, 1, null, false), admin));
+
+        assertTrue(sentNotifications().isEmpty());
+    }
+
+    @Test
     void ownershipIsByTheFeedbackAuthor() {
         when(feedbackMapper.selectById(40L)).thenReturn(feedback(40L, 0));
 
@@ -236,6 +280,13 @@ class QuestionFeedbackServiceImplTest {
     }
 
     // endregion
+
+    private List<Notification> sentNotifications() {
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Notification>> captor = ArgumentCaptor.forClass(List.class);
+        verify(notificationService, org.mockito.Mockito.atLeastOnce()).send(captor.capture());
+        return captor.getAllValues().stream().flatMap(List::stream).toList();
+    }
 
     @SuppressWarnings("unchecked")
     private static ArgumentCaptor<UpdateWrapper<QuestionFeedback>> updateCaptor() {
