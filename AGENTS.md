@@ -235,6 +235,7 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 - `CodeSandboxTest` 调用真实沙箱，默认跳过；需要时设 `RUN_SANDBOX_TESTS=true`，沙箱地址用 `CODESANDBOX_URL`。其他测试用 mock 或本机临时端口（参考 `RemoteCodeSandboxTest`）。
 - 测试类命名 `*Test`，方法名描述被测行为。
 - Mockito 由 surefire 以 `-javaagent` 加载（见 pom）。在 IDE 里直接运行测试报 MockMaker 初始化失败时，给 JVM 加同样的 `-javaagent:<mockito-core jar>`。
+- **压测**（`tools/loadtest/`，说明见里面的 README）：假沙箱 + 100 人同时提交并像页面一样轮询，记请求量、SQL 数、后端内存和判对判错；可以让假沙箱中途断开或返回 503。改判题调度、失败处理、限流、内存配置时前后各跑一次对比。
 
 ## 编码约定
 
