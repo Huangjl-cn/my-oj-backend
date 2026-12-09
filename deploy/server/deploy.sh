@@ -384,6 +384,36 @@ prune_backend_images() {
     done < <(docker images "$BACKEND_IMAGE" --format '{{.Tag}}')
 }
 
+# 构建缓存里，已删掉的旧版本后端镜像留下的 jar 层（COPY my-oj.jar、不和任何镜像共享）以后永远用不上
+# （每次部署的 jar 都是新的），每部署一次约多 130MB，Docker 自己要等磁盘快满才回收，所以部署完顺手删掉。
+# 不碰：和现有镜像共享的缓存（就是镜像的层，删了不腾空间），沙箱镜像构建留下的中间层（重建沙箱镜像要用）。
+# 这个版本的 buildx 过滤器认不了 private / shared（会变成 private==true，永远匹配不上），所以挑出 id 一条条删
+backend_cache_ids() {
+    # 每条记录之间空一行；按整条记录匹配，不依赖字段的先后
+    awk 'BEGIN { RS = "" }
+        /(^|\n)Shared:[ \t]+false(\n|$)/ && /COPY --chown=oj:oj my-oj\.jar/ {
+            if (match($0, /(^|\n)ID:[ \t]+[A-Za-z0-9]+/)) {
+                id = substr($0, RSTART, RLENGTH)
+                sub(/^\n?ID:[ \t]+/, "", id)
+                print id
+            }
+        }'
+}
+
+prune_backend_build_cache() {
+    local id count=0
+    docker buildx version >/dev/null 2>&1 || return 0
+    while IFS= read -r id; do
+        [[ -n $id ]] || continue
+        if docker buildx prune -f --filter "id=$id" >/dev/null 2>&1; then
+            count=$((count + 1))
+        fi
+    done < <(docker buildx du --verbose 2>/dev/null | backend_cache_ids)
+    if ((count > 0)); then
+        log "清理了 $count 条旧版本后端留下的构建缓存"
+    fi
+}
+
 deploy_backend() {
     local sha=$1 package=$WORK_DIR/package context=$WORK_DIR/context previous file
     receive_package "$package"
@@ -409,6 +439,7 @@ deploy_backend() {
         printf '%s deploy %s\n' "$(date '+%F %T')" "$sha" >>"$BACKEND_STATE/history"
         log "后端已切换到 $sha（上一版本：${previous:-无}）"
         prune_backend_images
+        prune_backend_build_cache
         return 0
     fi
 

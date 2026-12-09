@@ -6,6 +6,8 @@
 #   sudo bash setup-server.sh --nginx-conf <前端仓库>/deploy/oj-frontend/nginx.conf
 #   sudo bash setup-server.sh --sandbox     # 已经准备过的服务器：只更新 deploy.sh，开通沙箱的自动部署，
 #                                           # 并给沙箱仓库生成一把只能部署沙箱的钥匙
+#   sudo bash setup-server.sh --backup      # 已经准备过的服务器：更新 deploy.sh，装上数据库备份（backup.sh +
+#                                           # 每天凌晨的 systemd 定时任务），马上备份一次，可选做一次恢复演练
 #
 # 会做的事（可以重复执行，做过的步骤会跳过）：
 #   1. 检查 docker、compose 和 .env 里的变量；新的 compose 文件和 nginx.conf 先校验，再给你看改了什么
@@ -39,6 +41,9 @@ readonly SANDBOX_DIR=/opt/oj-code-sandbox
 readonly SANDBOX_SERVICE=oj-code-sandbox
 readonly SANDBOX_ENV_FILE=/etc/oj-code-sandbox/oj-code-sandbox.env
 readonly SUDOERS_FILE=/etc/sudoers.d/my-oj-deploy-sandbox
+readonly BACKUP_SERVICE=my-oj-backup
+# 数据库备份传 OSS 用的（只能往备份桶写的子账号），后端不用；只有 --backup 要求它们
+readonly BACKUP_ENV_VARS=(OSS_BACKUP_BUCKET OSS_BACKUP_ENDPOINT OSS_BACKUP_ACCESS_KEY_ID OSS_BACKUP_ACCESS_KEY_SECRET)
 readonly REQUIRED_ENV_VARS=(MYSQL_ROOT_PASSWORD MYSQL_PASSWORD CODESANDBOX_URL CODESANDBOX_AUTH_KEY_ID
     CODESANDBOX_AUTH_PRIVATE_KEY AI_KEY_ENCRYPTION_KEY OSS_ACCESS_KEY_ID OSS_ACCESS_KEY_SECRET)
 
@@ -68,6 +73,7 @@ usage() {
   --dir <目录>         my-oj 目录（默认从正在运行的容器自动找）
   --host <IP或域名>    GitHub 连服务器用的地址（默认从阿里云元数据读公网 IP，读不到会问你）
   --sandbox            只更新 deploy.sh 并开通沙箱的自动部署（服务器已经按完整流程准备过）
+  --backup             更新 deploy.sh，装上数据库备份并马上备份一次（服务器已经按完整流程准备过，.env 里配好了 OSS_BACKUP_*）
   --rotate-key         重新生成部署钥匙（旧钥匙立即失效，要把新私钥重新贴到 GitHub）；和 --sandbox 一起用时只换沙箱仓库的钥匙
   --yes                不再逐项确认
 EOF
@@ -77,6 +83,7 @@ while (($# > 0)); do
     case $1 in
         --check) MODE=check ;;
         --sandbox) MODE=sandbox ;;
+        --backup) MODE=backup ;;
         --nginx-conf) NGINX_CONF_SRC=${2:?--nginx-conf 后面要跟文件路径}; shift ;;
         --dir) MY_OJ_DIR=${2:?--dir 后面要跟目录}; shift ;;
         --host) PUBLIC_HOST=${2:?--host 后面要跟地址}; shift ;;
@@ -308,6 +315,8 @@ grant_traverse() {
 install_script() {
     install -d -m 755 -o root -g root "$INSTALL_DIR"
     install -m 755 -o root -g root "$SCRIPT_DIR/deploy.sh" "$INSTALL_DIR/deploy.sh"
+    install -m 755 -o root -g root "$SCRIPT_DIR/backup.sh" "$INSTALL_DIR/backup.sh"
+    install -m 644 -o root -g root "$SCRIPT_DIR/oss_put.py" "$INSTALL_DIR/oss_put.py"
     printf 'MY_OJ_DIR=%s\n' "$MY_OJ_DIR" >"$CONFIG_FILE"
     chmod 644 "$CONFIG_FILE"
     say "部署脚本装到了 $INSTALL_DIR/deploy.sh"
@@ -576,6 +585,79 @@ run_setup() {
 
 # endregion
 
+# region 数据库备份
+
+# 每天凌晨 3:30 前后（随机推迟最多 15 分钟）以部署账号备份一次；关机错过的开机后补上。图片清理在 4:30，错开
+install_backup_units() {
+    cat >"/etc/systemd/system/$BACKUP_SERVICE.service" <<UNIT
+[Unit]
+Description=MyOJ 数据库备份（导出、压缩、传 OSS）
+Wants=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+User=$DEPLOY_USER
+Group=$DEPLOY_USER
+ExecStart=$INSTALL_DIR/backup.sh run
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=1h
+UNIT
+    cat >"/etc/systemd/system/$BACKUP_SERVICE.timer" <<UNIT
+[Unit]
+Description=每天备份 MyOJ 数据库
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --now "$BACKUP_SERVICE.timer" >/dev/null
+    say "装好了定时任务 $BACKUP_SERVICE.timer（每天凌晨 3:30 前后）"
+}
+
+run_backup_setup() {
+    local name next
+    local -a missing=()
+    id "$DEPLOY_USER" >/dev/null 2>&1 && [[ -f $CONFIG_FILE ]] ||
+        die "这台服务器还没按完整流程准备过，先不带 --backup 运行一次"
+    for name in "${BACKUP_ENV_VARS[@]}"; do
+        grep -qE "^[[:space:]]*${name}=[^[:space:]]" "$MY_OJ_DIR/.env" || missing+=("$name")
+    done
+    ((${#missing[@]} == 0)) ||
+        die ".env 缺少 ${missing[*]}：按阿里云操作手册建好备份桶和只能写的 AccessKey，填进 .env 后再运行"
+    command -v python3 >/dev/null || die "缺少 python3（备份上传 OSS 要用）"
+    command -v systemctl >/dev/null || die "缺少 systemctl"
+
+    install_script
+    install -d -m 700 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$MY_OJ_DIR/backups"
+    say "备份放在 $MY_OJ_DIR/backups（只有 root 和部署账号能看），本地留最近 3 份"
+    install_backup_units
+
+    say "马上备份一次"
+    if ! systemctl start "$BACKUP_SERVICE.service"; then
+        journalctl -u "$BACKUP_SERVICE.service" -n 20 --no-pager -o cat || true
+        die "第一次备份失败（原因见上面的日志）。改好后可以再运行一次本命令"
+    fi
+    journalctl -u "$BACKUP_SERVICE.service" -n 6 --no-pager -o cat || true
+    runuser -u "$DEPLOY_USER" -- "$INSTALL_DIR/backup.sh" list
+
+    if confirm "现在做一次恢复演练吗？把刚才的备份恢复进临时库、逐表核对后删掉，约 1～3 分钟，期间数据库会忙一些"; then
+        runuser -u "$DEPLOY_USER" -- "$INSTALL_DIR/backup.sh" verify
+    else
+        info "以后想演练：sudo -u $DEPLOY_USER $INSTALL_DIR/backup.sh verify"
+    fi
+    next=$(systemctl show "$BACKUP_SERVICE.timer" -p NextElapseUSecRealtime --value 2>/dev/null || true)
+    say "好了。下次自动备份：${next:-明天凌晨}；去 OSS 控制台的备份桶 mysql/ 下看得到这次的文件"
+}
+
+# endregion
+
 preflight
 if [[ $MODE == check ]]; then
     report
@@ -583,6 +665,9 @@ if [[ $MODE == check ]]; then
 elif [[ $MODE == sandbox ]]; then
     report
     run_sandbox_setup
+elif [[ $MODE == backup ]]; then
+    report
+    run_backup_setup
 else
     report
     run_setup
