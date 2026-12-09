@@ -26,6 +26,14 @@ import java.util.Map;
 public class JudgeManager {
 
     /**
+     * 交给沙箱的用户代码容器内存上限（KB）的范围：沙箱和后端在同一台 1.6G 内存的机器上，
+     * 两个判题容器都吃满也不能把 MySQL、后端挤掉；太小了语言运行时自己都起不来
+     */
+    static final long SANDBOX_MIN_MEMORY_KB = 64L * 1024;
+
+    static final long SANDBOX_MAX_MEMORY_KB = 256L * 1024;
+
+    /**
      * 语言 -> 判题策略 的注册表（EnumMap 保证 key 是枚举且查表高效）
      */
     private final Map<QuestionSubmitLanguageEnum, JudgeStrategy> strategyRegistry;
@@ -90,6 +98,15 @@ public class JudgeManager {
      */
     long sandboxTimeLimit(QuestionSubmitLanguageEnum language, long questionTimeLimit) {
         return resolveStrategy(language).timeLimitWithAllowance(questionTimeLimit);
+    }
+
+    /**
+     * 用户代码容器的内存上限（KB）：题目内存限制加语言补偿，夹在 64MB 到 256MB 之间。
+     * 超过题目限制（加补偿）的由后端按沙箱测到的峰值判内存超限，容器的上限只是保护整台机器
+     */
+    long sandboxMemoryLimit(QuestionSubmitLanguageEnum language, long questionMemoryLimit) {
+        long limit = resolveStrategy(language).memoryLimitWithAllowance(questionMemoryLimit);
+        return Math.max(SANDBOX_MIN_MEMORY_KB, Math.min(SANDBOX_MAX_MEMORY_KB, limit));
     }
 
     JudgeStrategy resolveStrategy(QuestionSubmitLanguageEnum language) {

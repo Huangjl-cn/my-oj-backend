@@ -77,6 +77,10 @@ class RemoteCodeSandboxTest {
             // 用例的输入走标准输入，不再用命令行参数，也不用更早的 inputList
             assertFalse(requestBody.get().contains("\"args\""));
             assertFalse(requestBody.get().contains("inputList"));
+            // 请求体直接写成字节：要标明是 JSON；没设的字段（时间、内存上限）不写，沙箱用默认值
+            assertTrue(requestHeaders.get().getFirst("Content-Type").startsWith("application/json"));
+            assertFalse(requestBody.get().contains("null"));
+            assertFalse(requestBody.get().contains("memoryLimit"));
         } finally {
             server.stop(0);
             serverExecutor.close();

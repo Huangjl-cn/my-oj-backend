@@ -183,8 +183,11 @@ public class StandardRunService {
         Long timeLimit = request.getJudgeConfig() == null || request.getJudgeConfig().getTimeLimit() == null
                 || request.getJudgeConfig().getTimeLimit() <= 0
                 ? null : judgeManager.sandboxTimeLimit(language, request.getJudgeConfig().getTimeLimit());
+        Long memoryLimit = request.getJudgeConfig() == null || request.getJudgeConfig().getMemoryLimit() == null
+                || request.getJudgeConfig().getMemoryLimit() <= 0
+                ? null : judgeManager.sandboxMemoryLimit(language, request.getJudgeConfig().getMemoryLimit());
         Task task = new Task(UUID.randomUUID().toString(), user.getId(), mode, language.getValue(), request.getCode(),
-                config.getOutputDefinition().getType(), timeLimit, cases);
+                config.getOutputDefinition().getType(), timeLimit, memoryLimit, cases);
         synchronized (tasks) {
             dropExpiredTasks();
             boolean userBusy = tasks.values().stream()
@@ -245,6 +248,7 @@ public class StandardRunService {
                         .code(task.code)
                         .language(task.language)
                         .timeLimit(task.timeLimit)
+                        .memoryLimit(task.memoryLimit)
                         .cases(chunk.stream()
                                 .map(runCase -> ExecuteCaseRequest.builder().input(runCase.input() + "\n").build())
                                 .toList())
@@ -386,6 +390,7 @@ public class StandardRunService {
         final String code;
         final String outputType;
         final Long timeLimit;
+        final Long memoryLimit;
         final int total;
         final long createdAt = System.currentTimeMillis();
         final List<StandardRunVO.StandardRunCaseResult> results = Collections.synchronizedList(new ArrayList<>());
@@ -399,7 +404,7 @@ public class StandardRunService {
         volatile long deliveredAt;
 
         Task(String id, Long userId, String mode, String language, String code, String outputType, Long timeLimit,
-             List<RunCase> cases) {
+             Long memoryLimit, List<RunCase> cases) {
             this.id = id;
             this.userId = userId;
             this.mode = mode;
@@ -407,6 +412,7 @@ public class StandardRunService {
             this.code = code;
             this.outputType = outputType;
             this.timeLimit = timeLimit;
+            this.memoryLimit = memoryLimit;
             this.cases = cases;
             this.total = cases.size();
         }

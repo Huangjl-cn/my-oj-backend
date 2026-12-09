@@ -73,9 +73,15 @@ public final class SandboxAuthSigner {
      * UTF-8 字节的 SHA-256 小写十六进制摘要，沙箱侧用同一实现重算请求体摘要。
      */
     public static String sha256Hex(String content) {
+        return sha256Hex(content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * 字节的 SHA-256 小写十六进制摘要（请求体已经是 UTF-8 字节时用，不再复制一份）
+     */
+    public static String sha256Hex(byte[] content) {
         try {
-            byte[] hash = MessageDigest.getInstance("SHA-256")
-                    .digest(content.getBytes(StandardCharsets.UTF_8));
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(content);
             StringBuilder builder = new StringBuilder(hash.length * 2);
             for (byte b : hash) {
                 builder.append(Character.forDigit((b >> 4) & 0xF, 16))
@@ -104,6 +110,13 @@ public final class SandboxAuthSigner {
      * 为一次沙箱调用构造鉴权请求头。返回固定顺序的四元组，供 {@code HttpRequest.addHeaders} 使用。
      */
     public Map<String, String> buildAuthHeaders(String requestBody) {
+        return buildAuthHeaders(requestBody.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * 同上，请求体是 UTF-8 字节
+     */
+    public Map<String, String> buildAuthHeaders(byte[] requestBody) {
         long timestamp = System.currentTimeMillis();
         String nonce = newNonce();
         String bodyHash = sha256Hex(requestBody);

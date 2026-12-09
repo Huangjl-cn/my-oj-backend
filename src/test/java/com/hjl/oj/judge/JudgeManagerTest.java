@@ -59,6 +59,22 @@ class JudgeManagerTest {
     }
 
     @Test
+    void sandboxMemoryLimitAddsTheLanguageAllowanceWithinBounds() {
+        JudgeManager judgeManager = new JudgeManager(new DefaultJudgeStrategy(),
+                List.of(new JavaLanguageJudgeStrategy(), new CPlusPlusLanguageJudgeStrategy()),
+                mock(JudgeOutputComparator.class));
+
+        // C++ 不加补偿；Java 加 64MB
+        assertEquals(128L * 1024, judgeManager.sandboxMemoryLimit(QuestionSubmitLanguageEnum.CPLUSPLUS, 128L * 1024));
+        assertEquals(192L * 1024, judgeManager.sandboxMemoryLimit(QuestionSubmitLanguageEnum.JAVA, 128L * 1024));
+        // 最多 256MB：两个判题容器都吃满也不能把 MySQL、后端挤掉
+        assertEquals(256L * 1024, judgeManager.sandboxMemoryLimit(QuestionSubmitLanguageEnum.JAVA, 256L * 1024));
+        assertEquals(256L * 1024, judgeManager.sandboxMemoryLimit(QuestionSubmitLanguageEnum.CPLUSPLUS, 1024L * 1024));
+        // 至少 64MB：题目随手填了 1000KB 时，语言运行时也得起得来（超过题目限制照样判内存超限）
+        assertEquals(64L * 1024, judgeManager.sandboxMemoryLimit(QuestionSubmitLanguageEnum.CPLUSPLUS, 1000L));
+    }
+
+    @Test
     void successfulResourceCheckDelegatesToSharedOutputComparator() {
         DefaultJudgeStrategy defaultStrategy = new DefaultJudgeStrategy();
         JudgeOutputComparator outputComparator = mock(JudgeOutputComparator.class);

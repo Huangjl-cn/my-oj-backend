@@ -130,8 +130,12 @@ public class JudgeServiceImpl implements JudgeService {
         List<QuestionJudgeCase> storedCases = questionJudgeCaseService.listByQuestionId(question.getId());
         ThrowUtils.throwIf(storedCases.isEmpty(), ErrorCode.SYSTEM_ERROR, "题目没有判题用例");
         List<JudgeTestCase> judgeCases = storedCases.stream()
-                .map(stored -> new JudgeTestCase(stored.getId(), stored.getInput(), stored.getExpectedOutput(),
-                        judgeCaseDataService.readValue(stored.getExpectedOutput())))
+                .map(stored -> {
+                    String expectedText = stored.getExpectedOutput();
+                    // 比较到这个用例时才解析，见 JudgeTestCase
+                    return new JudgeTestCase(stored.getId(), stored.getInput(), expectedText,
+                            () -> judgeCaseDataService.readValue(expectedText));
+                })
                 .toList();
         ExecuteCodeRequest executeCodeRequest = ExecuteCodeRequest.builder()
                 .code(code)
@@ -140,6 +144,7 @@ public class JudgeServiceImpl implements JudgeService {
                         .map(judgeCase -> ExecuteCaseRequest.builder().input(judgeCase.input() + "\n").build())
                         .toList())
                 .timeLimit(sandboxTimeLimit(question, language))
+                .memoryLimit(sandboxMemoryLimit(question, language))
                 .build();
         //调用代码沙箱执行代码，获取结果（没给出执行结果时抛 SandboxUnavailableException）
         ExecuteCodeResponse executeCodeResponse = codeSandbox.executeCode(executeCodeRequest);
@@ -172,6 +177,21 @@ public class JudgeServiceImpl implements JudgeService {
      */
     CodeSandbox createSandbox() {
         return new CodeSandboxProxy(CodeSandboxFactory.newInstance(type));
+    }
+
+    /**
+     * 用户代码容器的内存上限（KB）：题目的内存限制加上语言补偿，夹在 64MB 到 256MB 之间；题目没配时不传，用沙箱默认值
+     */
+    private Long sandboxMemoryLimit(Question question, String language) {
+        QuestionSubmitLanguageEnum languageEnum = QuestionSubmitLanguageEnum.getEnumByValue(language);
+        if (languageEnum == null || StringUtils.isBlank(question.getJudgeConfig())) {
+            return null;
+        }
+        Long memoryLimit = JSONUtil.toBean(question.getJudgeConfig(), JudgeConfig.class).getMemoryLimit();
+        if (memoryLimit == null || memoryLimit <= 0L) {
+            return null;
+        }
+        return judgeManager.sandboxMemoryLimit(languageEnum, memoryLimit);
     }
 
     /**

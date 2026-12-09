@@ -3,6 +3,9 @@ package com.hjl.oj.judge.codesandbox.impl;
 import cn.hutool.http.HttpResponse;
 import cn.hutool.http.HttpUtil;
 import cn.hutool.json.JSONUtil;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hjl.oj.judge.codesandbox.CodeSandbox;
 import com.hjl.oj.judge.codesandbox.SandboxUnavailableException;
 import com.hjl.oj.judge.codesandbox.auth.SandboxAuthSigner;
@@ -57,10 +60,21 @@ public class RemoteCodeSandbox implements CodeSandbox {
     @Resource
     private SandboxAuthSigner sandboxAuthSigner;
 
+    /**
+     * 请求体直接写成 UTF-8 字节（不先拼成字符串再转）：用例加起来最多 16MB，少复制一两份；不写 null 字段
+     */
+    private static final ObjectMapper REQUEST_MAPPER = new ObjectMapper()
+            .setSerializationInclusion(JsonInclude.Include.NON_NULL);
+
     @Override
     public ExecuteCodeResponse executeCode(ExecuteCodeRequest executeCodeRequest) {
         String url = codesandboxUrl + EXECUTE_CODE_PATH;
-        String json = JSONUtil.toJsonStr(executeCodeRequest);
+        byte[] json;
+        try {
+            json = REQUEST_MAPPER.writeValueAsBytes(executeCodeRequest);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("判题请求写不成 JSON", e);
+        }
         Map<String, String> authHeaders = sandboxAuthSigner.buildAuthHeaders(json);
 
         String responseStr;
@@ -68,6 +82,7 @@ public class RemoteCodeSandbox implements CodeSandbox {
         // 使用 try-with-resources 确保 HTTP 连接资源被正确关闭
         try (HttpResponse response = HttpUtil.createPost(url)
                 .addHeaders(authHeaders)
+                .contentType("application/json;charset=UTF-8")
                 .body(json)
                 .setConnectionTimeout(timeout)
                 .setReadTimeout(readTimeoutMillis(executeCodeRequest, timeout, staleRunningMinutes))
