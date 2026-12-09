@@ -317,7 +317,10 @@ install_script() {
     install -m 755 -o root -g root "$SCRIPT_DIR/deploy.sh" "$INSTALL_DIR/deploy.sh"
     install -m 755 -o root -g root "$SCRIPT_DIR/backup.sh" "$INSTALL_DIR/backup.sh"
     install -m 644 -o root -g root "$SCRIPT_DIR/oss_put.py" "$INSTALL_DIR/oss_put.py"
-    printf 'MY_OJ_DIR=%s\n' "$MY_OJ_DIR" >"$CONFIG_FILE"
+    # 只换 MY_OJ_DIR 这一行，配置文件里的其他设置（沙箱健康检查地址等）留着
+    touch "$CONFIG_FILE"
+    sed -i '/^MY_OJ_DIR=/d' "$CONFIG_FILE"
+    printf 'MY_OJ_DIR=%s\n' "$MY_OJ_DIR" >>"$CONFIG_FILE"
     chmod 644 "$CONFIG_FILE"
     say "部署脚本装到了 $INSTALL_DIR/deploy.sh"
 }

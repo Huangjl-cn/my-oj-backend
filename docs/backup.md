@@ -58,7 +58,7 @@ systemctl list-timers my-oj-backup.timer                      # 下次什么时�
 ## 出事时恢复
 
 ```bash
-sudo -u deploy /opt/my-oj-deploy/backup.sh restore /opt/my-oj/backups/oj_db-<日期>-<时间>.sql.gz --yes
+sudo -u deploy /opt/my-oj-deploy/backup.sh restore oj_db-<日期>-<时间>.sql.gz --yes   # 只写文件名就在 backups/ 里找
 ```
 
 依次：把现在的库另存为 `…-pre-restore.sql.gz` → 停后端 → 删掉 `oj_db` 重建并导入备份 → 启动后端（Flyway 补上备份之后加的表结构变更）。期间网站不可用。备份之后写入的数据会丢。
