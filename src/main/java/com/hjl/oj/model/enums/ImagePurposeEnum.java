@@ -22,7 +22,12 @@ public enum ImagePurposeEnum {
     /**
      * 头像，读取不检查
      */
-    AVATAR("avatar");
+    AVATAR("avatar"),
+
+    /**
+     * 题目反馈的截图，只有反馈的人和管理员能看
+     */
+    FEEDBACK("feedback");
 
     private final String value;
 

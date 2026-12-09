@@ -20,6 +20,7 @@ import com.hjl.oj.model.vo.ImageUsageVO;
 import com.hjl.oj.model.vo.UserImageLimitVO;
 import com.hjl.oj.service.ImageRefService;
 import com.hjl.oj.service.NoteService;
+import com.hjl.oj.service.QuestionFeedbackService;
 import com.hjl.oj.service.QuestionService;
 import com.hjl.oj.service.UserImageLimitService;
 import com.hjl.oj.service.UserService;
@@ -57,6 +58,8 @@ class ImageServiceImplTest {
 
     private static final String NOTE_URL = "/img/check/note/2026/12/0123456789abcdef0123456789abcdef.webp";
 
+    private static final String FEEDBACK_URL = "/img/check/feedback/2026/12/0123456789abcdef0123456789abcdef.png";
+
     private static final String AVATAR_URL = "/img/pub/avatar/2026/12/fedcba9876543210fedcba9876543210.webp";
 
     private final ImageStorage storage = mock(ImageStorage.class);
@@ -72,6 +75,8 @@ class ImageServiceImplTest {
     private final UserService userService = mock(UserService.class);
 
     private final ImageCleanupRunMapper runMapper = mock(ImageCleanupRunMapper.class);
+
+    private final QuestionFeedbackService feedbackService = mock(QuestionFeedbackService.class);
 
     private final ImageProperties properties = new ImageProperties();
 
@@ -92,6 +97,7 @@ class ImageServiceImplTest {
         ReflectionTestUtils.setField(service, "questionService", questionService);
         ReflectionTestUtils.setField(service, "userService", userService);
         ReflectionTestUtils.setField(service, "cleanupRunMapper", runMapper);
+        ReflectionTestUtils.setField(service, "questionFeedbackService", feedbackService);
         when(limits.getLimits(anyLong())).thenAnswer(call -> ImageLimits.defaults());
         when(userService.isAdmin(admin)).thenReturn(true);
         doReturn(true).when(service).save(any(Image.class));
@@ -308,6 +314,23 @@ class ImageServiceImplTest {
         // 审核通过后，没登录的人也能看
         when(questionService.isVisibleTo(question, null)).thenReturn(true);
         assertTrue(service.canView(NOTE_URL, null));
+    }
+
+    @Test
+    void feedbackScreenshotsAreForTheirOwnerAndAdmins() {
+        doReturn(image(1L)).when(service).getOne(any(Wrapper.class));
+        User stranger = user(2L);
+        when(refs.list(any(Wrapper.class))).thenReturn(List.of(ref("feedback", 40L)));
+        when(feedbackService.isOwnedBy(40L, 1L)).thenReturn(true);
+
+        assertTrue(service.canView(FEEDBACK_URL, me));
+        assertTrue(service.canView(FEEDBACK_URL, admin));
+        assertFalse(service.canView(FEEDBACK_URL, stranger));
+        assertFalse(service.canView(FEEDBACK_URL, null));
+
+        // 地址被抄进了别人的反馈：管理员也不靠那条反馈看
+        when(feedbackService.isOwnedBy(40L, 1L)).thenReturn(false);
+        assertFalse(service.canView(FEEDBACK_URL, admin));
     }
 
     @Test

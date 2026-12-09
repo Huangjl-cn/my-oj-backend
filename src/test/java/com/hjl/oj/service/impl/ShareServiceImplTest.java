@@ -15,6 +15,7 @@ import com.hjl.oj.model.entity.QuestionSubmit;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.ChatCardTypeEnum;
 import com.hjl.oj.model.vo.ChatCardVO;
+import com.hjl.oj.model.vo.DifficultyCountVO;
 import com.hjl.oj.model.vo.ChatMessageVO;
 import com.hjl.oj.model.vo.QuestionSubmitRankVO;
 import com.hjl.oj.model.vo.ShareRecipientVO;
@@ -32,6 +33,8 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -230,7 +233,15 @@ class ShareServiceImplTest {
 
     @Test
     void statsAreCountedOnTheServer() {
-        when(submitService.getShareStats(me)).thenReturn(new ShareStats(12, 3, 2, 9, List.of(0, 1, 2, 0, 3, 1, 2)));
+        DifficultyCountVO byDifficulty = new DifficultyCountVO();
+        byDifficulty.setAll(12);
+        byDifficulty.setEasy(7);
+        byDifficulty.setMedium(4);
+        byDifficulty.setHard(1);
+        List<Integer> calendar = new ArrayList<>(Collections.nCopies(84, 0));
+        calendar.set(83, 2);
+        when(submitService.getShareStats(me)).thenReturn(new ShareStats(12, 3, 2, 9, List.of(0, 1, 2, 0, 3, 1, 2),
+                byDifficulty, "2026-12-09", calendar));
 
         service.send(request("stats", null, List.of(2L), null), me);
 
@@ -242,6 +253,11 @@ class ShareServiceImplTest {
         assertEquals(2, snapshot.getWeekSolved());
         assertEquals(9, snapshot.getWeekSubmits());
         assertEquals(7, snapshot.getWeekDays().size());
+        assertEquals(7, snapshot.getSolvedByDifficulty().getEasy());
+        assertEquals(1, snapshot.getSolvedByDifficulty().getHard());
+        assertEquals("2026-12-09", snapshot.getStatsDate());
+        assertEquals(84, snapshot.getCalendarDays().size());
+        assertEquals(2, snapshot.getCalendarDays().get(83));
     }
 
     @Test
