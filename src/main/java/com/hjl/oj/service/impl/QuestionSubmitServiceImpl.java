@@ -26,6 +26,7 @@ import com.hjl.oj.model.enums.JudgeResultEnum;
 import com.hjl.oj.model.enums.QuestionReviewStatusEnum;
 import com.hjl.oj.model.enums.QuestionSubmitLanguageEnum;
 import com.hjl.oj.model.enums.QuestionSubmitStatusEnum;
+import com.hjl.oj.model.vo.DifficultyCountVO;
 import com.hjl.oj.model.vo.LanguageStatVO;
 import com.hjl.oj.model.vo.LearningStatsVO;
 import com.hjl.oj.model.vo.QuestionProgressVO;
@@ -93,6 +94,11 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
      * 战绩里「最近几天」
      */
     private static final int SHARE_WEEK_DAYS = 7;
+
+    /**
+     * 战绩卡片上的做题日历：最近几天（12 周）
+     */
+    private static final int SHARE_CALENDAR_DAYS = 84;
     /**
      * 学习统计里「最近通过」最多列几道
      */
@@ -702,9 +708,20 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
         int weekSolved = (int) this.baseMapper.selectUserFirstAccepted(acceptedSql, userId).stream()
                 .filter(row -> row.getSolvedTime() != null && !row.getSolvedTime().before(weekStart))
                 .count();
-        int solved = toInt(countSolvedByUsers(List.of(userId)).get(userId));
-        return new ShareStats(solved, currentStreak(submitsByDay.keySet(), today), weekSolved,
-                weekDays.stream().mapToInt(Integer::intValue).sum(), weekDays);
+        List<Integer> calendarDays = new ArrayList<>();
+        for (int back = SHARE_CALENDAR_DAYS - 1; back >= 0; back--) {
+            calendarDays.add(submitsByDay.getOrDefault(today.minusDays(back).toString(), 0));
+        }
+        // 按难度的通过数和学习统计、个人主页一样，只算题库里（审核通过、没删）的题
+        List<Question> questions = questionService.list(new QueryWrapper<Question>()
+                .select("id", "tags")
+                .eq("isDelete", false)
+                .eq(QuestionServiceImpl.REVIEW_STATUS, QuestionReviewStatusEnum.APPROVED.getValue()));
+        DifficultyCountVO solved = QuestionStats.buildProgress(questions,
+                this.baseMapper.selectUserQuestionProgress(acceptedSql, userId)).getSolved();
+        return new ShareStats(solved.getAll(), currentStreak(submitsByDay.keySet(), today), weekSolved,
+                weekDays.stream().mapToInt(Integer::intValue).sum(), weekDays, solved, today.toString(),
+                calendarDays);
     }
 
     @Override

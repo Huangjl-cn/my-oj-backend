@@ -11,10 +11,11 @@
 /img/check/question/2026/12/….png                                 其他人传的题目图：跟着题目走
 /img/check/note/2026/12/….webp                                    笔记图：跟着笔记走
 /img/pub/avatar/2026/12/….webp                                    头像：谁都能看
+/img/check/feedback/2026/12/….png                                 题目反馈的截图：反馈的人和管理员
 ```
 
 - 直接写进 Markdown：`![说明](/img/check/note/2026/12/….webp)`。保存题目、笔记时后端从正文里认出这些地址，记下这篇内容用了哪些图；带不带域名都认。
-- `/img/check/` 下的图每次读取都检查：上传的人能看；其他人要能看到用着这张图的笔记（现在只有作者）或题目（审核通过后所有人，之前只有作者和管理员）。看不了和不存在一样返回 404，浏览器里就是一张裂图。靠会话 Cookie 认人，所以 Cookie 的路径是 `/`（不是 `/api`）。
+- `/img/check/` 下的图每次读取都检查：上传的人能看；其他人要能看到用着这张图的笔记（作者和分享给了的好友）或题目（审核通过后所有人，之前只有作者和管理员）；反馈截图只有管理员还能看（`question-feedback.md`）。看不了和不存在一样返回 404，浏览器里就是一张裂图。靠会话 Cookie 认人，所以 Cookie 的路径是 `/`（不是 `/api`）。
 - 线上由 nginx 直接从 OSS 取图；本地开发时 Vite 把 `/img/` 转给后端的 `/api/image/raw/`，地址不用改。
 - 没有任何内容在用的图，上传 7 天后会被删掉（删掉 Markdown 里的图、删笔记、粘贴了没保存都算）。
 
@@ -25,7 +26,7 @@ POST /api/image/upload
 Content-Type: multipart/form-data
 
 file=<图片文件>
-purpose=note        # note 笔记 / question 题面、题解 / avatar 头像
+purpose=note        # note 笔记 / question 题面、题解 / avatar 头像 / feedback 题目反馈的截图
 ```
 
 需要登录。只收 PNG、JPEG、GIF、WebP（按文件内容认，不看扩展名；SVG 不收），单边不超过 16384 像素、总共不超过 2500 万像素，单个文件不超过 10MB。浏览器里先压缩再传（转 WebP、宽度缩到 1600 以内），GIF 不压缩，以保留动画。

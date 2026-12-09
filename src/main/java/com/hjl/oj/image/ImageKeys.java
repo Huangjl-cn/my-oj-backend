@@ -27,7 +27,7 @@ public final class ImageKeys {
 
     public static final String CHECKED = "check";
 
-    private static final String KEY = "(?:pub|check)/(?:question|note|avatar)/\\d{4}/\\d{2}/[0-9a-f]{32}"
+    private static final String KEY = "(?:pub|check)/(?:question|note|avatar|feedback)/\\d{4}/\\d{2}/[0-9a-f]{32}"
             + "\\.(?:png|jpg|gif|webp)";
 
     private static final Pattern KEY_PATTERN = Pattern.compile(KEY);

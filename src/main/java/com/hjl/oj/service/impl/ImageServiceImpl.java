@@ -30,6 +30,7 @@ import com.hjl.oj.model.vo.UserImageLimitVO;
 import com.hjl.oj.service.ImageRefService;
 import com.hjl.oj.service.ImageService;
 import com.hjl.oj.service.NoteService;
+import com.hjl.oj.service.QuestionFeedbackService;
 import com.hjl.oj.service.QuestionService;
 import com.hjl.oj.service.UserImageLimitService;
 import com.hjl.oj.service.UserService;
@@ -117,6 +118,9 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
     private QuestionService questionService;
 
     @Resource
+    private QuestionFeedbackService questionFeedbackService;
+
+    @Resource
     private UserService userService;
 
     @Resource
@@ -153,7 +157,8 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
             checkLimits(user.getId(), size, sniffed.isGif());
         }
 
-        // 头像和管理员传的题目图读取不检查；其他人传的题目图要等题目审核通过才所有人能看，笔记图只有能看笔记的人能看
+        // 头像和管理员传的题目图读取不检查；其他人传的题目图要等题目审核通过才所有人能看，笔记图只有能看笔记的人能看，
+        // 反馈截图只有反馈的人和管理员能看
         boolean publicRead = purpose == ImagePurposeEnum.AVATAR || (purpose == ImagePurposeEnum.QUESTION && admin);
         String key = ImageKeys.newKey(publicRead, purpose, sniffed.extension(), LocalDate.now());
         try (InputStream in = file.getInputStream()) {
@@ -293,6 +298,11 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
             Question question = questionService.getById(ref.getRefId());
             return question != null && Objects.equals(question.getUserId(), ownerId)
                     && questionService.isVisibleTo(question, viewer);
+        }
+        if (type == ImagePurposeEnum.FEEDBACK) {
+            // 反馈截图：反馈的人自己（上面已经放行）和管理员
+            return viewer != null && userService.isAdmin(viewer)
+                    && questionFeedbackService.isOwnedBy(ref.getRefId(), ownerId);
         }
         return false;
     }

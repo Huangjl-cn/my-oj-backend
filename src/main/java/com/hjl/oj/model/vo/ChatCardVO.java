@@ -114,5 +114,17 @@ public class ChatCardVO implements Serializable {
     @Schema(description = "最近 7 天每天的提交次数，从 6 天前到今天")
     private List<Integer> weekDays;
 
+    /**
+     * 按难度的通过数（2026-12 之后分享的才有）。不用 @Schema 写说明：写在引用别的类型的字段上，
+     * springdoc 会把它当成 DifficultyCountVO 本身的说明
+     */
+    private DifficultyCountVO solvedByDifficulty;
+
+    @Schema(description = "分享的那天 yyyy-MM-dd（2026-12 之后分享的才有）")
+    private String statsDate;
+
+    @Schema(description = "最近 84 天（12 周）每天的提交次数，从 83 天前到分享那天（2026-12 之后分享的才有）")
+    private List<Integer> calendarDays;
+
     // endregion
 }

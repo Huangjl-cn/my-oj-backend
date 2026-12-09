@@ -1,14 +1,17 @@
 package com.hjl.oj.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.hjl.oj.mapper.QuestionSubmitMapper;
 import com.hjl.oj.model.dto.questionsubmit.FirstAcceptedRow;
+import com.hjl.oj.model.dto.questionsubmit.QuestionProgressRow;
 import com.hjl.oj.model.dto.questionsubmit.SubmitDayRow;
-import com.hjl.oj.model.dto.questionsubmit.UserSolvedCountRow;
 import com.hjl.oj.model.dto.share.ShareStats;
+import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.JudgeResultEnum;
 import com.hjl.oj.model.vo.SubmitCalendarVO;
 import com.hjl.oj.model.vo.SubmitDayVO;
+import com.hjl.oj.service.QuestionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -37,6 +40,9 @@ class QuestionSubmitServiceImplCalendarTest {
 
     @Mock
     private QuestionSubmitMapper questionSubmitMapper;
+
+    @Mock
+    private QuestionService questionService;
 
     @InjectMocks
     private QuestionSubmitServiceImpl questionSubmitService;
@@ -101,18 +107,46 @@ class QuestionSubmitServiceImplCalendarTest {
                 day(today.toString(), 2L, 1L)));
         when(questionSubmitMapper.selectUserFirstAccepted(ACCEPTED, 7L)).thenReturn(List.of(
                 solved(1L, today), solved(2L, today.minusDays(6)), solved(3L, today.minusDays(7))));
-        UserSolvedCountRow count = new UserSolvedCountRow();
-        count.setUserId(7L);
-        count.setSolved(12L);
-        when(questionSubmitMapper.selectSolvedCounts(eq(ACCEPTED), any())).thenReturn(List.of(count));
+        // 题库里 4 道题：简单、中等、困难各一道，还有一道没写难度；第 4 道只做过没通过
+        when(questionService.list(any(Wrapper.class))).thenReturn(List.of(
+                question(1L, "[\"easy\"]"), question(2L, "[\"medium\"]"), question(3L, "[\"hard\"]"),
+                question(4L, "[\"数组\"]"), question(5L, "[\"easy\"]")));
+        when(questionSubmitMapper.selectUserQuestionProgress(ACCEPTED, 7L)).thenReturn(List.of(
+                progress(1L, 1), progress(2L, 1), progress(4L, 1), progress(5L, 0)));
 
         ShareStats stats = questionSubmitService.getShareStats(user);
 
-        assertEquals(12, stats.solved());
+        assertEquals(3, stats.solved());
         assertEquals(2, stats.streak());
         assertEquals(2, stats.weekSolved());
         assertEquals(7, stats.weekSubmits());
         assertEquals(List.of(0, 0, 0, 4, 0, 1, 2), stats.weekDays());
+        assertEquals(3, stats.byDifficulty().getAll());
+        assertEquals(1, stats.byDifficulty().getEasy());
+        assertEquals(1, stats.byDifficulty().getMedium());
+        assertEquals(0, stats.byDifficulty().getHard());
+        assertEquals(today.toString(), stats.date());
+        // 12 周，最后一天是今天；10 天前那天也在里面
+        assertEquals(84, stats.calendarDays().size());
+        assertEquals(2, stats.calendarDays().get(83));
+        assertEquals(1, stats.calendarDays().get(82));
+        assertEquals(5, stats.calendarDays().get(73));
+        assertEquals(12, stats.calendarDays().stream().mapToInt(Integer::intValue).sum());
+    }
+
+    private static Question question(long id, String tags) {
+        Question question = new Question();
+        question.setId(id);
+        question.setTags(tags);
+        return question;
+    }
+
+    private static QuestionProgressRow progress(long questionId, int accepted) {
+        QuestionProgressRow row = new QuestionProgressRow();
+        row.setQuestionId(questionId);
+        row.setAccepted(accepted);
+        row.setPending(0);
+        return row;
     }
 
     private static FirstAcceptedRow solved(long questionId, LocalDate day) {

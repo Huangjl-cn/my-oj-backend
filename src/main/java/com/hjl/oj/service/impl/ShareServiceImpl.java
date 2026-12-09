@@ -175,6 +175,9 @@ public class ShareServiceImpl implements ShareService {
             snapshot.setWeekSolved(stats.weekSolved());
             snapshot.setWeekSubmits(stats.weekSubmits());
             snapshot.setWeekDays(stats.weekDays());
+            snapshot.setSolvedByDifficulty(stats.byDifficulty());
+            snapshot.setStatsDate(stats.date());
+            snapshot.setCalendarDays(stats.calendarDays());
             return new Prepared(null, ChatCards.toData(snapshot), false);
         }
         ThrowUtils.throwIf(id == null || id <= 0, ErrorCode.PARAMS_ERROR);

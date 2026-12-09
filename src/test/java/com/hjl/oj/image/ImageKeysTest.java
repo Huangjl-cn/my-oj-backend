@@ -32,6 +32,10 @@ class ImageKeysTest {
         assertTrue(ImageKeys.isAvatarKey(avatar));
         assertFalse(ImageKeys.isAvatarKey(other));
         assertFalse(ImageKeys.isAvatarKey(null));
+
+        String feedback = ImageKeys.newKey(false, ImagePurposeEnum.FEEDBACK, "png", LocalDate.of(2026, 12, 9));
+        assertTrue(feedback.matches("check/feedback/2026/12/[0-9a-f]{32}\\.png"), feedback);
+        assertTrue(ImageKeys.isValidKey(feedback));
     }
 
     @Test

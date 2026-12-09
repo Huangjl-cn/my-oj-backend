@@ -161,7 +161,7 @@ POST /api/question_list/copy    {"id": "30"}                           # 复制�
 | 提交 | `questionId`、`questionTitle`、`judgeResult`（`accepted` / `wrong_answer` / `time_limit` / `memory_limit` / `runtime_error` / `compile_error` / `other`）、`judgeText`、`language`、`time`（ms）、`memory`（KB）、`beatPercent`（通过的才有，0～100）、`authorId` / `authorName` |
 | 笔记 | `excerpt`（能打开时才有）、`updateTime`、`questionId`、`questionTitle`、`authorName` |
 | 题单 | `listType`、`questionCount`、`solvedCount`（看的人通过了几道）、`authorName`（官方题单为空） |
-| 战绩 | `solved`、`streak`、`weekSolved`、`weekSubmits`、`weekDays`（最近 7 天每天的提交次数，从 6 天前到今天）、`authorName`，都是分享那一刻的 |
+| 战绩 | `solved`、`streak`、`weekSolved`、`weekSubmits`、`weekDays`（最近 7 天每天的提交次数，从 6 天前到今天）、`authorId`、`authorName`，都是分享那一刻的；2026-12 之后分享的还有 `solvedByDifficulty`（按难度的通过数：`all` / `easy` / `medium` / `hard`）、`statsDate`（分享那天，`yyyy-MM-dd`）、`calendarDays`（84 个数：最近 12 周每天的提交次数，从 83 天前到 `statsDate`），旧卡片没有这几项 |
 
 - 消息列表、`/chat/shared` 和推送的 `message` 事件里的卡片都是按看的人算好的；会话列表里最后一条消息的 `card` 只有快照（够显示摘要「[题目] 两数之和」）。
 

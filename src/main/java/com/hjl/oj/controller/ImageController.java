@@ -69,7 +69,8 @@ public class ImageController {
     private UserImageLimitService userImageLimitService;
 
     /**
-     * 上传一张图（要登录）。purpose：question 题面、题解 / note 笔记。返回的地址直接写进 Markdown
+     * 上传一张图（要登录）。purpose：question 题面、题解 / note 笔记 / avatar 头像 / feedback 反馈截图。
+     * 返回的地址直接写进 Markdown
      */
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public BaseResponse<ImageUploadVO> upload(@RequestPart("file") MultipartFile file,

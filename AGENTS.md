@@ -86,10 +86,10 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 前端对接见 `docs/frontend/images.md`。
 
 - **存储**（`ImageStorage`，按 `image.storage` 选）：线上 `oss`（`OssImageStorage`，北京内网地址，RAM 子账号只能读写 `myoj-img`，AccessKey 来自 `OSS_ACCESS_KEY_ID` / `OSS_ACCESS_KEY_SECRET`，缺了启动失败）；开发 `local`（`LocalImageStorage`，目录 `IMAGE_LOCAL_DIR`，默认系统临时目录下的 `my-oj/images`，不连线上 OSS）。
-- **文件名**（`ImageKeys`）：`<pub|check>/<question|note|avatar>/<年>/<月>/<32 位随机>.<png|jpg|gif|webp>`，页面地址是 `/img/` 加文件名。第一段 `pub` 读取不检查，`check` 每次读取都检查；格式之外的地址一律不认，所以认出来的文件名可以直接拼路径。
+- **文件名**（`ImageKeys`）：`<pub|check>/<question|note|avatar|feedback>/<年>/<月>/<32 位随机>.<png|jpg|gif|webp>`，页面地址是 `/img/` 加文件名。第一段 `pub` 读取不检查，`check` 每次读取都检查；格式之外的地址一律不认，所以认出来的文件名可以直接拼路径。
 - **看图**：线上后端不碰图片内容，nginx 直接从 OSS 内网取（前端仓库 `nginx.conf`）：`/img/pub/` 直接转发，`/img/check/` 先 `auth_request` 问 `GET /image/auth`（头 `X-Original-URI`，能看 204、不能看 403）。Bucket 私有，授权策略只允许服务器所在的 VPC 匿名读单个文件：外网读不到，谁都列不出文件。开发环境 `image.serve-raw=true`，由后端的 `/image/raw/**` 提供（Vite 把 `/img/` 转过来），线上关掉。
-- **谁能看 check 下的图**（`canView`）：上传的人；或者看图的人能看到某篇**上传者自己的**、用着这张图的笔记（`NoteService.isVisibleTo`：作者，或分享给了他而且还是好友）或题目（`QuestionService.isVisibleTo`：已通过所有人，待审核、没通过的作者和管理员）。别人把地址抄进自己的内容不会让图对更多人可见。看图时没有会话就不新建会话。
-- **上传**（`POST /image/upload`，`purpose` 为 `question` / `note` / `avatar`）：Spring 先把文件写到磁盘临时文件（`file-size-threshold: 0`），`ImageSniffer` 只读文件头认 PNG / JPEG / GIF / WebP 和宽高（不认 SVG），单边不超过 16384、像素不超过 2500 万，再边读边写进存储，不把图片读进内存。系统上限 10MB（`image.hard-max-bytes`，和 `spring.servlet.multipart.max-file-size` 一致），管理员也受它限制。头像和管理员传的题目图放 `pub`，其他人的题目图（审核通过前只有作者和管理员能看）和所有笔记图放 `check`。头像由页面裁成 256×256 的 WebP 再传，后端只收不超过 1024×1024、512KB 的非 GIF 图（管理员也一样）。
+- **谁能看 check 下的图**（`canView`）：上传的人；或者看图的人能看到某篇**上传者自己的**、用着这张图的笔记（`NoteService.isVisibleTo`：作者，或分享给了他而且还是好友）或题目（`QuestionService.isVisibleTo`：已通过所有人，待审核、没通过的作者和管理员）；反馈截图还有管理员（见「题目反馈」）。别人把地址抄进自己的内容不会让图对更多人可见。看图时没有会话就不新建会话。
+- **上传**（`POST /image/upload`，`purpose` 为 `question` / `note` / `avatar` / `feedback`）：Spring 先把文件写到磁盘临时文件（`file-size-threshold: 0`），`ImageSniffer` 只读文件头认 PNG / JPEG / GIF / WebP 和宽高（不认 SVG），单边不超过 16384、像素不超过 2500 万，再边读边写进存储，不把图片读进内存。系统上限 10MB（`image.hard-max-bytes`，和 `spring.servlet.multipart.max-file-size` 一致），管理员也受它限制。头像和管理员传的题目图放 `pub`，其他人的题目图（审核通过前只有作者和管理员能看）、所有笔记图和题目反馈的截图放 `check`。头像由页面裁成 256×256 的 WebP 再传，后端只收不超过 1024×1024、512KB 的非 GIF 图（管理员也一样）。
 - **限额**（只管普通用户，管理员不限）：单张、单张 GIF、每天张数、空间，存在 `system_setting` 表的 `image.limits`（JSON），管理员在网站上改（`/setting/image-limits`），`SystemSettingServiceImpl` 在内存里留一份、改了立刻生效；默认 2MB / 3MB / 50 张 / 200MB，每天张数或空间设成 0 就是不让传。管理员还能给某个人单独设（`user_image_limit` 表，`UserImageLimitService`）：每一项为空就用默认限额，全部为空等于恢复默认，范围和默认限额一样（`ImageLimitRules`），不能给管理员设；上传和 `/image/usage` 都按 `getLimits(userId)` 算，删用户时一起删掉。空间只算正在被内容用着的图。超限返回 `IMAGE_LIMIT_ERROR`（40030）。`GET /image/usage` 返回自己的用量和限额。
 - **引用**（`image_ref`，`ImageRefService`）：保存笔记（`NoteService` 的新建和保存，鸭鸭写入的也走这里）和题目（`createQuestionWithStarterCodes` / `updateQuestionWithStarterCodes`，题面和题解一起算）时，按正文里的本站图片地址重写这篇内容的引用；删笔记、删题时清掉。头像的引用是 `avatar` + 用户 id，在 `UserController` 改资料（自己改、管理员改）时按 `userAvatar` 重写、删用户时清掉；换下来的头像没人用了，照常被清理。
 - **清理**：`ImageCleanupJob` 每天 4:30（`image.cleanup.cron`）通过 `ImageCleanupRunner` 删「上传超过 `grace-days`（7）天、又没有任何引用」的图，每次最多 `batch-size`（500）张。Runner 保证同一时间只跑一个，并放在虚拟线程里跑：定时任务和判题调度共用一个线程，一张张删 OSS 文件不能占着它。每次清理在 `image_cleanup_run` 记一行（定时还是手动、删了几张、腾出多少、失败几张、有没有剩下），记录留 180 天；服务重启时停在「进行中」的记录显示为「中断」。删除是真删（Bucket 没开版本控制），删不掉的下次再删。
@@ -122,7 +122,7 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 前端对接见 `docs/frontend/chat.md`「分享」。
 
 - **卡片消息**（`V13__share.sql`）：`chat_message.type = card`，`cardType`（`ChatCardTypeEnum`：question / solution / submission / note / list / stats）、`cardId`、`cardData`（分享时的快照，就是填了一部分字段的 `ChatCardVO`，见 `ChatCards`）；`content` 是附言。对象后来删了、收回了，卡片显示「已失效」和原来的标题。
-- **发**：`ShareService.send` 先检查能不能分享（自己的笔记和题单、官方题单、审核通过的题、判完的提交；战绩的数字由 `QuestionSubmitService.getShareStats` 现算，不信前端），存好快照，再对每个人调 `ChatService.sendCard`（各自的事务，一个人发不了不影响其他人，不要给 `send` 加事务）。`sendCard` 走和文字一样的规则、频率和敏感词，另加 `ChatRules.cardRefusal`：好友都能发；不是好友时笔记、题单不能发，其他卡片要已经聊起来（open）或者是回复（request），第一条只能是文字。
+- **发**：`ShareService.send` 先检查能不能分享（自己的笔记和题单、官方题单、审核通过的题、判完的提交；战绩的数字由 `QuestionSubmitService.getShareStats` 现算，不信前端：通过数和按难度的通过数（只算题库里的题）、连续天数、最近 7 天、最近 12 周每天的提交次数和分享那天），存好快照，再对每个人调 `ChatService.sendCard`（各自的事务，一个人发不了不影响其他人，不要给 `send` 加事务）。`sendCard` 走和文字一样的规则、频率和敏感词，另加 `ChatRules.cardRefusal`：好友都能发；不是好友时笔记、题单不能发，其他卡片要已经聊起来（open）或者是回复（request），第一条只能是文字。
 - **只读权限**（`content_share`，唯一键 `(resourceType, resourceId, userId)`）：笔记和自建题单、收藏发给好友时同时写一行；能不能看 = 有这行而且还是好友（每次都查好友关系）。删好友、拉黑（`FriendServiceImpl.separate` → `removeBetween`）、删笔记、删题单（`removeResource`）、删用户（`removeUser`）、收回（`/share/revoke`）、撤回会话里最后一张这样的卡片时删掉。笔记里的图跟着 `NoteService.isVisibleTo` 走，自动生效。
 - **按看的人算**（`ChatCardServiceImpl.resolve`）：消息列表、「分享过的」、推送里的卡片按类型批量查（题目、提交、笔记要用的题一次查出），查询次数不随卡片张数增加：题目、题解给看的人和发的人各自的状态（`questionStatuses`）；提交只查还在不在，结果、用时、超过多少人用快照；笔记能打开才给摘要；题单给看的人的进度（`QuestionListService.listReadableVOs`）；战绩只用快照。`sendCard` 给两边各推一份。会话列表的最后一条只用快照，不查库。
 - **依赖方向**：`ShareService` → `ChatService` → `ChatCardService` → 笔记、题单、题目、提交、`ContentShareService`、`RelationService`；后面这些都不能反过来依赖 `ChatService` / `ShareService`。
@@ -136,6 +136,16 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 - **限制**（`ChatRestrictions`，只读举报表，聊天和好友都能用）：`chatBanUntil` 没过时不能发消息、回应、加好友（「你被禁止私信到……」）；被 `chat.report-pause-reporters`（3）个不同的人举报、还没处理完时，不能给陌生人发消息、回应、加好友（好友照常），处理完自动解除。`/chat/unread` 带 `mutedUntil`、`paused`，页面据此锁输入框。
 - **处理**（管理员）：先用条件更新占住这条（只有待处理的能改），再按选的做：删消息（`ChatService.removeMessage`：清空正文和卡片快照、删回应、是笔记题单卡片时同撤回一样收回权限、推 `recall` 带 `removed`）、清空昵称头像简介（头像引用一起清掉，图过几天被清理）、禁止私信 `chat.mute-days`（7）天、封号（`userRole = ban`）；管理员不能被处罚；驳回只改状态。`includeOthers` 把这个人其他待处理的举报一起结掉（`result = together`）。管理员看一条时带被举报消息前后各 5 条（只是举报人所在的那段聊天）。
 - **依赖方向**：`ChatReportService` → `ChatService`、`FriendService`；`ChatService`、`FriendService` 只用 `ChatRestrictions`，不能依赖 `ChatReportService`。
+
+### 题目反馈（`QuestionFeedbackServiceImpl`，接口 `/question/feedback/*`）
+
+前端对接见 `docs/frontend/question-feedback.md`。
+
+- **表**（`V17__question_feedback.sql`）：`question_feedback`：题目、反馈人、类型（`QuestionFeedbackTypeEnum`：题面 / 用例 / 初始代码 / 题解 / 其他）、说明（500 字以内）、截图（JSON 数组，最多 3 张）、反馈时编辑器的语言、状态（0 待处理 / 1 已修复 / 2 不用改）、管理员的回复（200 字以内）、处理人和时间。
+- **反馈**：要登录，只能反馈看得到的题（`getVisibleQuestion`，看不到当作不存在）；每人 24 小时最多 10 次。截图用 `purpose=feedback` 上传（放 `check`，算进上传限额），只认自己传的反馈截图，存成 `/img/…`；保存后按截图写引用（`syncRefs(FEEDBACK, 反馈 id)`），截图不会被清理。`/my` 给我对这道题的反馈和回复（最近 20 条）；处理结果不推送、不发消息。
+- **截图谁能看**（`ImageServiceImpl.canView`）：上传的人；管理员通过上传者自己的那条反馈看（`isOwnedBy`），地址抄进别人的反馈不算。
+- **处理**（管理员）：列表按状态分页（待处理的先来的在前），题目、反馈人、处理人一次查出，带这道题还有几条待处理；处理用条件更新只改待处理的（两个管理员同时处理只有一个生效），`includeSameQuestion` 把这道题其他待处理的一起结掉（同样的结果和回复）。
+- **依赖方向**：`ImageService` → `QuestionFeedbackService`；`QuestionFeedbackService` 只用 `ImageMapper`、`ImageRefService`，不能依赖 `ImageService`。
 
 ### 个人主页（`UserHomeServiceImpl`，接口 `/user/home`、`/user/home/compare`）
 
