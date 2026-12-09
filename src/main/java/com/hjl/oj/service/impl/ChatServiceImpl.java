@@ -40,6 +40,7 @@ import com.hjl.oj.realtime.RealtimeHub;
 import com.hjl.oj.service.ChatCardService;
 import com.hjl.oj.service.ChatService;
 import com.hjl.oj.service.ContentShareService;
+import com.hjl.oj.service.NotificationService;
 import com.hjl.oj.service.RelationService;
 import com.hjl.oj.service.UserService;
 import jakarta.annotation.Resource;
@@ -118,6 +119,9 @@ public class ChatServiceImpl implements ChatService {
     @Resource
     private ChatRestrictions chatRestrictions;
 
+    @Resource
+    private NotificationService notificationService;
+
     // region 会话
 
     @Override
@@ -143,9 +147,12 @@ public class ChatServiceImpl implements ChatService {
         ThrowUtils.throwIf(userService.getById(peerId) == null, ErrorCode.NOT_FOUND_ERROR, "用户不存在");
         ChatConversation conversation = ensureConversation(me, peerId);
         ChatMember mine = ensureMember(conversation.getId(), me, peerId, false);
-        if (flag(mine.getHidden())) {
-            memberMapper.update(null, new UpdateWrapper<ChatMember>().eq("id", mine.getId()).set("hidden", 0));
+        // 删掉了、标为完成了的，主动去聊就回到列表
+        if (flag(mine.getHidden()) || nz(mine.getDoneId()) > 0) {
+            memberMapper.update(null, new UpdateWrapper<ChatMember>().eq("id", mine.getId())
+                    .set("hidden", 0).set("doneId", 0));
             mine.setHidden(0);
+            mine.setDoneId(0L);
         }
         // 对方那边先建好、先藏着：我发了消息才出现在他的列表里
         ensureMember(conversation.getId(), peerId, me, true);
@@ -156,7 +163,7 @@ public class ChatServiceImpl implements ChatService {
     public boolean updateConversation(ChatConversationUpdateRequest request, User loginUser) {
         ThrowUtils.throwIf(request == null || request.getConversationId() == null, ErrorCode.PARAMS_ERROR);
         ChatMember mine = requireMember(request.getConversationId(), loginUser.getId());
-        if (request.getPinned() == null && request.getMuted() == null) {
+        if (request.getPinned() == null && request.getMuted() == null && request.getDone() == null) {
             return true;
         }
         UpdateWrapper<ChatMember> update = new UpdateWrapper<ChatMember>().eq("id", mine.getId());
@@ -165,6 +172,15 @@ public class ChatServiceImpl implements ChatService {
         }
         if (request.getMuted() != null) {
             update.set("muted", request.getMuted() ? 1 : 0);
+        }
+        if (Boolean.TRUE.equals(request.getDone())) {
+            // 记下现在的最后一条（还没有消息时记 1）：来了更新的消息就不算完成；标完成的同时读完
+            ChatConversation conversation = conversationMapper.selectById(mine.getConversationId());
+            long last = conversation == null ? 0 : nz(conversation.getLastMessageId());
+            update.set("doneId", Math.max(last, 1L))
+                    .set("lastReadId", Math.max(nz(mine.getLastReadId()), last));
+        } else if (Boolean.FALSE.equals(request.getDone())) {
+            update.set("doneId", 0);
         }
         memberMapper.update(null, update);
         publishConversationChanged(loginUser.getId(), request.getConversationId());
@@ -591,6 +607,7 @@ public class ChatServiceImpl implements ChatService {
         vo.setQuiet(quiet);
         vo.setStrangers(strangers);
         vo.setFriendRequests((int) relationService.countPendingTo(me));
+        vo.setNotifications(notificationService.countUnread(me));
         vo.setMutedUntil(ChatRestrictions.mutedUntil(loginUser));
         vo.setPaused(chatRestrictions.isPaused(me));
         return vo;
@@ -681,6 +698,7 @@ public class ChatServiceImpl implements ChatService {
             vo.setState(state.getValue());
             vo.setPinned(flag(member.getPinned()));
             vo.setMuted(flag(member.getMuted()));
+            vo.setDone(isDone(member, conversation));
             vo.setUnread(unread.getOrDefault(conversation.getId(), 0L).intValue());
             vo.setLastReadId(nz(member.getLastReadId()));
             ChatMessage last = conversation.getLastMessageId() == null ? null
@@ -878,6 +896,14 @@ public class ChatServiceImpl implements ChatService {
             map.put(id.apply(row), row);
         }
         return map;
+    }
+
+    /**
+     * 标为完成以后没有新消息
+     */
+    static boolean isDone(ChatMember member, ChatConversation conversation) {
+        long doneId = nz(member.getDoneId());
+        return doneId > 0 && nz(conversation.getLastMessageId()) <= doneId;
     }
 
     private static boolean flag(Integer value) {

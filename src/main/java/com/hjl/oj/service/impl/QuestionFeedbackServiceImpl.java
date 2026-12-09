@@ -13,14 +13,18 @@ import com.hjl.oj.model.dto.feedback.QuestionFeedbackAddRequest;
 import com.hjl.oj.model.dto.feedback.QuestionFeedbackHandleRequest;
 import com.hjl.oj.model.dto.feedback.QuestionFeedbackQueryRequest;
 import com.hjl.oj.model.entity.Image;
+import com.hjl.oj.model.entity.Notification;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.QuestionFeedback;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.ImagePurposeEnum;
+import com.hjl.oj.model.enums.NotificationResultEnum;
+import com.hjl.oj.model.enums.NotificationTypeEnum;
 import com.hjl.oj.model.enums.QuestionFeedbackStatusEnum;
 import com.hjl.oj.model.enums.QuestionFeedbackTypeEnum;
 import com.hjl.oj.model.vo.QuestionFeedbackVO;
 import com.hjl.oj.service.ImageRefService;
+import com.hjl.oj.service.NotificationService;
 import com.hjl.oj.service.QuestionFeedbackService;
 import com.hjl.oj.service.QuestionService;
 import com.hjl.oj.service.UserService;
@@ -88,6 +92,9 @@ public class QuestionFeedbackServiceImpl implements QuestionFeedbackService {
 
     @Resource
     private UserService userService;
+
+    @Resource
+    private NotificationService notificationService;
 
     @Override
     @Transactional(rollbackFor = Exception.class)
@@ -197,24 +204,62 @@ public class QuestionFeedbackServiceImpl implements QuestionFeedbackService {
                 "回复最多 " + MAX_REPLY_LENGTH + " 字");
         QuestionFeedback feedback = feedbackMapper.selectById(request.getId());
         ThrowUtils.throwIf(feedback == null, ErrorCode.NOT_FOUND_ERROR, "反馈不存在");
+        ThrowUtils.throwIf(feedback.getStatus() != QuestionFeedbackStatusEnum.PENDING.getValue(),
+                ErrorCode.OPERATION_ERROR, "这条反馈已经处理过了");
         Date now = new Date();
-        // 条件更新：只改待处理的，两个管理员同时处理时只有一个生效
-        UpdateWrapper<QuestionFeedback> update = new UpdateWrapper<QuestionFeedback>()
+        // 一条条条件更新：只改待处理的，两个管理员同时处理时只有一个生效，也知道结掉了哪几条（要通知反馈的人）
+        ThrowUtils.throwIf(!close(feedback.getId(), status, reply, admin, now), ErrorCode.OPERATION_ERROR,
+                "这条反馈已经处理过了");
+        List<QuestionFeedback> closed = new ArrayList<>(List.of(feedback));
+        if (Boolean.TRUE.equals(request.getIncludeSameQuestion())) {
+            List<QuestionFeedback> others = feedbackMapper.selectList(new QueryWrapper<QuestionFeedback>()
+                    .eq("questionId", feedback.getQuestionId())
+                    .eq("status", QuestionFeedbackStatusEnum.PENDING.getValue())
+                    .ne("id", feedback.getId())
+                    .orderByAsc("id"));
+            for (QuestionFeedback other : others) {
+                if (close(other.getId(), status, reply, admin, now)) {
+                    closed.add(other);
+                }
+            }
+        }
+        notifyClosed(closed, status, reply, admin);
+        return true;
+    }
+
+    private boolean close(long id, QuestionFeedbackStatusEnum status, String reply, User admin, Date now) {
+        return feedbackMapper.update(null, new UpdateWrapper<QuestionFeedback>()
+                .eq("id", id)
                 .eq("status", QuestionFeedbackStatusEnum.PENDING.getValue())
                 .set("status", status.getValue())
                 .set("reply", reply)
                 .set("handlerId", admin.getId())
-                .set("handleTime", now);
-        if (Boolean.TRUE.equals(request.getIncludeSameQuestion())) {
-            ThrowUtils.throwIf(feedback.getStatus() != QuestionFeedbackStatusEnum.PENDING.getValue(),
-                    ErrorCode.OPERATION_ERROR, "这条反馈已经处理过了");
-            update.eq("questionId", feedback.getQuestionId());
-        } else {
-            update.eq("id", feedback.getId());
+                .set("handleTime", now)) > 0;
+    }
+
+    /**
+     * 告诉反馈的人结果：同一个人这次结掉几条只发一条，管理员自己反馈的不发
+     */
+    private void notifyClosed(List<QuestionFeedback> closed, QuestionFeedbackStatusEnum status, String reply,
+                              User admin) {
+        Question question = questionService.getById(closed.get(0).getQuestionId());
+        NotificationResultEnum result = status == QuestionFeedbackStatusEnum.FIXED
+                ? NotificationResultEnum.FIXED : NotificationResultEnum.DECLINED;
+        Set<Long> told = new HashSet<>();
+        List<Notification> notifications = new ArrayList<>();
+        for (QuestionFeedback row : closed) {
+            if (Objects.equals(row.getUserId(), admin.getId()) || !told.add(row.getUserId())) {
+                continue;
+            }
+            Notification notification = Notification.of(row.getUserId(), NotificationTypeEnum.FEEDBACK, result,
+                    row.getId());
+            notification.setQuestionId(row.getQuestionId());
+            notification.setSubType(row.getType());
+            notification.setTitle(question == null ? null : question.getTitle());
+            notification.setContent(reply);
+            notifications.add(notification);
         }
-        int changed = feedbackMapper.update(null, update);
-        ThrowUtils.throwIf(changed == 0, ErrorCode.OPERATION_ERROR, "这条反馈已经处理过了");
-        return true;
+        notificationService.send(notifications);
     }
 
     @Override

@@ -37,4 +37,5 @@ GET  /api/question/review/count
 
 - `approved: true` 通过；`false` 驳回，`message` 必填，最多 200 字。已通过的题也可以驳回，相当于从题库下架。
 - 审核不改题目的 `updateTime`。
+- 审核后作者收到通知（`chat.md`「通知」，`type: review`）：通过、没通过（带理由）、下架（通过后又驳回）。管理员审自己的题、再通过一道已经通过的题不发。
 - `review/count` 返回待审核的题数，用来在「管理」入口上显示数字。

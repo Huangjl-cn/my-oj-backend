@@ -63,7 +63,7 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 - `question.reviewStatus`：0 待审核 / 1 已通过 / 2 未通过（`QuestionReviewStatusEnum`），`reviewMessage` 是驳回理由，`reviewerId` / `reviewTime` 记谁什么时候审的。管理员发的题直接通过（`initReview`），其他人发的待审核。
 - **可见范围**：已通过的所有人可见，其余只有作者和管理员可见（`isVisibleTo`）。按 id 取题凡是面向用户的（题目详情、题解、初始代码、提交、鸭鸭、加进题单、挂笔记）都走 `getVisibleQuestion`，看不到的当作不存在（NOT_FOUND）。列表和统计在查询里只取已通过的：题库列表、标签、做题进度、学习统计、公开提交（`list/page` 的 `notInSql`、`group/page` 的 JOIN）；题单的 `selectActiveItems` 带 `viewerId`，别人没通过的题不显示。
 - **改题**（`reviewAfterEdit`）：作者改已通过的题，改了标题、题面、答案、判题配置、参数定义、用例（内容、个数、顺序）或初始代码就回到待审核（只改标签、标程不用）；待审核、没通过的改了就（重新）提交。管理员改不影响。
-- **审核**：`POST /question/review`（管理员）通过或驳回（驳回要理由，200 字以内；已通过的也能驳回，相当于下架），用 `UpdateWrapper` 写，不改 `updateTime`；`GET /question/review/count` 是待审核数。前端对接见 `docs/frontend/question-review.md`。
+- **审核**：`POST /question/review`（管理员）通过或驳回（驳回要理由，200 字以内；已通过的也能驳回，相当于下架），用 `UpdateWrapper` 写，不改 `updateTime`；`GET /question/review/count` 是待审核数。审完通知作者（通过 / 没通过 / 下架，见「通知」；管理员审自己的题、再通过已通过的题不发）。前端对接见 `docs/frontend/question-review.md`。
 
 ### 题单和收藏（`QuestionListServiceImpl`，接口 `/question_list/*`）
 
@@ -100,11 +100,12 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 
 前端对接见 `docs/frontend/chat.md`。
 
-- **表**（`V12__social.sql`）：`friend_request`（`pendingKey = from:to` 只在待处理时有值，唯一索引保证一对人同时只有一条待处理的申请）、`friendship`（一对好友两行，各自的备注）、`user_block`、`chat_conversation`（一对人一个，`userLow < userHigh` 唯一）、`chat_member`（每人自己的已读位置、删除到哪、隐藏、置顶、免打扰、`hasSent`、`greetTime`）、`chat_message`（雪花 id 即顺序；`senderId + clientId` 唯一，页面重发不存两条）；`user.messagePermission`（`all` / `friends`）。
+- **表**（`V12__social.sql`）：`friend_request`（`pendingKey = from:to` 只在待处理时有值，唯一索引保证一对人同时只有一条待处理的申请）、`friendship`（一对好友两行，各自的备注）、`user_block`、`chat_conversation`（一对人一个，`userLow < userHigh` 唯一）、`chat_member`（每人自己的已读位置、删除到哪、隐藏、置顶、免打扰、`hasSent`、`greetTime`；`doneId` 见下面「完成」，`V18__notification.sql`）、`chat_message`（雪花 id 即顺序；`senderId + clientId` 唯一，页面重发不存两条）；`user.messagePermission`（`all` / `friends`）。
 - **依赖方向**：`RelationService` 只读好友、黑名单、待处理的申请；`ChatService` 和 `FriendService` 都用它，`FriendService` 再调 `ChatService`（加系统提示、重置打招呼），不要反过来，否则循环依赖。
 - **陌生人规则**（`ChatRules`，纯逻辑）：按「我和对方在这个会话里发没发过消息」算状态（friend / open / waiting / request / new / blocked / gone）；不是好友时各能先发一条，对方回复后能接着聊；对方设了只收好友就不能先发；24 小时内先打招呼的人数有上限（`chat_member.greetTime`）。删好友、拉黑时 `resetGreetings` 清掉两边的 `hasSent`。
 - **好友**：申请不带附言；对方也申请过我就直接成为好友；过期 7 天、忽略后冷却 3 天（不告诉申请人）、24 小时内申请数有上限。通过时两边各插一行好友关系，在会话里加一条系统提示「你们已经是好友了」。删好友、拉黑不通知对方，聊天记录留着。删用户时 `FriendService.removeUser` 清掉他的好友、申请、黑名单和他那边的会话（别人的会话显示「已注销」）。
 - **消息**：最多 2000 字；`ChatRateLimiter` 每人每分钟 30 条（内存计数，单实例内有效，按 kind 分开计数，超了 `CHAT_RATE_LIMITED` 42910）；`SensitiveWordFilter`（Hutool DFA，词表 `resources/chat/sensitive-words.txt`）把命中的字换成 `*`；2 分钟内可撤回（清空正文、删掉回应）；`ChatMessage.content` 和 `ChatSendRequest.content` 不进日志。会话列表的状态、未读、最后一条按看的人一次算出（查询次数固定，`selectUnreadCounts` 一条 SQL 数全部会话的未读）。
+- **完成**（像飞书，`/chat/conversation/update` 的 `done`）：标为完成时 `doneId` 记下当时的最后一条消息（还没有消息记 1）并读完；`ConversationVO.done = doneId > 0 && lastMessageId <= doneId`，所以来了新消息（谁发的、系统提示都算）自动回到列表，不用再写库。完成的会话照样在列表接口里，页面分开放、搜索也搜得到；`openConversation`（主动去聊）把 `doneId` 清零。删除会话（`hidden` + `clearedId`）是另一回事。
 - **实时推送**（`RealtimeHub`）：`GET /realtime/stream` 用 `SseEmitter`，连接按用户记在内存里（每人最多 5 条，多了关掉最早的；30 分钟到时浏览器重连）；连上先发 `ready`，没登录发 `denied` 就结束。`publish` 在事务里调用时等提交后再推；发送和心跳（25 秒一行注释）都在虚拟线程上，慢连接不拖别人。推送只是提醒，页面收到 `ready` 后自己补拉，所以推丢了不丢数据。**只适用于单实例**：多实例要改成经 Redis 发布订阅转发。nginx 的 `/api/realtime/` 不缓冲、读超时 1 小时（前端仓库 `nginx.conf`）。
 - **找人**：`/friend/search` 只认完整账号；`/user/list/page/vo` 要登录，且不能按账号、第三方 id 查（账号不公开，免得被一个个试出来）。用户卡片 `/user/card` 带通过题数（`QuestionSubmitService.countSolvedByUsers`，只算题库里的题）和与我的关系，不含账号。
 - **表情**（`V14__chat_reaction_report_home.sql`）：表情面板在前端，表情就是文字里的字符。OJ 表情是 `type = sticker` 的消息，`content` 是 `ChatStickers` 里的标识（图在前端，两边的标识要一致），规则和公开卡片一样（`deliver` 的 `grantsAccess = false`）。表情回应存在 `chat_reaction`（`(messageId, userId)` 唯一，每人一个，换表情就改那行），只收 `ChatEmoji.isEmoji` 认的（Java 21 的 `Character.isEmoji` 等）；好友和 `open` 的陌生人才能回应（`ChatRules.reactionRefusal`），取消随时可以；每人每分钟 60 次（`ChatRateLimiter.REACTION`）。消息列表的回应按页一次查出（`withCards` 里的 `reactionsOf`），变了推 `reaction` 给两边。
@@ -134,7 +135,7 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 - **表**：`chat_report`（`targetType` 是 `message` 或 `user`；`snapshot` 存举报时的消息 VO 或资料，之后撤回、改资料也看得到；`(reporterId, messageId)` 唯一）；`user.chatBanUntil`（禁止私信到什么时候）；`chat_message.removed`（管理员删的，同时 `recalled = 1`）。
 - **举报**：只能举报我所在会话里别人发的、没撤回的消息（不能是系统提示），或别人的资料；同一个人的资料处理完之前不重复举报；每人 24 小时最多 20 次（`chat.reports-per-day`）；可以同时拉黑（`FriendService.block`）。
 - **限制**（`ChatRestrictions`，只读举报表，聊天和好友都能用）：`chatBanUntil` 没过时不能发消息、回应、加好友（「你被禁止私信到……」）；被 `chat.report-pause-reporters`（3）个不同的人举报、还没处理完时，不能给陌生人发消息、回应、加好友（好友照常），处理完自动解除。`/chat/unread` 带 `mutedUntil`、`paused`，页面据此锁输入框。
-- **处理**（管理员）：先用条件更新占住这条（只有待处理的能改），再按选的做：删消息（`ChatService.removeMessage`：清空正文和卡片快照、删回应、是笔记题单卡片时同撤回一样收回权限、推 `recall` 带 `removed`）、清空昵称头像简介（头像引用一起清掉，图过几天被清理）、禁止私信 `chat.mute-days`（7）天、封号（`userRole = ban`）；管理员不能被处罚；驳回只改状态。`includeOthers` 把这个人其他待处理的举报一起结掉（`result = together`）。管理员看一条时带被举报消息前后各 5 条（只是举报人所在的那段聊天）。
+- **处理**（管理员）：先用条件更新占住这条（只有待处理的能改），再按选的做：删消息（`ChatService.removeMessage`：清空正文和卡片快照、删回应、是笔记题单卡片时同撤回一样收回权限、推 `recall` 带 `removed`）、清空昵称头像简介（头像引用一起清掉，图过几天被清理）、禁止私信 `chat.mute-days`（7）天、封号（`userRole = ban`）；管理员不能被处罚；驳回只改状态。`includeOthers` 把这个人其他待处理的举报一起结掉（`result = together`，一条条条件更新，知道结掉了哪几条）。处理完通知举报的人（见「通知」：只说已处理还是没有违规，不说怎么处罚；同一个人只收一条，管理员自己举报的不发）。管理员看一条时带被举报消息前后各 5 条（只是举报人所在的那段聊天）。
 - **依赖方向**：`ChatReportService` → `ChatService`、`FriendService`；`ChatService`、`FriendService` 只用 `ChatRestrictions`，不能依赖 `ChatReportService`。
 
 ### 题目反馈（`QuestionFeedbackServiceImpl`，接口 `/question/feedback/*`）
@@ -142,10 +143,19 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 前端对接见 `docs/frontend/question-feedback.md`。
 
 - **表**（`V17__question_feedback.sql`）：`question_feedback`：题目、反馈人、类型（`QuestionFeedbackTypeEnum`：题面 / 用例 / 初始代码 / 题解 / 其他）、说明（500 字以内）、截图（JSON 数组，最多 3 张）、反馈时编辑器的语言、状态（0 待处理 / 1 已修复 / 2 不用改）、管理员的回复（200 字以内）、处理人和时间。
-- **反馈**：要登录，只能反馈看得到的题（`getVisibleQuestion`，看不到当作不存在）；每人 24 小时最多 10 次。截图用 `purpose=feedback` 上传（放 `check`，算进上传限额），只认自己传的反馈截图，存成 `/img/…`；保存后按截图写引用（`syncRefs(FEEDBACK, 反馈 id)`），截图不会被清理。`/my` 给我对这道题的反馈和回复（最近 20 条）；处理结果不推送、不发消息。
+- **反馈**：要登录，只能反馈看得到的题（`getVisibleQuestion`，看不到当作不存在）；每人 24 小时最多 10 次。截图用 `purpose=feedback` 上传（放 `check`，算进上传限额），只认自己传的反馈截图，存成 `/img/…`；保存后按截图写引用（`syncRefs(FEEDBACK, 反馈 id)`），截图不会被清理。`/my` 给我对这道题的反馈和回复（最近 20 条）；处理结果通过通知告诉反馈的人（见「通知」）。
 - **截图谁能看**（`ImageServiceImpl.canView`）：上传的人；管理员通过上传者自己的那条反馈看（`isOwnedBy`），地址抄进别人的反馈不算。
-- **处理**（管理员）：列表按状态分页（待处理的先来的在前），题目、反馈人、处理人一次查出，带这道题还有几条待处理；处理用条件更新只改待处理的（两个管理员同时处理只有一个生效），`includeSameQuestion` 把这道题其他待处理的一起结掉（同样的结果和回复）。
-- **依赖方向**：`ImageService` → `QuestionFeedbackService`；`QuestionFeedbackService` 只用 `ImageMapper`、`ImageRefService`，不能依赖 `ImageService`。
+- **处理**（管理员）：列表按状态分页（待处理的先来的在前），题目、反馈人、处理人一次查出，带这道题还有几条待处理；处理用条件更新只改待处理的（两个管理员同时处理只有一个生效），`includeSameQuestion` 把这道题其他待处理的一起结掉（同样的结果和回复，一条条条件更新）；结掉的每个人收到一条通知（同一个人只收一条，管理员自己的不发）。
+- **依赖方向**：`ImageService` → `QuestionFeedbackService`；`QuestionFeedbackService` 只用 `ImageMapper`、`ImageRefService`、`NotificationService`，不能依赖 `ImageService`。
+
+### 通知（`NotificationServiceImpl`，接口 `/notification/*`，推送 `notification`）
+
+前端对接见 `docs/frontend/chat.md`「通知」。表结构 `V18__notification.sql`。
+
+- **表**：`notification`（发给谁、`type`：feedback / report / review、`result`、`refId`、点开去的 `questionId`、`subType`、发通知时的 `title` 快照、`content`：回复或理由；`(userId, id)` 索引）；`notification_state`（每人一行，`readId` 读到哪条、`doneId` 标为完成时最新的一条，第一次用到时建，`DuplicateKeyException` 时重新读）。文字由页面按 `type + result` 拼，后端不存成句的文字。
+- **谁发**：举报处理完（`ChatReportServiceImpl.handle`）、题目反馈处理完（`QuestionFeedbackServiceImpl.handle`）、题目审核（`QuestionServiceImpl.review`），都在各自的事务里调 `send`，提交后推 `notification`。举报只说已处理（`handled`）还是没有违规（`rejected`），不说怎么处罚。
+- **未读和完成**：未读 = `id > readId` 的条数，也在 `/chat/unread` 的 `notifications`（侧栏数字算上它）；`/read` 把 `readId` 挪到最新一条。「通知」在消息列表里像一个会话，能标为完成：`doneId` = 当时最新一条（同时读完），有更新的通知就不算完成，和会话的「完成」一样不用再写库。读、完成、移回都推 `notification-state` 给自己的其他标签页。删用户时删掉他的通知（`UserController`）。
+- **依赖方向**：`NotificationService` 只用自己的两张表和 `RealtimeHub`；聊天、举报、反馈、题目都可以依赖它，它不能反过来依赖任何业务 service。
 
 ### 个人主页（`UserHomeServiceImpl`，接口 `/user/home`、`/user/home/compare`）
 

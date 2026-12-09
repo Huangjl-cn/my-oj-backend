@@ -11,6 +11,7 @@ import com.hjl.oj.mapper.ChatConversationMapper;
 import com.hjl.oj.mapper.ChatMemberMapper;
 import com.hjl.oj.mapper.ChatMessageMapper;
 import com.hjl.oj.mapper.ChatReactionMapper;
+import com.hjl.oj.model.dto.chat.ChatConversationUpdateRequest;
 import com.hjl.oj.model.dto.chat.ChatSendRequest;
 import com.hjl.oj.model.dto.chat.ConversationUnreadRow;
 import com.hjl.oj.model.entity.ChatConversation;
@@ -23,10 +24,12 @@ import com.hjl.oj.model.enums.ChatCardTypeEnum;
 import com.hjl.oj.model.vo.ChatMessageVO;
 import com.hjl.oj.model.vo.ChatReactionVO;
 import com.hjl.oj.model.vo.ChatUnreadVO;
+import com.hjl.oj.model.vo.ConversationVO;
 import com.hjl.oj.realtime.RealtimeEvents;
 import com.hjl.oj.realtime.RealtimeHub;
 import com.hjl.oj.service.ChatCardService;
 import com.hjl.oj.service.ContentShareService;
+import com.hjl.oj.service.NotificationService;
 import com.hjl.oj.service.RelationService;
 import com.hjl.oj.service.UserService;
 import org.junit.jupiter.api.BeforeEach;
@@ -86,6 +89,8 @@ class ChatServiceImplTest {
 
     private final ChatRestrictions restrictions = mock(ChatRestrictions.class);
 
+    private final NotificationService notificationService = mock(NotificationService.class);
+
     private final ChatProperties properties = new ChatProperties();
 
     private final List<ChatMember> members = new ArrayList<>();
@@ -116,6 +121,7 @@ class ChatServiceImplTest {
         ReflectionTestUtils.setField(service, "contentShareService", shareService);
         ReflectionTestUtils.setField(service, "reactionMapper", reactionMapper);
         ReflectionTestUtils.setField(service, "chatRestrictions", restrictions);
+        ReflectionTestUtils.setField(service, "notificationService", notificationService);
 
         mine = member(100L, CONVERSATION, ME, PEER);
         theirs = member(200L, CONVERSATION, PEER, ME);
@@ -680,6 +686,7 @@ class ChatServiceImplTest {
         when(messageMapper.selectUnreadCounts(anyLong(), anyCollection())).thenReturn(List.of(
                 unread(11L, 3), unread(12L, 2), unread(13L, 1)));
         when(relationService.countPendingTo(ME)).thenReturn(2L);
+        when(notificationService.countUnread(ME)).thenReturn(4);
 
         ChatUnreadVO unread = service.getUnread(me);
 
@@ -687,6 +694,55 @@ class ChatServiceImplTest {
         assertTrue(unread.getQuiet());
         assertEquals(1, unread.getStrangers());
         assertEquals(2, unread.getFriendRequests());
+        assertEquals(4, unread.getNotifications());
+    }
+
+    @Test
+    void markingDoneRemembersTheLastMessageAndReadsIt() {
+        when(conversationMapper.selectById(CONVERSATION)).thenReturn(conversation(CONVERSATION, 450L));
+
+        service.updateConversation(done(true), me);
+
+        Map<String, Object> set = memberUpdate(100L);
+        assertEquals(450L, set.get("doneId"));
+        assertEquals(450L, set.get("lastReadId"));
+        assertFalse(set.containsKey("pinned"));
+        verify(realtimeHub).publish(eq(List.of(ME)), eq(RealtimeEvents.CONVERSATION), any());
+    }
+
+    @Test
+    void anEmptyConversationCanBeDoneAndMovedBack() {
+        when(conversationMapper.selectById(CONVERSATION)).thenReturn(conversation(CONVERSATION, null));
+
+        service.updateConversation(done(true), me);
+        assertEquals(1L, memberUpdate(100L).get("doneId"));
+
+        service.updateConversation(done(false), me);
+        assertEquals(0, memberUpdate(100L).get("doneId"));
+    }
+
+    @Test
+    void aDoneConversationComesBackWithANewMessage() {
+        mine.setDoneId(450L);
+        assertTrue(ChatServiceImpl.isDone(mine, conversation(CONVERSATION, 450L)));
+        assertFalse(ChatServiceImpl.isDone(mine, conversation(CONVERSATION, 451L)));
+        mine.setDoneId(0L);
+        assertFalse(ChatServiceImpl.isDone(mine, conversation(CONVERSATION, 450L)));
+        mine.setDoneId(null);
+        assertFalse(ChatServiceImpl.isDone(mine, conversation(CONVERSATION, null)));
+    }
+
+    @Test
+    void openingADoneChatBringsItBack() {
+        mine.setDoneId(450L);
+        when(conversationMapper.selectOne(any())).thenReturn(conversation(CONVERSATION, 450L));
+        when(conversationMapper.selectByIds(anyCollection())).thenReturn(List.of(conversation(CONVERSATION, 450L)));
+        when(userService.listByIds(anyCollection())).thenReturn(List.of(peer));
+
+        ConversationVO opened = service.openConversation(PEER, me);
+
+        assertEquals(0, memberUpdate(100L).get("doneId"));
+        assertFalse(opened.getDone());
     }
 
     // endregion
@@ -718,6 +774,13 @@ class ChatServiceImplTest {
                         && Objects.equals(m.getUserId(), eqs.get("userId")))
                 .findFirst()
                 .orElse(null);
+    }
+
+    private static ChatConversationUpdateRequest done(boolean done) {
+        ChatConversationUpdateRequest request = new ChatConversationUpdateRequest();
+        request.setConversationId(CONVERSATION);
+        request.setDone(done);
+        return request;
     }
 
     private static ChatSendRequest send(String content) {

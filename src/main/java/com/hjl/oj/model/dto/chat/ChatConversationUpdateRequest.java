@@ -24,4 +24,7 @@ public class ChatConversationUpdateRequest implements Serializable {
 
     @Schema(description = "免打扰")
     private Boolean muted;
+
+    @Schema(description = "标为完成（收进「已完成」，同时读完）/ 移回消息列表；来了新消息自动回到列表")
+    private Boolean done;
 }

@@ -35,6 +35,9 @@ public class ConversationVO implements Serializable {
     @Schema(description = "免打扰")
     private Boolean muted;
 
+    @Schema(description = "标为完成了（之后没有新消息）：不在消息列表里，在「已完成」里")
+    private Boolean done;
+
     @Schema(description = "未读条数")
     private Integer unread;
 

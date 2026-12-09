@@ -30,6 +30,7 @@ import com.hjl.oj.service.AccountService;
 import com.hjl.oj.service.FriendService;
 import com.hjl.oj.service.ImageRefService;
 import com.hjl.oj.service.ImageService;
+import com.hjl.oj.service.NotificationService;
 import com.hjl.oj.service.PresenceService;
 import com.hjl.oj.service.UserHomeService;
 import com.hjl.oj.service.UserImageLimitService;
@@ -67,6 +68,9 @@ public class UserController {
 
     @Resource
     private FriendService friendService;
+
+    @Resource
+    private NotificationService notificationService;
 
     @Resource
     private UserHomeService userHomeService;
@@ -174,6 +178,7 @@ public class UserController {
         userImageLimitService.removeLimit(deleteRequest.getId());
         // 好友、申请、黑名单和他那边的会话（别人的会话和消息留着，显示「已注销」）
         friendService.removeUser(deleteRequest.getId());
+        notificationService.removeUser(deleteRequest.getId());
         return ResultUtils.success(b);
     }
 

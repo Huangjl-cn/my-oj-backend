@@ -36,7 +36,7 @@ public final class RealtimeEvents {
     public static final String READ = "read";
 
     /**
-     * 我的会话设置变了（置顶、免打扰、删除），data 是 {conversationId}
+     * 我的会话设置变了（置顶、免打扰、删除、标为完成），data 是 {conversationId}
      */
     public static final String CONVERSATION = "conversation";
 
@@ -50,6 +50,16 @@ public final class RealtimeEvents {
      * userId 是我自己时，是我在别的标签页改了这个开关，重新拉 /friend/presence
      */
     public static final String PRESENCE = "presence";
+
+    /**
+     * 新通知（举报、题目反馈、题目审核的结果），data 是 NotificationVO
+     */
+    public static final String NOTIFICATION = "notification";
+
+    /**
+     * 我在别的标签页读了通知、标为完成或移回列表，data 是 {unread, done}
+     */
+    public static final String NOTIFICATION_STATE = "notification-state";
 
     private RealtimeEvents() {
     }

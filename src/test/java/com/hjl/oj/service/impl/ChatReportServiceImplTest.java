@@ -11,12 +11,14 @@ import com.hjl.oj.model.dto.report.ChatReportRequest;
 import com.hjl.oj.model.entity.ChatMember;
 import com.hjl.oj.model.entity.ChatMessage;
 import com.hjl.oj.model.entity.ChatReport;
+import com.hjl.oj.model.entity.Notification;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.ImagePurposeEnum;
 import com.hjl.oj.model.vo.ChatReportVO;
 import com.hjl.oj.service.ChatService;
 import com.hjl.oj.service.FriendService;
 import com.hjl.oj.service.ImageRefService;
+import com.hjl.oj.service.NotificationService;
 import com.hjl.oj.service.RelationService;
 import com.hjl.oj.service.UserService;
 import org.junit.jupiter.api.BeforeEach;
@@ -71,6 +73,8 @@ class ChatReportServiceImplTest {
 
     private final ImageRefService imageRefService = mock(ImageRefService.class);
 
+    private final NotificationService notificationService = mock(NotificationService.class);
+
     private final ChatProperties properties = new ChatProperties();
 
     private final User me = user(ME, "user");
@@ -93,6 +97,7 @@ class ChatReportServiceImplTest {
         ReflectionTestUtils.setField(service, "relationService", relationService);
         ReflectionTestUtils.setField(service, "imageRefService", imageRefService);
         ReflectionTestUtils.setField(service, "chatProperties", properties);
+        ReflectionTestUtils.setField(service, "notificationService", notificationService);
         when(userService.getById(ME)).thenReturn(me);
         when(userService.getById(BAD)).thenReturn(bad);
         when(userService.getById(ADMIN)).thenReturn(admin);
@@ -197,6 +202,13 @@ class ChatReportServiceImplTest {
         assertEquals("reject", sets.get(1).get("result"));
         verify(chatService, never()).removeMessage(anyLong());
         verify(userService, never()).update(any(), any());
+        // 举报的人知道没有违规
+        List<Notification> sent = sentNotifications();
+        assertEquals(1, sent.size());
+        assertEquals(ME, sent.getFirst().getUserId());
+        assertEquals("report", sent.getFirst().getType());
+        assertEquals("rejected", sent.getFirst().getResult());
+        assertEquals(77L, sent.getFirst().getRefId());
     }
 
     @Test
@@ -234,6 +246,12 @@ class ChatReportServiceImplTest {
         assertTrue(WrapperConditions.sets(userUpdate.getAllValues().getFirst()).containsKey("userName"));
         assertEquals("ban", WrapperConditions.sets(userUpdate.getAllValues().get(1)).get("userRole"));
         assertEquals("clear,ban", reportUpdates().get(1).get("result"));
+        // 通知里是清空之前的名字，只说处理了，不说怎么处罚的
+        Notification sent = sentNotifications().getFirst();
+        assertEquals("handled", sent.getResult());
+        assertEquals("用户2", sent.getTitle());
+        assertEquals("user", sent.getSubType());
+        assertNull(sent.getContent());
     }
 
     @Test
@@ -264,15 +282,36 @@ class ChatReportServiceImplTest {
     @Test
     void otherReportsAboutTheSamePersonCanBeClosedTogether() {
         when(reportMapper.selectById(77L)).thenReturn(pending(77L, "message"));
+        ChatReport mineAgain = pending(78L, "message");
+        ChatReport someoneElses = pending(79L, "user");
+        someoneElses.setReporterId(3L);
+        ChatReport takenMeanwhile = pending(80L, "user");
+        takenMeanwhile.setReporterId(4L);
+        when(reportMapper.selectList(any())).thenReturn(List.of(mineAgain, someoneElses, takenMeanwhile));
+        // 占住这条、写结果、另外三条（最后一条被别的管理员先处理了）
+        when(reportMapper.update(any(), any())).thenReturn(1, 1, 1, 1, 0);
         ChatReportHandleRequest request = handle(77L, false, "mute");
         request.setIncludeOthers(true);
 
         service.handle(request, admin);
 
         List<Map<String, Object>> sets = reportUpdates();
-        assertEquals(3, sets.size());
+        assertEquals(5, sets.size());
         assertEquals("together", sets.get(2).get("result"));
         assertEquals(1, sets.get(2).get("status"));
+        // 每个举报的人只收一条；没结掉的那条不发
+        assertEquals(List.of(ME, 3L), sentNotifications().stream().map(Notification::getUserId).toList());
+    }
+
+    @Test
+    void anAdminsOwnReportSendsNoNotification() {
+        ChatReport report = pending(77L, "message");
+        report.setReporterId(ADMIN);
+        when(reportMapper.selectById(77L)).thenReturn(report);
+
+        service.handle(handle(77L, true, null), admin);
+
+        assertTrue(sentNotifications().isEmpty());
     }
 
     @Test
@@ -304,6 +343,13 @@ class ChatReportServiceImplTest {
         ArgumentCaptor<ChatReport> saved = ArgumentCaptor.forClass(ChatReport.class);
         verify(reportMapper).insert(saved.capture());
         return saved.getValue();
+    }
+
+    private List<Notification> sentNotifications() {
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Notification>> captor = ArgumentCaptor.forClass(List.class);
+        verify(notificationService, org.mockito.Mockito.atLeastOnce()).send(captor.capture());
+        return captor.getAllValues().stream().flatMap(List::stream).toList();
     }
 
     private List<Map<String, Object>> reportUpdates() {

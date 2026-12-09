@@ -15,8 +15,11 @@ import com.hjl.oj.model.dto.question.JudgeCaseConfig;
 import com.hjl.oj.model.dto.question.QuestionQueryRequest;
 import com.hjl.oj.model.dto.question.QuestionReviewRequest;
 import com.hjl.oj.model.dto.question.QuestionStarterCodeSaveRequest;
+import com.hjl.oj.model.entity.Notification;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.enums.ImagePurposeEnum;
+import com.hjl.oj.model.enums.NotificationResultEnum;
+import com.hjl.oj.model.enums.NotificationTypeEnum;
 import com.hjl.oj.model.enums.QuestionDifficultyEnum;
 import com.hjl.oj.model.enums.QuestionReviewStatusEnum;
 import com.hjl.oj.model.entity.QuestionStarterCode;
@@ -27,6 +30,7 @@ import com.hjl.oj.model.vo.QuestionTagVO;
 import com.hjl.oj.model.vo.QuestionVO;
 import com.hjl.oj.model.vo.UserVO;
 import com.hjl.oj.service.ImageRefService;
+import com.hjl.oj.service.NotificationService;
 import com.hjl.oj.service.QuestionJudgeCaseService;
 import com.hjl.oj.service.QuestionService;
 import com.hjl.oj.service.QuestionStarterCodeService;
@@ -70,6 +74,9 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
 
     @Resource
     private ImageRefService imageRefService;
+
+    @Resource
+    private NotificationService notificationService;
 
     /**
      * 题面、题解的字数上限。两列都是 TEXT（最多 65535 字节），全是中文（3 字节一个）也存得下；
@@ -393,6 +400,7 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public boolean review(QuestionReviewRequest request, User admin) {
         ThrowUtils.throwIf(request == null || request.getId() == null || request.getApproved() == null,
                 ErrorCode.PARAMS_ERROR);
@@ -406,7 +414,7 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
                     "理由最多 " + MAX_REVIEW_MESSAGE_LENGTH + " 个字");
         }
         // 审核不算作者改了题：更新时间保持不变
-        return this.update(new UpdateWrapper<Question>()
+        boolean updated = this.update(new UpdateWrapper<Question>()
                 .eq("id", question.getId())
                 .set(REVIEW_STATUS, approved
                         ? QuestionReviewStatusEnum.APPROVED.getValue()
@@ -415,6 +423,29 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
                 .set("reviewerId", admin.getId())
                 .set("reviewTime", new Date())
                 .setSql("updateTime = updateTime"));
+        if (updated) {
+            notifyAuthor(question, approved, message, admin);
+        }
+        return updated;
+    }
+
+    /**
+     * 告诉作者审核结果：管理员审自己的题、通过一道本来就通过了的题都不发；通过以后又驳回的说「下架」
+     */
+    private void notifyAuthor(Question question, boolean approved, String message, User admin) {
+        Long authorId = question.getUserId();
+        boolean wasApproved = Objects.equals(question.getReviewStatus(), QuestionReviewStatusEnum.APPROVED.getValue());
+        if (authorId == null || authorId.equals(admin.getId()) || (approved && wasApproved)) {
+            return;
+        }
+        NotificationResultEnum result = approved ? NotificationResultEnum.APPROVED
+                : wasApproved ? NotificationResultEnum.REMOVED : NotificationResultEnum.REJECTED;
+        Notification notification = Notification.of(authorId, NotificationTypeEnum.REVIEW, result,
+                question.getId());
+        notification.setQuestionId(question.getId());
+        notification.setTitle(question.getTitle());
+        notification.setContent(approved ? null : message);
+        notificationService.send(List.of(notification));
     }
 
     @Override
