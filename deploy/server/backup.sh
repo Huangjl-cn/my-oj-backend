@@ -7,6 +7,7 @@
 #   sudo -u deploy /opt/my-oj-deploy/backup.sh list             本地有哪些备份
 #   sudo -u deploy /opt/my-oj-deploy/backup.sh verify [文件]    恢复演练：恢复进临时库 oj_db_verify，逐表核对行数后删掉
 #   sudo -u deploy /opt/my-oj-deploy/backup.sh restore <文件> --yes
+#        文件可以只写文件名（在备份目录里找），例如 oj_db-20261209-172611.sql.gz
 #        用备份覆盖线上库：先把现在的库另存一份，停后端，删库重建再导入，最后启动后端
 #
 # 导出用 mysqldump --single-transaction（InnoDB 一致性快照，不锁表，网站照常用），在数据库容器里以 root 执行；
@@ -24,7 +25,10 @@ readonly VERIFY_DB=oj_db_verify
 readonly KEEP_LOCAL=3
 readonly OSS_PREFIX=mysql/
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-readonly SCRIPT_DIR
+readonly SCRIPT_DIR START_DIR=$PWD
+# sudo -u / runuser 不换目录：在 /root 这类部署账号进不去的目录里执行时，GNU find 会报
+# 「Failed to restore initial working directory」并返回 1，pipefail 下整条命令就算失败了。所以先换到 /
+cd /
 
 LOG_FILE=""
 
@@ -41,6 +45,9 @@ fail() {
     log "失败：$*"
     exit 1
 }
+
+# set -e 让脚本在没预料到的地方停下时，至少说一句停在哪
+trap 'log "失败：脚本第 $LINENO 行的命令出错"' ERR
 
 usage() {
     cat <<'EOF'
@@ -138,6 +145,18 @@ dump_to() {
 
 # endregion
 
+# 备份文件：绝对路径；相对路径按执行时所在的目录；只写文件名时也在备份目录里找
+backup_file() {
+    local file=$1
+    if [[ -z $file || $file == /* ]]; then
+        printf '%s' "$file"
+    elif [[ -f $START_DIR/$file ]]; then
+        printf '%s' "$START_DIR/$file"
+    else
+        printf '%s' "$BACKUP_DIR/$file"
+    fi
+}
+
 lock() {
     mkdir -p -- "$BACKUP_DIR"
     exec 9>"$BACKUP_DIR/.lock"
@@ -211,7 +230,8 @@ list_backups() {
 
 # 恢复演练：备份恢复进临时库，和线上逐表比行数（备份之后新增的数据当然不在备份里），最后删掉临时库
 verify_backup() {
-    local file=${1:-} live restored counts tables=0 backup_rows=0 live_rows=0 line name in_backup in_live query
+    local file live restored counts tables=0 backup_rows=0 live_rows=0 line name in_backup in_live query
+    file=$(backup_file "${1:-}")
     lock
     check_db_running
     [[ -n $file ]] || file=$(newest_backup)
@@ -252,7 +272,8 @@ verify_backup() {
 
 # 用备份覆盖线上库。先另存现在的库，出了问题还能用它再恢复一次
 restore_backup() {
-    local file=${1:-} confirm=${2:-} safety
+    local file confirm=${2:-} safety
+    file=$(backup_file "${1:-}")
     [[ -n $file && -f $file ]] || fail "找不到备份文件：${file:-（没给）}"
     [[ $confirm == --yes ]] || fail "这会用备份覆盖线上库 $DB_NAME，备份之后的数据都会丢。确认后加 --yes 再执行"
     lock

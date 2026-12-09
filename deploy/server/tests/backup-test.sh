@@ -116,6 +116,24 @@ NAME="恢复带 --yes：先另存一份 pre-restore，再导入"
 out=$(bash "$B" restore "$latest" --yes 2>&1); rc=$?
 ok test $rc -eq 0 -a -n "$(ls "$T/my-oj/backups" | grep pre-restore)" -a -n "$(grep '恢复完成' <<<"$out")"
 
+NAME="恢复时只写文件名：在备份目录里找"
+out=$(bash "$B" restore "$(basename "$latest")" --yes 2>&1); rc=$?
+ok test $rc -eq 0 -a -n "$(grep '恢复完成' <<<"$out")"
+
+# sudo -u / runuser 不换目录：在执行账号进不去的目录（比如 /root）里执行。
+# GNU find 在这种目录里会报「Failed to restore initial working directory」并返回 1（bfs 不会，这一项在 GNU find 上才有意义）
+NAME="在进不去的目录里执行：恢复演练照样通过"
+mkdir -p "$T/locked"
+out=$(cd "$T/locked" && chmod 000 . && bash "$B" verify 2>&1); rc=$?
+chmod 755 "$T/locked"
+ok test $rc -eq 0 -a -n "$(grep '恢复演练通过' <<<"$out")"
+
+NAME="没预料到的错误：说出停在第几行，不悄悄退出"
+mkdir -p "$T/badbin"
+printf '#!/bin/sh\nexit 3\n' >"$T/badbin/sort"; chmod +x "$T/badbin/sort"
+out=$(PATH="$T/badbin:$PATH" bash "$B" verify 2>&1); rc=$?
+ok test $rc -ne 0 -a -n "$(grep '失败：脚本第 [0-9]* 行的命令出错' <<<"$out")"
+
 NAME="同时只能跑一个（锁）"
 exec 8>"$T/my-oj/backups/.lock"; flock -n 8
 out=$(bash "$B" run 2>&1); rc=$?
