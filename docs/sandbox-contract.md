@@ -75,7 +75,7 @@
 {"code":401,"message":"unauthorized: <原因>"}
 ```
 
-已知问题：后端目前不检查 HTTP 状态码，会把 401、5xx 的响应体当成执行结果解析，这时的判题结果不可信；排查时看两端日志。
+后端只把 HTTP 200、`status` 为 1～3 的响应当执行结果；401、5xx、连不上、超时、响应读不懂、`status = 4` 都算「沙箱没给出结果」（`SandboxUnavailableException`）：判题时提交退回排队、暂停派发一会儿再试，派满 `judge.queue.max-attempts` 次才判系统错误。所以沙箱重启、短暂出错时排队的提交只是等一会儿。
 
 ## 执行环境中的 JSON 库
 

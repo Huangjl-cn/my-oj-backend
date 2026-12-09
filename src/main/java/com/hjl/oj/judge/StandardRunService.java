@@ -8,9 +8,11 @@ import com.hjl.oj.exception.ThrowUtils;
 import com.hjl.oj.judge.codesandbox.CodeSandbox;
 import com.hjl.oj.judge.codesandbox.CodeSandboxFactory;
 import com.hjl.oj.judge.codesandbox.CodeSandboxProxy;
+import com.hjl.oj.judge.codesandbox.SandboxUnavailableException;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCaseRequest;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCodeRequest;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCodeResponse;
+import com.hjl.oj.judge.queue.SandboxSlots;
 import com.hjl.oj.judge.strategy.comparator.JudgeOutputComparator;
 import com.hjl.oj.model.dto.question.JudgeCaseConfig;
 import com.hjl.oj.model.dto.question.StandardRunRequest;
@@ -45,7 +47,8 @@ import java.util.concurrent.Executors;
 
 /**
  * 用标程跑用例：生成预期输出，或者和已有的预期输出核对。
- * <p>在后台跑，页面轮询进度。同一时间只跑一个任务（不和判题抢沙箱）；用例分批交给沙箱，每批编译一次，
+ * <p>在后台跑，页面轮询进度。同一时间只跑一个任务；每批用例交给沙箱前先占一个沙箱名额（{@link SandboxSlots}，
+ * 和判题共用，先来先得），所以标程运行不会让同时在用沙箱的数量超出上限。用例分批交给沙箱，每批编译一次，
  * 单次调用不会太长。任务放在内存里，半小时后丢掉。
  */
 @Service
@@ -99,6 +102,9 @@ public class StandardRunService {
 
     @Resource
     private UserService userService;
+
+    @Resource
+    private SandboxSlots sandboxSlots;
 
     @Value("${codesandbox.type:example}")
     private String type;
@@ -213,14 +219,21 @@ public class StandardRunService {
                     end++;
                 }
                 List<RunCase> chunk = cases.subList(next, end);
-                ExecuteCodeResponse response = sandbox.executeCode(ExecuteCodeRequest.builder()
+                ExecuteCodeRequest request = ExecuteCodeRequest.builder()
                         .code(task.code)
                         .language(task.language)
                         .timeLimit(task.timeLimit)
                         .cases(chunk.stream()
                                 .map(runCase -> ExecuteCaseRequest.builder().input(runCase.input() + "\n").build())
                                 .toList())
-                        .build());
+                        .build();
+                ExecuteCodeResponse response;
+                sandboxSlots.acquire();
+                try {
+                    response = sandbox.executeCode(request);
+                } finally {
+                    sandboxSlots.release();
+                }
                 String verdict = response.getJudgeInfo() == null ? null : response.getJudgeInfo().getMessage();
                 if (response.getJudgeInfo() != null && response.getJudgeInfo().getTime() != null) {
                     task.maxTime = Math.max(task.maxTime == null ? 0 : task.maxTime, response.getJudgeInfo().getTime());
@@ -250,6 +263,12 @@ public class StandardRunService {
                 }
             }
             task.status = "done";
+        } catch (SandboxUnavailableException e) {
+            log.warn("标程运行时沙箱没给出结果，task={}：{}", task.id, e.getMessage());
+            task.fail("沙箱出错，稍后再试");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            task.fail("服务正在停止，稍后再试");
         } catch (BusinessException e) {
             task.fail(e.getMessage());
         } catch (Exception e) {

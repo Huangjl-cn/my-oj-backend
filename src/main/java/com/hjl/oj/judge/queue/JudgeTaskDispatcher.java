@@ -1,37 +1,61 @@
 package com.hjl.oj.judge.queue;
 
+import cn.hutool.json.JSONUtil;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.exception.ThrowUtils;
+import com.hjl.oj.judge.JudgeOutcome;
 import com.hjl.oj.judge.JudgeService;
+import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
 import com.hjl.oj.model.entity.QuestionSubmit;
+import com.hjl.oj.model.enums.JudgeInfoMessageEnum;
 import com.hjl.oj.service.QuestionSubmitService;
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.event.TransactionalEventListener;
 
 import java.util.Date;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 判题任务调度器：question_submit 表即队列（status=WAITING 的记录按 id 升序即提交顺序），
- * 定时轮询 + 有界并发派发，实现削峰填谷。
+ * 有空名额就派发，削峰填谷。
  *
- * <p>高峰期提交只落库排队（用户看到排队人数），沙箱侧同时在跑的判题数被许可数限制，
- * 内存不再随提交量线性增长；低谷期轮询自动消化积压。进程重启后遗留的 WAITING 记录
- * 由轮询自动续判，判题中途进程中断遗留的 RUNNING 记录由
- * {@link #recoverStaleRunningSubmissions()} 重置重判（at-least-once）。
- * 多实例部署时依靠 WAITING→RUNNING 原子抢占（updateStatusIfCurrent）防重复判题。
+ * <ul>
+ *   <li><b>什么时候派</b>：一个专门的线程，在有新提交（事务提交后）、有名额空出来（判完一个、标程运行跑完一批）时
+ *   立刻派；另外每 judge.queue.poll-interval-ms 查一次兜底（多实例、通知丢了、进程重启后遗留的 WAITING）。</li>
+ *   <li><b>怎么派</b>：在调度线程里领取（WAITING → RUNNING，派发次数加一，一条条件 SQL），再交给判题线程，
+ *   同一条不会派两次；名额由 {@link SandboxSlots} 控制，和标程运行共用。</li>
+ *   <li><b>沙箱出问题</b>：判题线程把提交退回排队（{@link JudgeOutcome#REQUEUED}），这里暂停派发 2 秒，
+ *   之后先只派一个试试，还不行就暂停 4、8……最多 60 秒；派了 judge.queue.max-attempts 次还没结果的判系统错误。
+ *   沙箱重启、短暂出错时排队的提交只是等一会儿，不会被判坏。</li>
+ *   <li><b>判题卡死</b>：{@link #recoverStaleRunningSubmissions()} 把 RUNNING 太久的提交（进程中断遗留，
+ *   或者判它会把后端弄挂）重新排队；派满次数的判系统错误，不再无限重判。</li>
+ * </ul>
+ * 多实例部署时依靠领取的原子条件更新防重复判题。
  */
 @Component
 @Slf4j
 @ConditionalOnProperty(prefix = "judge.queue", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class JudgeTaskDispatcher {
+
+    static final long MIN_PAUSE_MILLIS = 2_000L;
+
+    static final long MAX_PAUSE_MILLIS = 60_000L;
+
+    /**
+     * 一次领取时最多看几条：最老的那条被别的实例抢走了就看下一条
+     */
+    private static final int CLAIM_TRIES = 5;
 
     @Resource
     private QuestionSubmitService questionSubmitService;
@@ -42,72 +66,223 @@ public class JudgeTaskDispatcher {
     @Resource(name = "judgeExecutor")
     private ExecutorService judgeExecutor;
 
-    /**
-     * 判题并发上限：限制同时在跑的沙箱调用数，取值按沙箱侧可用内存与容器峰值内存估算
-     */
-    @Value("${judge.queue.concurrency:4}")
-    private int concurrency;
+    @Resource
+    private SandboxSlots slots;
 
     /**
-     * 卡死 RUNNING 的判定分钟数：判题单次最长耗时受 codesandbox.timeout 约束（默认 60s），
-     * 超过该时长仍是 RUNNING 的记录只可能是进程中断遗留。0 表示关闭卡死恢复。
+     * 兜底轮询的间隔
+     */
+    @Value("${judge.queue.poll-interval-ms:1000}")
+    private long pollIntervalMillis;
+
+    /**
+     * 卡死 RUNNING 的判定分钟数：沙箱的读取超时不超过它减 1 分钟，
+     * 超过这么久仍是 RUNNING 的记录只可能是进程中断遗留。0 表示关闭卡死恢复。
      */
     @Value("${judge.queue.stale-running-minutes:10}")
     private int staleRunningMinutes;
 
     /**
-     * 判题并发许可：派发前获取、判题线程 finally 归还
+     * 一个提交最多派几次
      */
-    private Semaphore permits;
+    @Value("${judge.queue.max-attempts:3}")
+    private int maxAttempts;
+
+    private final Object wakeLock = new Object();
+
+    private boolean wakeRequested;
+
+    private volatile boolean running;
+
+    private Thread loopThread;
+
+    /**
+     * 已经派出去、还没判完的
+     */
+    private final AtomicInteger inFlight = new AtomicInteger();
+
+    /**
+     * 沙箱出错后的暂停：pauseMillis 是这一轮暂停多久（每次翻倍），pausedUntil 之前不派；
+     * 暂停结束后 probing 为 true，只派一个试试，判完了才恢复正常
+     */
+    private long pauseMillis;
+
+    private volatile long pausedUntil;
+
+    private volatile boolean probing;
 
     @PostConstruct
     public void init() {
-        ThrowUtils.throwIf(concurrency <= 0, ErrorCode.SYSTEM_ERROR, "judge.queue.concurrency 必须 > 0");
-        permits = new Semaphore(concurrency);
+        ThrowUtils.throwIf(maxAttempts <= 0, ErrorCode.SYSTEM_ERROR, "judge.queue.max-attempts 必须 > 0");
+        ThrowUtils.throwIf(pollIntervalMillis <= 0, ErrorCode.SYSTEM_ERROR, "judge.queue.poll-interval-ms 必须 > 0");
+        slots.onRelease(this::wake);
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void start() {
+        running = true;
+        loopThread = Thread.ofPlatform().name("judge-dispatcher").daemon(true).start(this::loop);
+    }
+
+    @PreDestroy
+    public void stop() {
+        running = false;
+        if (loopThread != null) {
+            loopThread.interrupt();
+        }
     }
 
     /**
-     * 轮询派发：按 id 升序（即提交顺序）逐条领取 WAITING 记录，有空闲许可就派发判题。
-     * 单一轮派发入口保证排队公平：排队状态接口展示的位数与实际派发顺序一致；
-     * 同时承担启动恢复——进程重启后遗留的 WAITING 记录在启动后的第一轮被拾起。
+     * 有新提交：事务提交后立刻派发（事务回滚了就不会收到）
      */
-    @Scheduled(fixedDelayString = "${judge.queue.poll-interval-ms:1000}")
+    @TransactionalEventListener(fallbackExecution = true)
+    public void onSubmissionQueued(SubmissionQueuedEvent event) {
+        wake();
+    }
+
+    public void wake() {
+        synchronized (wakeLock) {
+            wakeRequested = true;
+            wakeLock.notifyAll();
+        }
+    }
+
+    private void loop() {
+        while (running) {
+            try {
+                dispatchWaitingTasks();
+                long untilResume = pausedUntil - System.currentTimeMillis();
+                awaitWake(untilResume > 0 ? untilResume : pollIntervalMillis);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (Throwable e) {
+                log.error("判题调度出错", e);
+                try {
+                    awaitWake(pollIntervalMillis);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        }
+    }
+
+    private void awaitWake(long millis) throws InterruptedException {
+        synchronized (wakeLock) {
+            long deadline = System.currentTimeMillis() + millis;
+            while (!wakeRequested) {
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0) {
+                    break;
+                }
+                wakeLock.wait(left);
+            }
+            wakeRequested = false;
+        }
+    }
+
+    /**
+     * 派发：有空名额就领取最老的待判题提交，交给判题线程。
+     * 单一的派发入口保证排队公平：排队状态接口展示的位数与实际派发顺序一致。
+     */
     public void dispatchWaitingTasks() {
-        while (permits.tryAcquire()) {
-            QuestionSubmit next;
+        while (canDispatch() && slots.tryAcquire()) {
+            Long questionSubmitId;
             try {
-                next = questionSubmitService.getNextWaitingSubmission();
-            } catch (Exception e) {
-                permits.release();
-                log.error("轮询待判题任务失败", e);
+                questionSubmitId = claimNext();
+            } catch (RuntimeException e) {
+                slots.releaseUnused();
+                log.error("领取待判题提交失败", e);
                 return;
             }
-            if (next == null) {
-                permits.release();
+            if (questionSubmitId == null) {
+                slots.releaseUnused();
                 return;
             }
-            long questionSubmitId = next.getId();
+            inFlight.incrementAndGet();
             try {
-                judgeExecutor.execute(() -> {
-                    try {
-                        judgeService.processSubmission(questionSubmitId);
-                    } catch (Exception e) {
-                        log.error("判题任务执行失败，questionSubmitId={}", questionSubmitId, e);
-                    } finally {
-                        permits.release();
-                    }
-                });
+                judgeExecutor.execute(() -> runJudge(questionSubmitId));
             } catch (RejectedExecutionException e) {
-                permits.release();
-                log.error("判题任务派发失败，questionSubmitId={}", questionSubmitId, e);
+                inFlight.decrementAndGet();
+                slots.releaseUnused();
+                log.error("判题任务派发失败，提交退回排队，questionSubmitId={}", questionSubmitId, e);
+                requeueQuietly(questionSubmitId);
                 return;
             }
         }
     }
 
+    private boolean canDispatch() {
+        if (System.currentTimeMillis() < pausedUntil) {
+            return false;
+        }
+        return !probing || inFlight.get() == 0;
+    }
+
+    private Long claimNext() {
+        for (int i = 0; i < CLAIM_TRIES; i++) {
+            QuestionSubmit next = questionSubmitService.getNextWaitingSubmission();
+            if (next == null) {
+                return null;
+            }
+            if (questionSubmitService.claimWaitingSubmission(next.getId())) {
+                return next.getId();
+            }
+        }
+        return null;
+    }
+
+    private void runJudge(long questionSubmitId) {
+        JudgeOutcome outcome = JudgeOutcome.FAILED;
+        try {
+            outcome = judgeService.judgeClaimed(questionSubmitId);
+        } catch (Throwable e) {
+            log.error("判题任务执行失败，questionSubmitId={}", questionSubmitId, e);
+        } finally {
+            onOutcome(outcome);
+            inFlight.decrementAndGet();
+            slots.release();
+        }
+    }
+
+    synchronized void onOutcome(JudgeOutcome outcome) {
+        long now = System.currentTimeMillis();
+        switch (outcome) {
+            case REQUEUED, GAVE_UP -> {
+                if (now < pausedUntil) {
+                    // 同一阵故障里别的判题也失败了，已经在暂停，不再翻倍
+                    return;
+                }
+                pauseMillis = pauseMillis == 0 ? MIN_PAUSE_MILLIS : Math.min(pauseMillis * 2, MAX_PAUSE_MILLIS);
+                pausedUntil = now + pauseMillis;
+                probing = true;
+                log.warn("沙箱没给出结果，暂停派发 {} 秒，之后先派一个试试", pauseMillis / 1000);
+            }
+            case COMPLETED -> {
+                if (probing || pauseMillis > 0) {
+                    log.info("沙箱恢复，继续派发");
+                }
+                pauseMillis = 0;
+                probing = false;
+            }
+            default -> {
+                // FAILED（后端自己出错）、SKIPPED 和沙箱好坏无关
+            }
+        }
+    }
+
+    private void requeueQuietly(long questionSubmitId) {
+        try {
+            questionSubmitService.requeueRunningSubmission(questionSubmitId);
+        } catch (RuntimeException e) {
+            log.error("提交退回排队失败，等卡死回收，questionSubmitId={}", questionSubmitId, e);
+        }
+    }
+
     /**
      * 卡死恢复：RUNNING 且 updateTime 早于阈值的记录说明判题进程中断、结果已丢失，
-     * 重置回 WAITING 由后续轮询重判。
+     * 重置回 WAITING 由后续派发重判；已经派满次数的判系统错误。
      */
     @Scheduled(fixedDelay = 60_000, initialDelay = 30_000)
     public void recoverStaleRunningSubmissions() {
@@ -115,13 +290,37 @@ public class JudgeTaskDispatcher {
             return;
         }
         Date staleThreshold = new Date(System.currentTimeMillis() - staleRunningMinutes * 60_000L);
+        JudgeInfo judgeInfo = new JudgeInfo();
+        judgeInfo.setMessage(JudgeInfoMessageEnum.SYSTEM_ERROR.getValue()
+                + "\n判题一直没有完成，试了 " + maxAttempts + " 次，请稍后重新提交");
         try {
-            boolean recovered = questionSubmitService.resetStaleRunningSubmissions(staleThreshold);
-            if (recovered) {
-                log.warn("回收卡死的判题中记录并重置为待判题，threshold={}", staleThreshold);
+            int[] recovered = questionSubmitService.recoverStaleRunningSubmissions(
+                    staleThreshold, maxAttempts, JSONUtil.toJsonStr(judgeInfo));
+            if (recovered[0] > 0 || recovered[1] > 0) {
+                log.warn("回收卡死的判题中记录：重新排队 {} 条，派满次数判失败 {} 条，threshold={}",
+                        recovered[0], recovered[1], staleThreshold);
+            }
+            if (recovered[0] > 0) {
+                wake();
             }
         } catch (Exception e) {
             log.error("回收卡死判题记录失败，threshold={}", staleThreshold, e);
         }
     }
+
+    // region 测试用
+
+    boolean isPaused() {
+        return System.currentTimeMillis() < pausedUntil;
+    }
+
+    boolean isProbing() {
+        return probing;
+    }
+
+    int inFlight() {
+        return inFlight.get();
+    }
+
+    // endregion
 }

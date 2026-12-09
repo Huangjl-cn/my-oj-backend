@@ -1,7 +1,11 @@
 package com.hjl.oj.judge.queue;
 
+import cn.hutool.json.JSONUtil;
+import com.hjl.oj.judge.JudgeOutcome;
 import com.hjl.oj.judge.JudgeService;
+import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
 import com.hjl.oj.model.entity.QuestionSubmit;
+import com.hjl.oj.model.enums.JudgeInfoMessageEnum;
 import com.hjl.oj.service.QuestionSubmitService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -10,24 +14,17 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Date;
-import java.util.LinkedList;
+import java.util.Deque;
 import java.util.List;
-import java.util.Queue;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class JudgeTaskDispatcherTest {
@@ -35,174 +32,330 @@ class JudgeTaskDispatcherTest {
     @Mock
     private QuestionSubmitService questionSubmitService;
 
+    @Mock
+    private JudgeService judgeService;
+
     @Test
-    void dispatchRespectsConcurrencyLimitAndDrainsQueue() throws Exception {
-        // 10 条待判题提交、并发上限 3：模拟多轮轮询直至排空，在跑判题数不得超过许可数
-        Queue<QuestionSubmit> waiting = queueOf(10);
+    void dispatchRespectsSlotsAndClaimsInTheDispatcherThread() {
+        Deque<QuestionSubmit> waiting = queueOf(1L, 2L, 3L, 4L, 5L);
         when(questionSubmitService.getNextWaitingSubmission()).thenAnswer(invocation -> waiting.poll());
-        CountingJudgeService countingJudgeService = new CountingJudgeService(10, 50);
+        when(questionSubmitService.claimWaitingSubmission(anyLong())).thenReturn(true);
+        when(judgeService.judgeClaimed(anyLong())).thenReturn(JudgeOutcome.COMPLETED);
+        ManualExecutor executor = new ManualExecutor();
+        SandboxSlots slots = new SandboxSlots(2);
+        JudgeTaskDispatcher dispatcher = dispatcher(executor, slots);
 
-        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            JudgeTaskDispatcher dispatcher = newDispatcher(executor, 3, 10, countingJudgeService);
-            long deadline = System.currentTimeMillis() + 15_000;
-            while (countingJudgeService.allDone.getCount() > 0) {
-                assertTrue(System.currentTimeMillis() < deadline, "判题任务未在时限内排空");
-                dispatcher.dispatchWaitingTasks();
-                // 等待许可随判题完成而释放，再进入下一轮轮询
-                countingJudgeService.allDone.await(20, TimeUnit.MILLISECONDS);
-            }
-        }
+        dispatcher.dispatchWaitingTasks();
 
-        assertEquals(10, countingJudgeService.processedIds.size());
-        assertEquals(0, countingJudgeService.running.get());
-        assertTrue(countingJudgeService.maxRunning.get() <= 3,
-                "同时在跑的判题数超过并发上限：max=" + countingJudgeService.maxRunning.get());
+        // 两个名额：领取了两条、交出去两条，还没开始判
+        assertEquals(2, executor.pending());
+        verify(questionSubmitService).claimWaitingSubmission(1L);
+        verify(questionSubmitService).claimWaitingSubmission(2L);
+        verify(questionSubmitService, never()).claimWaitingSubmission(3L);
+        assertEquals(0, slots.available());
+
+        // 判完一个，名额回来，下一轮派第三条
+        executor.runNext();
+        assertEquals(1, slots.available());
+        dispatcher.dispatchWaitingTasks();
+        verify(questionSubmitService).claimWaitingSubmission(3L);
+        assertEquals(2, executor.pending());
     }
 
     @Test
-    void dispatchJudgesWaitingSubmissionsInSubmissionOrder() throws Exception {
-        // 单线程执行器保证任务串行完成，验证派发顺序严格按 id 升序（即提交顺序）
-        Queue<QuestionSubmit> waiting = queueOf(5);
+    void dispatchJudgesWaitingSubmissionsInSubmissionOrder() {
+        Deque<QuestionSubmit> waiting = queueOf(1L, 2L, 3L);
         when(questionSubmitService.getNextWaitingSubmission()).thenAnswer(invocation -> waiting.poll());
-        CountingJudgeService countingJudgeService = new CountingJudgeService(5, 0);
+        when(questionSubmitService.claimWaitingSubmission(anyLong())).thenReturn(true);
+        List<Long> judged = new ArrayList<>();
+        when(judgeService.judgeClaimed(anyLong())).thenAnswer(invocation -> {
+            judged.add(invocation.getArgument(0));
+            return JudgeOutcome.COMPLETED;
+        });
+        SandboxSlots slots = new SandboxSlots(1);
+        JudgeTaskDispatcher dispatcher = dispatcher(Runnable::run, slots);
 
-        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
-            JudgeTaskDispatcher dispatcher = newDispatcher(executor, 2, 10, countingJudgeService);
-            // 单轮 tick 只派发当前空闲许可数条任务，生产环境靠调度器反复轮询，这里循环直至排空
-            long deadline = System.currentTimeMillis() + 10_000;
-            while (countingJudgeService.allDone.getCount() > 0) {
-                assertTrue(System.currentTimeMillis() < deadline, "判题任务未在时限内排空");
-                dispatcher.dispatchWaitingTasks();
-                countingJudgeService.allDone.await(20, TimeUnit.MILLISECONDS);
-            }
-            // 队列已空后再轮询一轮：验证许可正常归还、空闲轮询直接返回
-            dispatcher.dispatchWaitingTasks();
-        }
+        dispatcher.dispatchWaitingTasks();
 
-        assertEquals(List.of(1L, 2L, 3L, 4L, 5L), countingJudgeService.processedIds);
+        assertEquals(List.of(1L, 2L, 3L), judged);
+        assertEquals(1, slots.available());
     }
 
     @Test
-    void dispatchRecoversWhenPollingFails() throws Exception {
-        // 第一轮取队列异常：归还许可并返回，不能让许可泄漏导致后续轮询失效
-        Queue<QuestionSubmit> waiting = queueOf(5);
-        when(questionSubmitService.getNextWaitingSubmission())
-                .thenThrow(new RuntimeException("db down"))
-                .thenAnswer(invocation -> waiting.poll());
-        CountingJudgeService countingJudgeService = new CountingJudgeService(5, 0);
+    void dispatchMovesOnWhenTheOldestWasClaimedElsewhere() {
+        Deque<QuestionSubmit> waiting = queueOf(1L, 2L);
+        when(questionSubmitService.getNextWaitingSubmission()).thenAnswer(invocation -> waiting.poll());
+        when(questionSubmitService.claimWaitingSubmission(1L)).thenReturn(false);
+        when(questionSubmitService.claimWaitingSubmission(2L)).thenReturn(true);
+        when(judgeService.judgeClaimed(2L)).thenReturn(JudgeOutcome.COMPLETED);
+        JudgeTaskDispatcher dispatcher = dispatcher(Runnable::run, new SandboxSlots(1));
 
-        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
-            JudgeTaskDispatcher dispatcher = newDispatcher(executor, 2, 10, countingJudgeService);
-            dispatcher.dispatchWaitingTasks();
-            // 第二轮起查询恢复正常：反复轮询直至排空，证明异常未泄漏许可
-            long deadline = System.currentTimeMillis() + 10_000;
-            while (countingJudgeService.allDone.getCount() > 0) {
-                assertTrue(System.currentTimeMillis() < deadline, "判题任务未在时限内排空");
-                dispatcher.dispatchWaitingTasks();
-                countingJudgeService.allDone.await(20, TimeUnit.MILLISECONDS);
-            }
-        }
+        dispatcher.dispatchWaitingTasks();
 
-        assertEquals(List.of(1L, 2L, 3L, 4L, 5L), countingJudgeService.processedIds);
+        verify(judgeService).judgeClaimed(2L);
+        verify(judgeService, never()).judgeClaimed(1L);
     }
 
     @Test
-    void dispatchStopsWhenQueueEmpty() throws Exception {
+    void dispatchGivesBackTheSlotWithoutWakingWhenQueueEmpty() {
         when(questionSubmitService.getNextWaitingSubmission()).thenReturn(null);
-        CountingJudgeService countingJudgeService = new CountingJudgeService(0, 0);
+        SandboxSlots slots = new SandboxSlots(2);
+        JudgeTaskDispatcher dispatcher = dispatcher(Runnable::run, slots);
+        List<String> wakes = new ArrayList<>();
+        slots.onRelease(() -> wakes.add("wake"));
 
-        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            JudgeTaskDispatcher dispatcher = newDispatcher(executor, 2, 10, countingJudgeService);
-            dispatcher.dispatchWaitingTasks();
-        }
+        dispatcher.dispatchWaitingTasks();
 
-        assertEquals(0, countingJudgeService.processedIds.size());
+        assertEquals(2, slots.available());
+        // 空队列归还名额不叫醒调度器，否则会空转
+        assertTrue(wakes.isEmpty());
+        verify(questionSubmitService, times(1)).getNextWaitingSubmission();
+        verify(judgeService, never()).judgeClaimed(anyLong());
     }
 
     @Test
-    void recoverStaleRunningSubmissionsResetsWithConfiguredThreshold() {
-        JudgeTaskDispatcher dispatcher = newDispatcher(Executors.newSingleThreadExecutor(), 2, 10, unusedJudgeService());
+    void dispatchRecoversWhenPollingFails() {
+        when(questionSubmitService.getNextWaitingSubmission())
+                .thenThrow(new IllegalStateException("db down"))
+                .thenReturn(submit(7L))
+                .thenReturn(null);
+        when(questionSubmitService.claimWaitingSubmission(7L)).thenReturn(true);
+        when(judgeService.judgeClaimed(7L)).thenReturn(JudgeOutcome.COMPLETED);
+        SandboxSlots slots = new SandboxSlots(1);
+        JudgeTaskDispatcher dispatcher = dispatcher(Runnable::run, slots);
+
+        dispatcher.dispatchWaitingTasks();
+        assertEquals(1, slots.available());
+
+        dispatcher.dispatchWaitingTasks();
+        verify(judgeService).judgeClaimed(7L);
+        assertEquals(1, slots.available());
+    }
+
+    @Test
+    void sandboxFailurePausesDispatchThenProbesWithOneSubmission() {
+        Deque<QuestionSubmit> waiting = queueOf(1L, 2L, 3L, 4L);
+        when(questionSubmitService.getNextWaitingSubmission()).thenAnswer(invocation -> waiting.poll());
+        when(questionSubmitService.claimWaitingSubmission(anyLong())).thenReturn(true);
+        when(judgeService.judgeClaimed(1L)).thenReturn(JudgeOutcome.REQUEUED);
+        when(judgeService.judgeClaimed(2L)).thenReturn(JudgeOutcome.COMPLETED);
+        ManualExecutor executor = new ManualExecutor();
+        SandboxSlots slots = new SandboxSlots(2);
+        JudgeTaskDispatcher dispatcher = dispatcher(executor, slots);
+
+        dispatcher.dispatchWaitingTasks();
+        assertEquals(2, executor.pending());
+        executor.runNext();
+
+        // 沙箱没给结果：暂停派发，名额空着也不派
+        assertTrue(dispatcher.isPaused());
+        assertTrue(dispatcher.isProbing());
+        dispatcher.dispatchWaitingTasks();
+        verify(questionSubmitService, never()).claimWaitingSubmission(3L);
+
+        // 暂停结束后先只派一个试试：还有一个在判（2 号）时不派
+        endPause(dispatcher);
+        dispatcher.dispatchWaitingTasks();
+        verify(questionSubmitService, never()).claimWaitingSubmission(3L);
+
+        // 2 号判完、沙箱是好的：恢复正常，两个名额都用上
+        executor.runNext();
+        assertFalse(dispatcher.isProbing());
+        dispatcher.dispatchWaitingTasks();
+        verify(questionSubmitService).claimWaitingSubmission(3L);
+        verify(questionSubmitService).claimWaitingSubmission(4L);
+    }
+
+    @Test
+    void pauseDoublesWhileSandboxKeepsFailingAndIsCapped() {
+        JudgeTaskDispatcher dispatcher = dispatcher(Runnable::run, new SandboxSlots(2));
+        List<Long> pauses = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            endPause(dispatcher);
+            dispatcher.onOutcome(JudgeOutcome.REQUEUED);
+            pauses.add((Long) ReflectionTestUtils.getField(dispatcher, "pauseMillis"));
+        }
+        assertEquals(List.of(2_000L, 4_000L, 8_000L, 16_000L, 32_000L, 60_000L, 60_000L, 60_000L), pauses);
+
+        // 同一阵故障里另一个判题也失败：已经在暂停，不再翻倍
+        dispatcher.onOutcome(JudgeOutcome.GAVE_UP);
+        assertEquals(60_000L, ReflectionTestUtils.getField(dispatcher, "pauseMillis"));
+
+        dispatcher.onOutcome(JudgeOutcome.COMPLETED);
+        assertEquals(0L, ReflectionTestUtils.getField(dispatcher, "pauseMillis"));
+        assertFalse(dispatcher.isProbing());
+    }
+
+    @Test
+    void backendFailuresDoNotPauseDispatch() {
+        JudgeTaskDispatcher dispatcher = dispatcher(Runnable::run, new SandboxSlots(2));
+
+        dispatcher.onOutcome(JudgeOutcome.FAILED);
+        dispatcher.onOutcome(JudgeOutcome.SKIPPED);
+
+        assertFalse(dispatcher.isPaused());
+        assertFalse(dispatcher.isProbing());
+    }
+
+    @Test
+    void judgeThatThrowsStillGivesBackItsSlot() {
+        Deque<QuestionSubmit> waiting = queueOf(1L);
+        when(questionSubmitService.getNextWaitingSubmission()).thenAnswer(invocation -> waiting.poll());
+        when(questionSubmitService.claimWaitingSubmission(1L)).thenReturn(true);
+        when(judgeService.judgeClaimed(1L)).thenThrow(new StackOverflowError());
+        SandboxSlots slots = new SandboxSlots(1);
+        JudgeTaskDispatcher dispatcher = dispatcher(Runnable::run, slots);
+
+        dispatcher.dispatchWaitingTasks();
+
+        assertEquals(1, slots.available());
+        assertEquals(0, dispatcher.inFlight());
+    }
+
+    @Test
+    void recoverStaleRunningSubmissionsRequeuesOrFailsWithConfiguredLimits() {
+        when(questionSubmitService.recoverStaleRunningSubmissions(any(), anyInt(), any())).thenReturn(new int[]{1, 1});
+        JudgeTaskDispatcher dispatcher = dispatcher(Runnable::run, new SandboxSlots(2));
+        ReflectionTestUtils.setField(dispatcher, "staleRunningMinutes", 7);
+        long before = System.currentTimeMillis();
 
         dispatcher.recoverStaleRunningSubmissions();
 
-        ArgumentCaptor<Date> thresholdCaptor = ArgumentCaptor.forClass(Date.class);
-        verify(questionSubmitService).resetStaleRunningSubmissions(thresholdCaptor.capture());
-        long expectedThreshold = System.currentTimeMillis() - 10 * 60_000L;
-        assertTrue(Math.abs(thresholdCaptor.getValue().getTime() - expectedThreshold) < 2_000,
-                "卡死阈值应为 now - stale-running-minutes");
+        long after = System.currentTimeMillis();
+        ArgumentCaptor<Date> threshold = ArgumentCaptor.forClass(Date.class);
+        ArgumentCaptor<String> judgeInfo = ArgumentCaptor.forClass(String.class);
+        verify(questionSubmitService).recoverStaleRunningSubmissions(threshold.capture(), eq(3), judgeInfo.capture());
+        long thresholdMillis = threshold.getValue().getTime();
+        assertTrue(thresholdMillis >= before - 7 * 60_000L && thresholdMillis <= after - 7 * 60_000L);
+        String message = JSONUtil.toBean(judgeInfo.getValue(), JudgeInfo.class).getMessage();
+        assertTrue(message.startsWith(JudgeInfoMessageEnum.SYSTEM_ERROR.getValue() + "\n"), message);
     }
 
     @Test
     void recoverStaleRunningSubmissionsSkipsWhenDisabled() {
-        JudgeTaskDispatcher dispatcher = newDispatcher(Executors.newSingleThreadExecutor(), 2, 0, unusedJudgeService());
+        JudgeTaskDispatcher dispatcher = dispatcher(Runnable::run, new SandboxSlots(2));
+        ReflectionTestUtils.setField(dispatcher, "staleRunningMinutes", 0);
 
         dispatcher.recoverStaleRunningSubmissions();
 
-        verify(questionSubmitService, never()).resetStaleRunningSubmissions(any());
+        verify(questionSubmitService, never()).recoverStaleRunningSubmissions(any(), anyInt(), any());
     }
 
-    /**
-     * 构造完成注入的调度器：字段均为私有 + @Value/@Resource 注入，统一走反射赋值
-     */
-    private JudgeTaskDispatcher newDispatcher(ExecutorService executor, int concurrency,
-                                              int staleRunningMinutes, JudgeService judgeService) {
+    private JudgeTaskDispatcher dispatcher(java.util.concurrent.Executor executor, SandboxSlots slots) {
         JudgeTaskDispatcher dispatcher = new JudgeTaskDispatcher();
         ReflectionTestUtils.setField(dispatcher, "questionSubmitService", questionSubmitService);
         ReflectionTestUtils.setField(dispatcher, "judgeService", judgeService);
-        ReflectionTestUtils.setField(dispatcher, "judgeExecutor", executor);
-        ReflectionTestUtils.setField(dispatcher, "concurrency", concurrency);
-        ReflectionTestUtils.setField(dispatcher, "staleRunningMinutes", staleRunningMinutes);
+        ReflectionTestUtils.setField(dispatcher, "judgeExecutor",
+                executor instanceof ManualExecutor manual ? manual : new DirectExecutor(executor));
+        ReflectionTestUtils.setField(dispatcher, "slots", slots);
+        ReflectionTestUtils.setField(dispatcher, "pollIntervalMillis", 1000L);
+        ReflectionTestUtils.setField(dispatcher, "staleRunningMinutes", 10);
+        ReflectionTestUtils.setField(dispatcher, "maxAttempts", 3);
         dispatcher.init();
         return dispatcher;
     }
 
-    private Queue<QuestionSubmit> queueOf(int count) {
-        Queue<QuestionSubmit> waiting = new LinkedList<>();
-        for (long id = 1; id <= count; id++) {
-            QuestionSubmit questionSubmit = new QuestionSubmit();
-            questionSubmit.setId(id);
-            waiting.add(questionSubmit);
+    private static void endPause(JudgeTaskDispatcher dispatcher) {
+        ReflectionTestUtils.setField(dispatcher, "pausedUntil", 0L);
+    }
+
+    private static Deque<QuestionSubmit> queueOf(Long... ids) {
+        Deque<QuestionSubmit> queue = new ArrayDeque<>();
+        for (Long id : ids) {
+            queue.add(submit(id));
         }
-        return waiting;
+        return queue;
+    }
+
+    private static QuestionSubmit submit(long id) {
+        QuestionSubmit submit = new QuestionSubmit();
+        submit.setId(id);
+        return submit;
     }
 
     /**
-     * 卡死恢复测试不需要真实判题服务，占位即可
+     * 交出去的任务先攒着，测试里一个个手动跑
      */
-    private JudgeService unusedJudgeService() {
-        return questionSubmitId -> null;
-    }
+    private static final class ManualExecutor extends AbstractExecutorService {
 
-    /**
-     * 判题服务替身：记录处理顺序与同时在跑峰值，替代并发调用下线程安全性存疑的 Mockito mock
-     */
-    private static final class CountingJudgeService implements JudgeService {
-        private final List<Long> processedIds = Collections.synchronizedList(new ArrayList<>());
-        private final AtomicInteger running = new AtomicInteger();
-        private final AtomicInteger maxRunning = new AtomicInteger();
-        private final CountDownLatch allDone;
-        private final long judgeMillis;
+        private final Deque<Runnable> tasks = new ArrayDeque<>();
 
-        private CountingJudgeService(int expectedCount, long judgeMillis) {
-            this.allDone = new CountDownLatch(expectedCount);
-            this.judgeMillis = judgeMillis;
+        @Override
+        public void execute(Runnable command) {
+            tasks.add(command);
+        }
+
+        int pending() {
+            return tasks.size();
+        }
+
+        void runNext() {
+            tasks.poll().run();
         }
 
         @Override
-        public QuestionSubmit processSubmission(long questionSubmitId) {
-            int current = running.incrementAndGet();
-            maxRunning.accumulateAndGet(current, Math::max);
-            processedIds.add(questionSubmitId);
-            if (judgeMillis > 0) {
-                try {
-                    Thread.sleep(judgeMillis);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            }
-            running.decrementAndGet();
-            allDone.countDown();
-            return null;
+        public void shutdown() {
+        }
+
+        @Override
+        public List<Runnable> shutdownNow() {
+            return List.of();
+        }
+
+        @Override
+        public boolean isShutdown() {
+            return false;
+        }
+
+        @Override
+        public boolean isTerminated() {
+            return false;
+        }
+
+        @Override
+        public boolean awaitTermination(long timeout, TimeUnit unit) {
+            return true;
+        }
+    }
+
+    /**
+     * 在当前线程里直接跑
+     */
+    private static final class DirectExecutor extends AbstractExecutorService {
+
+        private final java.util.concurrent.Executor delegate;
+
+        DirectExecutor(java.util.concurrent.Executor delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public void execute(Runnable command) {
+            delegate.execute(command);
+        }
+
+        @Override
+        public void shutdown() {
+        }
+
+        @Override
+        public List<Runnable> shutdownNow() {
+            return List.of();
+        }
+
+        @Override
+        public boolean isShutdown() {
+            return false;
+        }
+
+        @Override
+        public boolean isTerminated() {
+            return false;
+        }
+
+        @Override
+        public boolean awaitTermination(long timeout, TimeUnit unit) {
+            return true;
         }
     }
 }

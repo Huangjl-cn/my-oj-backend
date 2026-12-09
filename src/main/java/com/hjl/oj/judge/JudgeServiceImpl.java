@@ -7,6 +7,7 @@ import com.hjl.oj.exception.ThrowUtils;
 import com.hjl.oj.judge.codesandbox.CodeSandbox;
 import com.hjl.oj.judge.codesandbox.CodeSandboxFactory;
 import com.hjl.oj.judge.codesandbox.CodeSandboxProxy;
+import com.hjl.oj.judge.codesandbox.SandboxUnavailableException;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCaseRequest;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCodeRequest;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCodeResponse;
@@ -56,43 +57,70 @@ public class JudgeServiceImpl implements JudgeService {
     @Value("${codesandbox.type:example}")
     private String type;
 
+    /**
+     * 一个提交最多派几次（沙箱没给出结果退回排队、判题卡死回收都算一次）
+     */
+    @Value("${judge.queue.max-attempts:3}")
+    private int maxAttempts;
 
     @Override
-    public QuestionSubmit processSubmission(long questionSubmitId) {
-        // 1）获取提交信息，并原子抢占判题任务
-        QuestionSubmit questionSubmit = questionSubmitService.getById(questionSubmitId);
-        if (questionSubmit == null) {
-            throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "提交信息不存在");
-        }
-        boolean claimed = questionSubmitService.updateStatusIfCurrent(
-                questionSubmitId,
-                QuestionSubmitStatusEnum.WAITING,
-                QuestionSubmitStatusEnum.RUNNING,
-                null);
-        if (!claimed) {
+    public JudgeOutcome processSubmission(long questionSubmitId) {
+        if (!questionSubmitService.claimWaitingSubmission(questionSubmitId)) {
             // 多实例部署或重复派发时的正常竞争：任务已被其他判题线程抢占，静默跳过
             log.debug("提交已被其他判题任务处理，跳过，questionSubmitId={}", questionSubmitId);
-            return null;
+            return JudgeOutcome.SKIPPED;
         }
+        return judgeClaimed(questionSubmitId);
+    }
 
+    @Override
+    public JudgeOutcome judgeClaimed(long questionSubmitId) {
+        QuestionSubmit questionSubmit;
         try {
-            return runJudgePipeline(questionSubmitId, questionSubmit);
-        } catch (Exception e) {
+            questionSubmit = questionSubmitService.getById(questionSubmitId);
+        } catch (RuntimeException e) {
+            // 读不到就判不了；提交还是 RUNNING，由卡死回收重新排队
+            log.error("读取提交失败，questionSubmitId={}", questionSubmitId, e);
+            return JudgeOutcome.FAILED;
+        }
+        if (questionSubmit == null
+                || !QuestionSubmitStatusEnum.RUNNING.getValue().equals(questionSubmit.getStatus())) {
+            log.debug("提交不存在或不在判题中，跳过，questionSubmitId={}", questionSubmitId);
+            return JudgeOutcome.SKIPPED;
+        }
+        try {
+            runJudgePipeline(questionSubmitId, questionSubmit);
+            return JudgeOutcome.COMPLETED;
+        } catch (SandboxUnavailableException e) {
+            int attempts = questionSubmit.getJudgeAttempts() == null ? 1 : questionSubmit.getJudgeAttempts();
+            if (attempts < maxAttempts) {
+                boolean requeued = questionSubmitService.requeueRunningSubmission(questionSubmitId);
+                log.warn("沙箱没给出结果，提交退回排队（已派 {} 次{}），questionSubmitId={}：{}", attempts,
+                        requeued ? "" : "，退回失败，等卡死回收", questionSubmitId, e.getMessage());
+                return JudgeOutcome.REQUEUED;
+            }
+            JudgeInfo judgeInfo = new JudgeInfo();
+            judgeInfo.setMessage(JudgeInfoMessageEnum.SYSTEM_ERROR.getValue()
+                    + "\n判题服务暂时不可用，试了 " + attempts + " 次都没有结果，请稍后重新提交");
+            markFailed(questionSubmitId, JSONUtil.toJsonStr(judgeInfo));
+            log.error("沙箱一直没给出结果，提交判为系统错误（已派 {} 次），questionSubmitId={}：{}",
+                    attempts, questionSubmitId, e.getMessage());
+            return JudgeOutcome.GAVE_UP;
+        } catch (Throwable e) {
+            // 包括 StackOverflowError 这类 Error：不判失败的话提交会一直是 RUNNING，被卡死回收后再判、再出错
             markFailed(questionSubmitId);
-            throw e;
+            log.error("判题失败，questionSubmitId={}", questionSubmitId, e);
+            return JudgeOutcome.FAILED;
         }
     }
 
-    private QuestionSubmit runJudgePipeline(long questionSubmitId, QuestionSubmit questionSubmit) {
+    private void runJudgePipeline(long questionSubmitId, QuestionSubmit questionSubmit) {
         Question question = questionService.getById(questionSubmit.getQuestionId());
         if (question == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "题目不存在");
         }
         // 2）调用沙箱，获取执行结果
-        //使用工厂模式来获取代码沙箱的类型
-        CodeSandbox codeSandbox = CodeSandboxFactory.newInstance(type);
-        //使用代理的模式来进行，进行日志输出等功能拓展
-        codeSandbox = new CodeSandboxProxy(codeSandbox);
+        CodeSandbox codeSandbox = createSandbox();
         //为代码执行请求设置参数
         String language = questionSubmit.getLanguage();
         String code = questionSubmit.getCode();
@@ -113,8 +141,11 @@ public class JudgeServiceImpl implements JudgeService {
                         .toList())
                 .timeLimit(sandboxTimeLimit(question, language))
                 .build();
-        //调用代码沙箱执行代码，获取结果
+        //调用代码沙箱执行代码，获取结果（没给出执行结果时抛 SandboxUnavailableException）
         ExecuteCodeResponse executeCodeResponse = codeSandbox.executeCode(executeCodeRequest);
+        if (!isCountableExecutionStatus(executeCodeResponse.getStatus())) {
+            throw new SandboxUnavailableException("沙箱没有给出执行结果，status=" + executeCodeResponse.getStatus());
+        }
         List<String> outputList = executeCodeResponse.getOutputList();
         JudgeContext judgeContext = new JudgeContext();
         // 执行状态码
@@ -128,16 +159,19 @@ public class JudgeServiceImpl implements JudgeService {
         //根据语言属性来获取执行哪个判题策略
         JudgeInfo judgeInfo = judgeManager.applyStrategy(judgeContext);
         String judgeInfoJson = JSONUtil.toJsonStr(judgeInfo);
-        if (!isCountableExecutionStatus(executeCodeResponse.getStatus())) {
-            markFailed(questionSubmitId, judgeInfoJson);
-            return questionSubmitService.getById(questionSubmitId);
-        }
         boolean accepted = JudgeInfoMessageEnum.ACCEPTED.getValue().equals(judgeInfo.getMessage());
-        return questionSubmitService.completeSubmissionAndUpdateStats(
+        questionSubmitService.completeSubmissionAndUpdateStats(
                 questionSubmitId,
                 questionSubmit.getQuestionId(),
                 judgeInfoJson,
                 accepted);
+    }
+
+    /**
+     * 工厂按 codesandbox.type 选实现，再包一层代理（DEBUG 级别记录请求和响应）
+     */
+    CodeSandbox createSandbox() {
+        return new CodeSandboxProxy(CodeSandboxFactory.newInstance(type));
     }
 
     /**
@@ -156,7 +190,7 @@ public class JudgeServiceImpl implements JudgeService {
         return limit > 0L ? limit : null;
     }
 
-        private void markFailed(long questionSubmitId) {
+    private void markFailed(long questionSubmitId) {
         JudgeInfo judgeInfo = new JudgeInfo();
         judgeInfo.setMessage(JudgeInfoMessageEnum.SYSTEM_ERROR.getValue());
         markFailed(questionSubmitId, JSONUtil.toJsonStr(judgeInfo));

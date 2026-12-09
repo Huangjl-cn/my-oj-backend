@@ -46,6 +46,10 @@ public class QuestionSubmit implements Serializable {
      */
     private Integer status;
     /**
+     * 派发判题的次数（领取时加一；沙箱出错退回排队、卡死回收后会再派）
+     */
+    private Integer judgeAttempts;
+    /**
      * 创建时间
      */
     private Date createTime;

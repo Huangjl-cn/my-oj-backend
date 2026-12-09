@@ -33,9 +33,9 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 
 ### 判题模块（`judge/`）
 
-1. **提交即入队 + 有界调度**：`QuestionSubmitServiceImpl.doQuestionSubmit` 校验语言和题目，写入 WAITING 记录后直接返回提交 ID，不做异步派发——`question_submit` 表就是队列（WAITING 按 id 升序即提交顺序，雪花 id 单调递增）。`judge/queue/JudgeTaskDispatcher` 每轮（`judge.queue.poll-interval-ms`，默认 1s）按 id 升序领取 WAITING 记录，用 `Semaphore`（`judge.queue.concurrency`，默认 4）限制同时进行的沙箱调用数（削峰填谷，保护沙箱侧容器内存），任务在专用的 Java 21 虚拟线程 `judgeExecutor` 上执行。轮询和排队计数依赖 `idx_status_id (status, id)` 索引。排队人数通过 `/question/question_submit/queue/status` 查询（`aheadCount` = 前方 WAITING 数，`queueLength` = 队列总长，与实际派发顺序一致；登录即可访问；Long 字段序列化为字符串）。
-2. **编排**：`JudgeServiceImpl.processSubmission` 用条件更新原子抢占 `WAITING → RUNNING`（抢占失败说明已被其他线程处理，属正常竞争，记 debug 后返回 null）；`runJudgePipeline` 调用沙箱、构建上下文、调用 `JudgeManager.applyStrategy` 并回写结果。成功时 `RUNNING → SUCCEED`，异常时尝试 `RUNNING → FAILED`。多实例部署时重复派发靠原子抢占收敛，不会重复判题。
-3. **崩溃恢复（at-least-once）**：启动后首轮轮询自动续判遗留的 WAITING 记录；每 60s 把 RUNNING 超过 `judge.queue.stale-running-minutes`（默认 10 分钟，必须远大于判题最长耗时）的记录重置回 WAITING 重判。
+1. **提交即入队 + 有界调度**：`QuestionSubmitServiceImpl.doQuestionSubmit` 校验语言和题目，写入 WAITING 记录后直接返回提交 ID——`question_submit` 表就是队列（WAITING 按 id 升序即提交顺序，雪花 id 单调递增），事务提交后发 `SubmissionQueuedEvent`。`judge/queue/JudgeTaskDispatcher` 在自己的线程里派发：收到新提交、有名额空出来时立刻派，另外每 `judge.queue.poll-interval-ms`（默认 1s）兜底查一次（多实例、通知丢了、重启后遗留的 WAITING）。派发时在调度线程里领取（`claimWaitingSubmission`：`WAITING → RUNNING`、`judgeAttempts + 1`，一条条件 SQL），再交给判题线程，同一条不会派两次。同时在用沙箱的名额由 `SandboxSlots`（`judge.queue.concurrency`，默认 2，和标程运行共用，公平信号量）控制：沙箱和后端在同一台 2 核机器上，再多不会更快，还会让用户代码的墙钟时间变长、被误判超时。判题线程是固定数量的平台线程（`judgeExecutor`）：判题长时间阻塞在等沙箱的 HTTP 响应上，JDK 21 的 HttpURLConnection 里有 `synchronized`，虚拟线程会占住载体线程，把推送这些虚拟线程上的活卡住。轮询和排队计数依赖 `idx_status_id (status, id)` 索引。排队人数通过 `/question/question_submit/queue/status` 查询（`aheadCount` = 前方 WAITING 数，`queueLength` = 队列总长，与实际派发顺序一致；登录即可访问；Long 字段序列化为字符串）。
+2. **编排**：`JudgeServiceImpl.judgeClaimed` 判一个已经领取的提交，返回结局（`JudgeOutcome`），不抛异常：`runJudgePipeline` 调用沙箱、构建上下文、调用 `JudgeManager.applyStrategy` 并回写结果，成功时 `RUNNING → SUCCEED`。**沙箱没给出结果**（连不上、超时、HTTP 不是 200、响应读不懂、沙箱报系统错误，`RemoteCodeSandbox` 抛 `SandboxUnavailableException`）时提交退回排队（`REQUEUED`），调度器暂停派发 2 秒、之后先只派一个试试，还不行就 4、8……最多 60 秒；派满 `judge.queue.max-attempts`（默认 3）次还没结果的判系统错误（`GAVE_UP`）。后端自己出错（题目没了、没有用例、任何 `Throwable`，包括栈溢出）时 `RUNNING → FAILED`（`FAILED`，不暂停）。`processSubmission` 是「领取 + judgeClaimed」，领取失败返回 `SKIPPED`。多实例部署时重复派发靠原子领取收敛，不会重复判题。
+3. **崩溃恢复（at-least-once）**：启动后首轮派发自动续判遗留的 WAITING 记录；每 60s 把 RUNNING 超过 `judge.queue.stale-running-minutes`（默认 10 分钟，必须远大于判题最长耗时）的记录重置回 WAITING 重判；派满次数的判系统错误，不再每隔几分钟重判一次（判它会把后端弄挂的提交也就最多挂这么几次）。派发次数存在 `question_submit.judgeAttempts`（`V19__judge_attempts.sql`）。
 4. **沙箱**（工厂 + 代理模式）：`CodeSandboxFactory` 按 `codesandbox.type` 创建实现，`CodeSandboxProxy` 包一层，在 DEBUG 级别记录完整的请求和响应。两个实现：
    - `RemoteCodeSandbox`：调用真实沙箱的 `/executeCode`，所有语言走同一个接口；每个请求用 ECDSA 签名（`SandboxAuthSigner`，协议见 `docs/sandbox-auth/README.md`）；
    - `ExampleCodeSandbox`：本地模拟，不联网，判题结果是假的，只用于跑通流程。
@@ -48,7 +48,7 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 - **题面和题解**：各最多 2 万字（`QuestionServiceImpl.MAX_TEXT_LENGTH`）。两列是 `TEXT`（65535 字节），全是中文也存得下；题解会原样放进鸭鸭的系统提示词，再放宽要考虑上下文占用，超过 2.1 万中文字还得先把列改成 `MEDIUMTEXT`。
 - **上限**：一道题最多 200 个用例；单个输入 8MB，单个预期输出 1MB（沙箱每个用例的输出上限），全部加起来 16MB（每次判题都把全部输入发给沙箱）。nginx 的请求体上限要比 16MB 大。
 - **编辑页**：`/question/get` 的 `judgeCases` 里，2 万字符以内的内容带全文，更长的只带开头 200 个字符和字节数（SQL 里截，不读全文到后端）；全文用 `GET /question/judge-case/get` 单独取。
-- **标程**：题目表 `standardLanguage` / `standardCode`，只给作者和管理员看（`QuestionVO` 不带）。`POST /question/judge-case/standard-run` 用标程跑用例：`generate` 生成预期输出，`verify` 和已有的预期输出核对；用例可以是页面上还没保存的（带内容），已保存没改的只带 `id`。任务在内存里排队（单线程，同时只跑一个，不和判题抢沙箱），每批最多 5 个用例或 4MB 输入交给沙箱，某个用例出错就从下一个继续；页面用 `GET /question/judge-case/standard-run/get?from=` 轮询，只拿新结果。任务半小时后丢掉，后端重启就没了。
+- **标程**：题目表 `standardLanguage` / `standardCode`，只给作者和管理员看（`QuestionVO` 不带）。`POST /question/judge-case/standard-run` 用标程跑用例：`generate` 生成预期输出，`verify` 和已有的预期输出核对；用例可以是页面上还没保存的（带内容），已保存没改的只带 `id`。任务在内存里排队（单线程，同时只跑一个），每批交给沙箱前先占一个沙箱名额（`SandboxSlots`，和判题共用、先来先得），每批最多 5 个用例或 4MB 输入交给沙箱，某个用例出错就从下一个继续；页面用 `GET /question/judge-case/standard-run/get?from=` 轮询，只拿新结果。任务半小时后丢掉，后端重启就没了。
 
 ### 提交归档与统计（`QuestionSubmitServiceImpl` + `QuestionSubmitMapper.xml`）
 
@@ -213,7 +213,7 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 - **`map-underscore-to-camel-case: false`**：实体字段名必须与数据库列名完全一致（如 `userAccount`）。
 - **逻辑删除**：全局 `isDelete` 字段（MyBatis-Plus 全局配置）。
 - **状态与结果分离**：提交状态 `SUCCEED` 表示判题流程完成，不代表 Accepted；最终结果、首个错误用例或沙箱诊断在 `judgeInfo.message`，可能是多行文本。
-- **判题并发**：`updateStatusIfCurrent` 用单条条件 SQL 保证 `WAITING → RUNNING → SUCCEED|FAILED`；并发上限由 `JudgeTaskDispatcher` 的许可数控制，没有分布式锁。修改并发、重试或失败处理时，必须测试重复执行和终态。
+- **判题并发**：`claimWaitingSubmission`、`requeueRunningSubmission`、`updateStatusIfCurrent` 都是单条条件 SQL，保证 `WAITING → RUNNING → SUCCEED|FAILED`（或沙箱出错时 `RUNNING → WAITING`）；并发上限由 `SandboxSlots` 的名额控制，没有分布式锁。修改并发、重试或失败处理时，必须测试重复执行和终态。
 
 ## 配置（`src/main/resources/`）
 

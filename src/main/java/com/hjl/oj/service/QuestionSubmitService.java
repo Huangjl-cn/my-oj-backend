@@ -136,9 +136,20 @@ public interface QuestionSubmitService extends IService<QuestionSubmit> {
     QuestionSubmit getNextWaitingSubmission();
 
     /**
-     * 将 RUNNING 且 updateTime 早于阈值的提交重置回 WAITING（判题进程中断遗留的卡死记录），返回是否有更新。
+     * 领取一条待判题的提交：WAITING → RUNNING，派发次数加一（一条条件 SQL，多个线程、实例抢同一条只有一个成功）
      */
-    boolean resetStaleRunningSubmissions(Date staleThreshold);
+    boolean claimWaitingSubmission(long questionSubmitId);
+
+    /**
+     * 沙箱没给出结果：RUNNING → WAITING，等沙箱恢复后再判（判题信息不动，还是 "{}"）
+     */
+    boolean requeueRunningSubmission(long questionSubmitId);
+
+    /**
+     * 判题卡死回收：RUNNING 且 updateTime 早于阈值的提交，派发次数还没到 maxAttempts 的重置回 WAITING，
+     * 到了的判为失败（写入 failedJudgeInfo）。返回 [重新排队的条数, 判失败的条数]。
+     */
+    int[] recoverStaleRunningSubmissions(Date staleThreshold, int maxAttempts, String failedJudgeInfo);
 
     /**
      * 获取提交的排队状态：待判题时返回前方排队人数与队列总长，
