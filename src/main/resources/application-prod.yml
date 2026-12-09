@@ -4,7 +4,8 @@
 spring:
   datasource:
     # my-oj-db 是 deploy/docker-compose.yml 中的数据库服务名
-    url: jdbc:mysql://my-oj-db:3306/oj_db?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+    # max_execution_time：这个应用发的 SELECT 最多跑 10 秒（毫秒），慢查询不会越积越多把连接占光；只作用于应用的连接，备份不受影响
+    url: jdbc:mysql://my-oj-db:3306/oj_db?useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false&sessionVariables=max_execution_time=10000
     # 应用专用账号，只授权 oj_db，不用 root（账号由 compose 的 MYSQL_USER 创建）
     username: oj_app
     password: ${MYSQL_PASSWORD}
@@ -13,6 +14,8 @@ spring:
       maximum-pool-size: 10
       minimum-idle: 5
       max-lifetime: 1800000
+      # 连接都在用时最多等 5 秒就报错（默认 30 秒）：数据库慢的时候请求不会一个个排着等、把线程占光
+      connection-timeout: 5000
   # 发验证码邮件：阿里云邮件推送的 SMTP（ECS 封了 25 端口，用 465 + SSL）。
   # 账号是在邮件推送控制台建的发信地址，密码是给它设的 SMTP 密码
   mail:
