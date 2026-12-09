@@ -87,6 +87,10 @@ judge:
     # 一个提交最多派几次：沙箱没给出结果时退回排队（并暂停派发一会儿）、判题卡死被回收都算一次，
     # 到了还没结果就判系统错误
     max-attempts: 3
+  # 提交的上限（单实例内存计数）：每人同时在排队或判题的最多几个、每分钟最多交几次
+  submit:
+    max-active: 2
+    per-minute: 10
 # AI 陪练（LangChain4j 调用 DeepSeek，费用走用户自己的 API Key；绑定类见 ai/config/AiProperties）
 # ai.mode 与加密主密钥 ai.key-encryption-key 按环境在 profile 文件中配置
 ai:

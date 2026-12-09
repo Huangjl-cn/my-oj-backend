@@ -1,6 +1,7 @@
 package com.hjl.oj.model.dto.question;
 
 import lombok.Data;
+import lombok.ToString;
 
 import java.io.Serial;
 import java.io.Serializable;
@@ -46,6 +47,7 @@ public class QuestionAddRequest implements Serializable {
     /**
      * 判题用例，按顺序；改了输入参数定义或输出类型时必须一起传
      */
+    @ToString.Exclude
     private List<QuestionJudgeCaseSaveRequest> judgeCases;
 
     /**

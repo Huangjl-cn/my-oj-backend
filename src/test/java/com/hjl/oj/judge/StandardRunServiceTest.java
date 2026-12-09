@@ -160,6 +160,31 @@ class StandardRunServiceTest {
     }
 
     @Test
+    void oneUnfinishedTaskPerUserAndAFewSiteWide() throws Exception {
+        // 判题占着唯一的名额，任务都跑不完
+        assertTrue(slots.tryAcquire());
+        List<StandardRunRequest.StandardRunCase> one = List.of(runCase("a", "5", null));
+        String first = service.start(request("generate", "INTEGER", one), user);
+
+        BusinessException busy = assertThrows(BusinessException.class,
+                () -> service.start(request("generate", "INTEGER", one), user));
+        assertEquals("你还有一个标程运行没跑完，等它跑完再来", busy.getMessage());
+
+        List<String> others = new ArrayList<>();
+        for (long id = 2; id <= StandardRunService.MAX_PENDING_TASKS; id++) {
+            others.add(service.start(request("generate", "INTEGER", one), user(id)));
+        }
+        BusinessException full = assertThrows(BusinessException.class,
+                () -> service.start(request("generate", "INTEGER", one), user(99L)));
+        assertEquals("标程运行排队的人太多，稍后再试", full.getMessage());
+
+        slots.release();
+        assertEquals("done", await(first).getStatus());
+        // 跑完了就能再来
+        assertEquals("done", await(service.start(request("generate", "INTEGER", one), user)).getStatus());
+    }
+
+    @Test
     void badRequestsAndOtherUsersTasksAreRejected() throws Exception {
         assertThrows(BusinessException.class,
                 () -> service.start(request("generate", "INTEGER", List.of(runCase("a", "x", null))), user));

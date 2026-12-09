@@ -23,6 +23,7 @@ public enum ErrorCode {
     AI_RATE_LIMITED(42901, "AI 服务请求太频繁，请稍后再试"),
     CHAT_RATE_LIMITED(42910, "发得太快了，歇一会儿再发"),
     ACCOUNT_RATE_LIMITED(42920, "操作太频繁，稍后再试"),
+    SUBMIT_RATE_LIMITED(42930, "提交太频繁，稍后再试"),
     CHALLENGE_REQUIRED(42800, "请先完成验证"),
     SYSTEM_ERROR(50000, "系统内部异常"),
     OPERATION_ERROR(50001, "操作失败"),

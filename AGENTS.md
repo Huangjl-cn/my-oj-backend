@@ -4,7 +4,7 @@
 
 ## 项目概述
 
-在线判题系统（Online Judge）后端。技术栈：**Spring Boot 3.5 + Java 21 + MyBatis-Plus 3.5**（spring-boot3 starter + mybatis-plus-jsqlparser 分页插件）+ Hutool + Knife4j（OpenAPI 3 + Jakarta）。没有 Spring Security，鉴权用自定义 session + AOP 切面；不依赖 Redis。
+在线判题系统（Online Judge）后端。技术栈：**Spring Boot 3.5 + Java 21 + MyBatis-Plus 3.5**（spring-boot3 starter + mybatis-plus-jsqlparser 分页插件，每页最多 100 条兜底，见 `MyBatisPlusConfig`）+ Hutool + Knife4j（OpenAPI 3 + Jakarta）。没有 Spring Security，鉴权用自定义 session + AOP 切面；不依赖 Redis。
 
 用户代码在独立的代码沙箱 [my-oj-sandbox](https://github.com/Huangjl-cn/my-oj-sandbox) 中执行，接口约定见 `docs/sandbox-contract.md`。**不要在本后端里运行用户提交的代码。**
 
@@ -33,7 +33,7 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 
 ### 判题模块（`judge/`）
 
-1. **提交即入队 + 有界调度**：`QuestionSubmitServiceImpl.doQuestionSubmit` 校验语言和题目，写入 WAITING 记录后直接返回提交 ID——`question_submit` 表就是队列（WAITING 按 id 升序即提交顺序，雪花 id 单调递增），事务提交后发 `SubmissionQueuedEvent`。`judge/queue/JudgeTaskDispatcher` 在自己的线程里派发：收到新提交、有名额空出来时立刻派，另外每 `judge.queue.poll-interval-ms`（默认 1s）兜底查一次（多实例、通知丢了、重启后遗留的 WAITING）。派发时在调度线程里领取（`claimWaitingSubmission`：`WAITING → RUNNING`、`judgeAttempts + 1`，一条条件 SQL），再交给判题线程，同一条不会派两次。同时在用沙箱的名额由 `SandboxSlots`（`judge.queue.concurrency`，默认 2，和标程运行共用，公平信号量）控制：沙箱和后端在同一台 2 核机器上，再多不会更快，还会让用户代码的墙钟时间变长、被误判超时。判题线程是固定数量的平台线程（`judgeExecutor`）：判题长时间阻塞在等沙箱的 HTTP 响应上，JDK 21 的 HttpURLConnection 里有 `synchronized`，虚拟线程会占住载体线程，把推送这些虚拟线程上的活卡住。轮询和排队计数依赖 `idx_status_id (status, id)` 索引。排队人数通过 `/question/question_submit/queue/status` 查询（`aheadCount` = 前方 WAITING 数，`queueLength` = 队列总长，与实际派发顺序一致；登录即可访问；Long 字段序列化为字符串）。
+1. **提交即入队 + 有界调度**：`QuestionSubmitServiceImpl.doQuestionSubmit` 校验语言和题目、检查上限（每人同时在排队或判题的最多 `judge.submit.max-active` 个、每分钟最多 `judge.submit.per-minute` 次，默认 2、10，超了 `SUBMIT_RATE_LIMITED` 42930），写入 WAITING 记录后直接返回提交 ID——`question_submit` 表就是队列（WAITING 按 id 升序即提交顺序，雪花 id 单调递增），事务提交后发 `SubmissionQueuedEvent`。`judge/queue/JudgeTaskDispatcher` 在自己的线程里派发：收到新提交、有名额空出来时立刻派，另外每 `judge.queue.poll-interval-ms`（默认 1s）兜底查一次（多实例、通知丢了、重启后遗留的 WAITING）。派发时在调度线程里领取（`claimWaitingSubmission`：`WAITING → RUNNING`、`judgeAttempts + 1`，一条条件 SQL），再交给判题线程，同一条不会派两次。同时在用沙箱的名额由 `SandboxSlots`（`judge.queue.concurrency`，默认 2，和标程运行共用，公平信号量）控制：沙箱和后端在同一台 2 核机器上，再多不会更快，还会让用户代码的墙钟时间变长、被误判超时。判题线程是固定数量的平台线程（`judgeExecutor`）：判题长时间阻塞在等沙箱的 HTTP 响应上，JDK 21 的 HttpURLConnection 里有 `synchronized`，虚拟线程会占住载体线程，把推送这些虚拟线程上的活卡住。轮询和排队计数依赖 `idx_status_id (status, id)` 索引。排队人数通过 `/question/question_submit/queue/status` 查询（`aheadCount` = 前方 WAITING 数，`queueLength` = 队列总长，与实际派发顺序一致；登录即可访问；Long 字段序列化为字符串）。
 2. **编排**：`JudgeServiceImpl.judgeClaimed` 判一个已经领取的提交，返回结局（`JudgeOutcome`），不抛异常：`runJudgePipeline` 调用沙箱、构建上下文、调用 `JudgeManager.applyStrategy` 并回写结果，成功时 `RUNNING → SUCCEED`。**沙箱没给出结果**（连不上、超时、HTTP 不是 200、响应读不懂、沙箱报系统错误，`RemoteCodeSandbox` 抛 `SandboxUnavailableException`）时提交退回排队（`REQUEUED`），调度器暂停派发 2 秒、之后先只派一个试试，还不行就 4、8……最多 60 秒；派满 `judge.queue.max-attempts`（默认 3）次还没结果的判系统错误（`GAVE_UP`）。后端自己出错（题目没了、没有用例、任何 `Throwable`，包括栈溢出）时 `RUNNING → FAILED`（`FAILED`，不暂停）。`processSubmission` 是「领取 + judgeClaimed」，领取失败返回 `SKIPPED`。多实例部署时重复派发靠原子领取收敛，不会重复判题。
 3. **崩溃恢复（at-least-once）**：启动后首轮派发自动续判遗留的 WAITING 记录；每 60s 把 RUNNING 超过 `judge.queue.stale-running-minutes`（默认 10 分钟，必须远大于判题最长耗时）的记录重置回 WAITING 重判；派满次数的判系统错误，不再每隔几分钟重判一次（判它会把后端弄挂的提交也就最多挂这么几次）。派发次数存在 `question_submit.judgeAttempts`（`V19__judge_attempts.sql`）。
 4. **沙箱**（工厂 + 代理模式）：`CodeSandboxFactory` 按 `codesandbox.type` 创建实现，`CodeSandboxProxy` 包一层，在 DEBUG 级别记录完整的请求和响应。两个实现：
@@ -48,7 +48,7 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 - **题面和题解**：各最多 2 万字（`QuestionServiceImpl.MAX_TEXT_LENGTH`）。两列是 `TEXT`（65535 字节），全是中文也存得下；题解会原样放进鸭鸭的系统提示词，再放宽要考虑上下文占用，超过 2.1 万中文字还得先把列改成 `MEDIUMTEXT`。
 - **上限**：一道题最多 200 个用例；单个输入 8MB，单个预期输出 1MB（沙箱每个用例的输出上限），全部加起来 16MB（每次判题都把全部输入发给沙箱）。nginx 的请求体上限要比 16MB 大。
 - **编辑页**：`/question/get` 的 `judgeCases` 里，2 万字符以内的内容带全文，更长的只带开头 200 个字符和字节数（SQL 里截，不读全文到后端）；全文用 `GET /question/judge-case/get` 单独取。
-- **标程**：题目表 `standardLanguage` / `standardCode`，只给作者和管理员看（`QuestionVO` 不带）。`POST /question/judge-case/standard-run` 用标程跑用例：`generate` 生成预期输出，`verify` 和已有的预期输出核对；用例可以是页面上还没保存的（带内容），已保存没改的只带 `id`。任务在内存里排队（单线程，同时只跑一个），每批交给沙箱前先占一个沙箱名额（`SandboxSlots`，和判题共用、先来先得），每批最多 5 个用例或 4MB 输入交给沙箱，某个用例出错就从下一个继续；页面用 `GET /question/judge-case/standard-run/get?from=` 轮询，只拿新结果。任务半小时后丢掉，后端重启就没了。
+- **标程**：题目表 `standardLanguage` / `standardCode`，只给作者和管理员看（`QuestionVO` 不带）。`POST /question/judge-case/standard-run` 用标程跑用例：`generate` 生成预期输出，`verify` 和已有的预期输出核对；用例可以是页面上还没保存的（带内容），已保存没改的只带 `id`。任务在内存里排队（单线程，同时只跑一个；每人同时只能有一个没跑完的，全站排着的最多 3 个，超了 42930），每批交给沙箱前先占一个沙箱名额（`SandboxSlots`，和判题共用、先来先得），每批最多 5 个用例或 4MB 输入交给沙箱，某个用例出错就从下一个继续；页面用 `GET /question/judge-case/standard-run/get?from=` 轮询，只拿新结果。任务半小时后丢掉，跑完、结果全给了页面 1 分钟后也丢掉（生成的预期输出可能有十几 MB），后端重启就没了。
 
 ### 提交归档与统计（`QuestionSubmitServiceImpl` + `QuestionSubmitMapper.xml`）
 
@@ -201,13 +201,13 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 
 ### 鉴权
 
-- 登录态存在 session：`UserService.getLoginUser(request)` 读 session 属性 `user_login`（`UserConstant.USER_LOGIN_STATE`），登出即删除该属性；密码在别处改过的会话当作没登录（见「账号」）。会话 Cookie 的路径是 `/`（`server.servlet.session.cookie.path`），不是默认的 `/api`：取 `/img/check/` 下的图片时浏览器也要带上它。
+- 登录态存在 session：`UserService.getLoginUser(request)` 读 session 属性 `user_login`（`UserConstant.USER_LOGIN_STATE`），只用 `getSession(false)` 读：没登录的请求不新建会话（不带 Cookie 的爬虫每个请求都建一个会话的话，一天几十万个）；登出时整个会话作废（`invalidate`）；密码在别处改过的会话当作没登录（见「账号」）。会话 Cookie 的路径是 `/`（`server.servlet.session.cookie.path`），不是默认的 `/api`：取 `/img/check/` 下的图片时浏览器也要带上它。
 - 接口权限：`@AuthCheck(mustRole = "admin")` 注解 + `AuthInterceptor` 切面校验。
 - 提交代码公开（产品决策"公开代码促进学习"）：`list/page`、`group/page`、`rank`、`get` 登录即可访问，提交的 `code` 对所有登录用户可见；`userAccount` 脱敏不返回（与 UserVO 一致）。
 
 ### 重要约定
 
-- **提交相关接口都在 `QuestionController`**：`/question/question_submit/do`、`list/page`、`group/page`、`rank`、`get`、`queue/status`、`my/list/page`、`my/get`、`case`（没通过时出错用例的全文；判题信息记下 `caseIndex` / `caseId` / `caseHash`，用 `QuestionJudgeCaseService.fingerprint` 判断提交之后用例改过没有，前端对接见 `docs/frontend/my-submissions.md`）。
+- **提交相关接口都在 `QuestionController`**：`/question/question_submit/do`、`list/page`（每页最多 50 条）、`group/page`、`rank`、`get`、`queue/status`、`my/list/page`、`my/get`、`case`（没通过时出错用例的全文，一个最大 8MB：每人每分钟 20 次、全站同时 2 个；判题信息记下 `caseIndex` / `caseId` / `caseHash`，用 `QuestionJudgeCaseService.fingerprint` 判断提交之后用例改过没有，前端对接见 `docs/frontend/my-submissions.md`）。
 - **JSON 以文本存库**：`question.tags` / `judgeCase` / `judgeConfig` 和 `question_submit.judgeInfo` 是 text 列存 JSON 字符串；`judgeCase`（参数定义）和用例文本统一经 `JudgeCaseDataService` 校验和转换，其他字段沿用 Hutool `JSONUtil`。
 - **Long 精度**：`JsonConfig` 全局把 Long 序列化为字符串（防止前端 JS 精度丢失）。
 - **`map-underscore-to-camel-case: false`**：实体字段名必须与数据库列名完全一致（如 `userAccount`）。
@@ -240,7 +240,8 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 
 - 四空格缩进，沿用现有的 Spring 和 Lombok 写法；类名 PascalCase，方法和字段 camelCase，常量 UPPER_SNAKE_CASE。
 - 请求模型放在 `model/dto/<功能>`；接口返回统一用 `BaseResponse` / `ResultUtils`，错误抛 `BusinessException`。
-- **密码字段必须加 `@ToString.Exclude`**：`LogInterceptor` 会以 INFO 级别打印接口入参的 toString（见 `PasswordToStringTest`）。API Key、用户代码和对话内容同样排除（见 `SensitiveToStringTest`）。
+- **请求日志不打印参数**：`LogInterceptor` 每个请求结束时记一行（方法、路径、耗时、请求体字节数、IP），页面每秒轮询的接口（`QUIET_PATHS`）只在慢或出错时记，超过 2 秒的记 warn。参数里有代码、用例（一次最多 16MB）、聊天内容，以前全文打进日志。
+- **密码字段必须加 `@ToString.Exclude`**：请求对象难免被别处的日志打出来（见 `PasswordToStringTest`）。API Key、用户代码、对话内容、用例和标程同样排除（见 `SensitiveToStringTest`）。
 - 业务异常（4xxxx）记 warn 不打堆栈，系统错误（5xxxx）记 error。
 
 ## 安全与凭据

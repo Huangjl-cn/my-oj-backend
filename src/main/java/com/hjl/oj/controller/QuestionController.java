@@ -3,6 +3,7 @@ package com.hjl.oj.controller;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.hjl.oj.account.AttemptCounter;
 import com.hjl.oj.annotation.AuthCheck;
 import com.hjl.oj.common.BaseResponse;
 import com.hjl.oj.common.DeleteRequest;
@@ -39,7 +40,9 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.BeanUtils;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.Semaphore;
 import java.util.stream.Stream;
 
 /**
@@ -50,9 +53,21 @@ import java.util.stream.Stream;
 @Slf4j
 public class QuestionController {
 
+    /**
+     * 每人每分钟最多取几次出错用例的全文
+     */
+    private static final int CASE_DOWNLOADS_PER_MINUTE = 20;
+
+    /**
+     * 全站同时在取出错用例全文的请求数
+     */
+    private final Semaphore caseDownloads = new Semaphore(2);
 
     @Resource
     private QuestionService questionService;
+
+    @Resource
+    private AttemptCounter attemptCounter;
 
     @Resource
     private UserService userService;
@@ -511,13 +526,21 @@ public class QuestionController {
                                                                   HttpServletRequest request) {
         ThrowUtils.throwIf(id <= 0, ErrorCode.PARAMS_ERROR);
         User loginUser = userService.getLoginUser(request);
-        QuestionSubmit questionSubmit = questionSubmitService.getById(id);
-        ThrowUtils.throwIf(questionSubmit == null, ErrorCode.NOT_FOUND_ERROR);
-        questionService.getVisibleQuestion(questionSubmit.getQuestionId(), loginUser);
-        JudgeInfo judgeInfo = StringUtils.isBlank(questionSubmit.getJudgeInfo())
-                ? null : JSONUtil.toBean(questionSubmit.getJudgeInfo(), JudgeInfo.class);
-        return ResultUtils.success(questionJudgeCaseService.getSubmissionCase(questionSubmit.getQuestionId(),
-                judgeInfo));
+        // 一个用例最大 8MB 输入，读出来、转成响应要占几十 MB：每人每分钟有上限，全站同时只取两个
+        ThrowUtils.throwIf(!attemptCounter.tryAcquire("submit-case:" + loginUser.getId(), CASE_DOWNLOADS_PER_MINUTE,
+                Duration.ofMinutes(1)), ErrorCode.SUBMIT_RATE_LIMITED, "取得太频繁，歇一会儿再取");
+        ThrowUtils.throwIf(!caseDownloads.tryAcquire(), ErrorCode.SUBMIT_RATE_LIMITED, "取用例的人太多，稍后再试");
+        try {
+            QuestionSubmit questionSubmit = questionSubmitService.getById(id);
+            ThrowUtils.throwIf(questionSubmit == null, ErrorCode.NOT_FOUND_ERROR);
+            questionService.getVisibleQuestion(questionSubmit.getQuestionId(), loginUser);
+            JudgeInfo judgeInfo = StringUtils.isBlank(questionSubmit.getJudgeInfo())
+                    ? null : JSONUtil.toBean(questionSubmit.getJudgeInfo(), JudgeInfo.class);
+            return ResultUtils.success(questionJudgeCaseService.getSubmissionCase(questionSubmit.getQuestionId(),
+                    judgeInfo));
+        } finally {
+            caseDownloads.release();
+        }
     }
 
     /**

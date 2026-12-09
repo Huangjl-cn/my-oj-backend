@@ -46,7 +46,18 @@ GET /api/question/question_submit/my/get?id=提交ID
 GET /api/question/question_submit/case?id=提交ID
 ```
 
-登录即可，题目要看得到。`data`：`caseIndex`、`currentIndex`（现在是第几个）、`changed`（提交之后用例内容改过，下载的是现在的版本）、`input`、`expectedOutput`。用例删了返回 `40400`，`message` 为「这个用例已经删掉了」；这个功能之前的提交没有记下用例，也返回 `40400`。
+登录即可，题目要看得到。`data`：`caseIndex`、`currentIndex`（现在是第几个）、`changed`（提交之后用例内容改过，下载的是现在的版本）、`input`、`expectedOutput`。用例删了返回 `40400`，`message` 为「这个用例已经删掉了」；这个功能之前的提交没有记下用例，也返回 `40400`。一个用例最大有 8MB，所以每人每分钟最多取 20 次、全站同时只取两个，超了返回 `42930`（`message` 是「取得太频繁，歇一会儿再取」或「取用例的人太多，稍后再试」），提示用户稍后再点。
+
+## 提交的上限
+
+`POST /api/question/question_submit/do` 返回 `42930` 时不要重试，直接把 `message` 显示出来（现在的「提交失败，……」就行）：
+
+- 每人同时最多 2 个提交在排队或判题：「你还有 2 个提交在排队或判题，判完再交」；
+- 每人每分钟最多交 10 次：「一分钟内最多提交 10 次，歇一会儿再交」。
+
+`POST /api/question/question_submit/list/page`（全部提交）每页最多 50 条，超了返回 `40000`。
+
+沙箱出问题时（重启、出错）提交会退回排队，等沙箱好了自动接着判，页面看到的只是排队久了一点；同一个提交试了 3 次都没结果才判系统错误（`judgeInfo.message` 第一行 `System Error`，第二行是原因）。
 
 ## 前端交互
 

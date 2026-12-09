@@ -9,13 +9,16 @@ import com.hjl.oj.model.vo.LoginUserVO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Date;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -52,6 +55,32 @@ class UserServiceImplLoginStateTest {
         assertEquals(ErrorCode.NOT_LOGIN_ERROR.getCode(), e.getCode());
         assertNull(request.getSession().getAttribute(UserConstant.USER_LOGIN_STATE));
         assertNull(service.getLoginUserPermitNull(request));
+    }
+
+    @Test
+    void anonymousRequestsDoNotCreateASession() {
+        // 不带 Cookie 的爬虫每个请求都建一个会话的话，一天几十万个、占几百 MB
+        MockHttpServletRequest request = new MockHttpServletRequest();
+
+        BusinessException e = assertThrows(BusinessException.class, () -> service.getLoginUser(request));
+        assertEquals(ErrorCode.NOT_LOGIN_ERROR.getCode(), e.getCode());
+        assertNull(service.getLoginUserPermitNull(request));
+        assertFalse(service.isAdmin(request));
+        assertNull(request.getSession(false));
+    }
+
+    @Test
+    void logoutInvalidatesTheWholeSession() {
+        MockHttpServletRequest request = loggedIn(user("hash-1"));
+        MockHttpSession session = (MockHttpSession) request.getSession(false);
+
+        assertTrue(service.userLogout(request));
+
+        assertTrue(session.isInvalid());
+        // 没有会话时退出：说没登录，也不新建会话
+        MockHttpServletRequest anonymous = new MockHttpServletRequest();
+        assertThrows(BusinessException.class, () -> service.userLogout(anonymous));
+        assertNull(anonymous.getSession(false));
     }
 
     @Test

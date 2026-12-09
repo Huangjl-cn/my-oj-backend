@@ -71,6 +71,16 @@ public class StandardRunService {
 
     private static final long TASK_TTL_MILLIS = 30 * 60_000L;
 
+    /**
+     * 跑完、结果全给了页面以后再留多久（页面没收到可以重拉）
+     */
+    private static final long DELIVERED_TTL_MILLIS = 60_000L;
+
+    /**
+     * 全站同时排着（含正在跑的）最多几个任务：每个任务带着最多 16MB 的用例在内存里等
+     */
+    static final int MAX_PENDING_TASKS = 3;
+
     private static final int MAX_CODE_CHARS = 64 * 1024;
 
     private static final int MESSAGE_CHARS = 300;
@@ -173,10 +183,17 @@ public class StandardRunService {
         Long timeLimit = request.getJudgeConfig() == null || request.getJudgeConfig().getTimeLimit() == null
                 || request.getJudgeConfig().getTimeLimit() <= 0
                 ? null : judgeManager.sandboxTimeLimit(language, request.getJudgeConfig().getTimeLimit());
-        dropExpiredTasks();
         Task task = new Task(UUID.randomUUID().toString(), user.getId(), mode, language.getValue(), request.getCode(),
                 config.getOutputDefinition().getType(), timeLimit, cases);
-        tasks.put(task.id, task);
+        synchronized (tasks) {
+            dropExpiredTasks();
+            boolean userBusy = tasks.values().stream()
+                    .anyMatch(other -> other.userId.equals(user.getId()) && !other.finished());
+            ThrowUtils.throwIf(userBusy, ErrorCode.SUBMIT_RATE_LIMITED, "你还有一个标程运行没跑完，等它跑完再来");
+            long pending = tasks.values().stream().filter(other -> !other.finished()).count();
+            ThrowUtils.throwIf(pending >= MAX_PENDING_TASKS, ErrorCode.SUBMIT_RATE_LIMITED, "标程运行排队的人太多，稍后再试");
+            tasks.put(task.id, task);
+        }
         executor.execute(() -> run(task));
         return task.id;
     }
@@ -196,10 +213,15 @@ public class StandardRunService {
         vo.setMessage(task.message);
         vo.setTotal(task.total);
         vo.setMaxTime(task.maxTime);
+        boolean finished = task.finished();
         synchronized (task.results) {
             vo.setFinished(task.results.size());
             int start = Math.max(0, Math.min(from, task.results.size()));
             vo.setResults(new ArrayList<>(task.results.subList(start, task.results.size())));
+        }
+        if (finished && task.deliveredAt == 0L) {
+            // 跑完的结果全给了：再留一会儿给页面重拉，之后就丢掉（生成的预期输出可能有十几 MB）
+            task.deliveredAt = System.currentTimeMillis();
         }
         return vo;
     }
@@ -338,7 +360,8 @@ public class StandardRunService {
 
     private void dropExpiredTasks() {
         long now = System.currentTimeMillis();
-        tasks.values().removeIf(task -> now - task.createdAt > TASK_TTL_MILLIS);
+        tasks.values().removeIf(task -> now - task.createdAt > TASK_TTL_MILLIS
+                || task.deliveredAt > 0L && now - task.deliveredAt > DELIVERED_TTL_MILLIS);
     }
 
     @PreDestroy
@@ -370,6 +393,10 @@ public class StandardRunService {
         volatile String status = "waiting";
         volatile String message;
         volatile Long maxTime;
+        /**
+         * 跑完以后第一次把全部结果给页面的时间，0 表示还没有
+         */
+        volatile long deliveredAt;
 
         Task(String id, Long userId, String mode, String language, String code, String outputType, Long timeLimit,
              List<RunCase> cases) {
@@ -391,6 +418,10 @@ public class StandardRunService {
         void fail(String reason) {
             message = reason;
             status = "failed";
+        }
+
+        boolean finished() {
+            return "done".equals(status) || "failed".equals(status);
         }
     }
 }

@@ -2,11 +2,13 @@ package com.hjl.oj.service.impl;
 
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.json.JSONUtil;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
+import com.hjl.oj.account.AttemptCounter;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.companion.context.Verdict;
 import com.hjl.oj.companion.context.VerdictClassifier;
@@ -51,10 +53,12 @@ import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -86,6 +90,10 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
      * 归档排序字段：提交时间
      */
     private static final String SORT_FIELD_CREATE_TIME = "createTime";
+    /**
+     * 全部提交每页最多几条：每条带代码，页太大一次就要读出几 MB
+     */
+    private static final int MAX_ARCHIVE_PAGE_SIZE = 50;
     /**
      * 做题日历最少、最多统计多少天
      */
@@ -167,6 +175,18 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
     private UserService userService;
     @Resource
     private ApplicationEventPublisher eventPublisher;
+    @Resource
+    private AttemptCounter attemptCounter;
+    /**
+     * 每人同时最多几个提交在排队或判题：一个人连着点提交会占满队列，别人要等很久
+     */
+    @Value("${judge.submit.max-active:2}")
+    private int maxActiveSubmissions;
+    /**
+     * 每人每分钟最多提交几次（单实例内存计数）
+     */
+    @Value("${judge.submit.per-minute:10}")
+    private int submissionsPerMinute;
 
     /**
      * SUM 聚合在无匹配行时返回 null，对外统一为 0
@@ -190,6 +210,14 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
         // 题要存在、对当前用户可见（待审核、没通过的只有作者和管理员能提交）
         questionService.getVisibleQuestion(questionSubmitAddRequest.getQuestionId(), loginUser);
         long userId = loginUser.getId();
+        long active = this.count(new LambdaQueryWrapper<QuestionSubmit>()
+                .eq(QuestionSubmit::getUserId, userId)
+                .in(QuestionSubmit::getStatus, QuestionSubmitStatusEnum.WAITING.getValue(),
+                        QuestionSubmitStatusEnum.RUNNING.getValue()));
+        ThrowUtils.throwIf(active >= maxActiveSubmissions, ErrorCode.SUBMIT_RATE_LIMITED,
+                "你还有 " + active + " 个提交在排队或判题，判完再交");
+        ThrowUtils.throwIf(!attemptCounter.tryAcquire("submit:" + userId, submissionsPerMinute, Duration.ofMinutes(1)),
+                ErrorCode.SUBMIT_RATE_LIMITED, "一分钟内最多提交 " + submissionsPerMinute + " 次，歇一会儿再交");
         QuestionSubmit questionSubmit = new QuestionSubmit();
         questionSubmit.setUserId(userId);
         questionSubmit.setQuestionId(questionSubmitAddRequest.getQuestionId());
@@ -361,7 +389,8 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
     public Page<QuestionSubmitVO> getQuestionSubmitArchiveVOPage(QuestionSubmitArchiveQueryRequest archiveQueryRequest,
                                                                  User loginUser) {
         ThrowUtils.throwIf(archiveQueryRequest == null || archiveQueryRequest.getCurrent() <= 0
-                || archiveQueryRequest.getPageSize() <= 0, ErrorCode.PARAMS_ERROR);
+                || archiveQueryRequest.getPageSize() <= 0 || archiveQueryRequest.getPageSize() > MAX_ARCHIVE_PAGE_SIZE,
+                ErrorCode.PARAMS_ERROR);
         JudgeResultEnum judgeResult = resolveJudgeResult(archiveQueryRequest.getJudgeResult());
         String sortField = archiveQueryRequest.getSortField();
         ThrowUtils.throwIf(StringUtils.isNotBlank(sortField) && !ARCHIVE_SORT_FIELDS.contains(sortField),
