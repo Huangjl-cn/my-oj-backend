@@ -42,7 +42,7 @@ public abstract class AbstractJudgeStrategy implements JudgeStrategy {
 
         JudgeConfig judgeConfig = JSONUtil.toBean(
                 judgeContext.getQuestion().getJudgeConfig(), JudgeConfig.class);
-        if (memory > judgeConfig.getMemoryLimit() + additionalMemoryLimit()) {
+        if (memory > memoryLimitWithAllowance(judgeConfig.getMemoryLimit())) {
             result.setMessage(JudgeInfoMessageEnum.MEMORY_LIMIT_EXCEEDED.getValue());
             return result;
         }
@@ -77,6 +77,11 @@ public abstract class AbstractJudgeStrategy implements JudgeStrategy {
     @Override
     public final long timeLimitWithAllowance(long timeLimit) {
         return timeLimit + additionalTimeLimit();
+    }
+
+    @Override
+    public final long memoryLimitWithAllowance(long memoryLimit) {
+        return memoryLimit + additionalMemoryLimit();
     }
 
     /**

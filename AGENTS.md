@@ -4,7 +4,7 @@
 
 ## 项目概述
 
-在线判题系统（Online Judge）后端。技术栈：**Spring Boot 3.5 + Java 21 + MyBatis-Plus 3.5**（spring-boot3 starter + mybatis-plus-jsqlparser 分页插件）+ Hutool + Knife4j（OpenAPI 3 + Jakarta）。没有 Spring Security，鉴权用自定义 session + AOP 切面；不依赖 Redis。
+在线判题系统（Online Judge）后端。技术栈：**Spring Boot 3.5 + Java 21 + MyBatis-Plus 3.5**（spring-boot3 starter + mybatis-plus-jsqlparser 分页插件，每页最多 100 条兜底，见 `MyBatisPlusConfig`）+ Hutool + Knife4j（OpenAPI 3 + Jakarta）。没有 Spring Security，鉴权用自定义 session + AOP 切面；不依赖 Redis。
 
 用户代码在独立的代码沙箱 [my-oj-sandbox](https://github.com/Huangjl-cn/my-oj-sandbox) 中执行，接口约定见 `docs/sandbox-contract.md`。**不要在本后端里运行用户提交的代码。**
 
@@ -33,14 +33,14 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 
 ### 判题模块（`judge/`）
 
-1. **提交即入队 + 有界调度**：`QuestionSubmitServiceImpl.doQuestionSubmit` 校验语言和题目，写入 WAITING 记录后直接返回提交 ID，不做异步派发——`question_submit` 表就是队列（WAITING 按 id 升序即提交顺序，雪花 id 单调递增）。`judge/queue/JudgeTaskDispatcher` 每轮（`judge.queue.poll-interval-ms`，默认 1s）按 id 升序领取 WAITING 记录，用 `Semaphore`（`judge.queue.concurrency`，默认 4）限制同时进行的沙箱调用数（削峰填谷，保护沙箱侧容器内存），任务在专用的 Java 21 虚拟线程 `judgeExecutor` 上执行。轮询和排队计数依赖 `idx_status_id (status, id)` 索引。排队人数通过 `/question/question_submit/queue/status` 查询（`aheadCount` = 前方 WAITING 数，`queueLength` = 队列总长，与实际派发顺序一致；登录即可访问；Long 字段序列化为字符串）。
-2. **编排**：`JudgeServiceImpl.processSubmission` 用条件更新原子抢占 `WAITING → RUNNING`（抢占失败说明已被其他线程处理，属正常竞争，记 debug 后返回 null）；`runJudgePipeline` 调用沙箱、构建上下文、调用 `JudgeManager.applyStrategy` 并回写结果。成功时 `RUNNING → SUCCEED`，异常时尝试 `RUNNING → FAILED`。多实例部署时重复派发靠原子抢占收敛，不会重复判题。
-3. **崩溃恢复（at-least-once）**：启动后首轮轮询自动续判遗留的 WAITING 记录；每 60s 把 RUNNING 超过 `judge.queue.stale-running-minutes`（默认 10 分钟，必须远大于判题最长耗时）的记录重置回 WAITING 重判。
+1. **提交即入队 + 有界调度**：`QuestionSubmitServiceImpl.doQuestionSubmit` 校验语言和题目、检查上限（每人同时在排队或判题的最多 `judge.submit.max-active` 个、每分钟最多 `judge.submit.per-minute` 次，默认 2、10，超了 `SUBMIT_RATE_LIMITED` 42930），写入 WAITING 记录后直接返回提交 ID——`question_submit` 表就是队列（WAITING 按 id 升序即提交顺序，雪花 id 单调递增），事务提交后发 `SubmissionQueuedEvent`。`judge/queue/JudgeTaskDispatcher` 在自己的线程里派发：收到新提交、有名额空出来时立刻派，另外每 `judge.queue.poll-interval-ms`（默认 1s）兜底查一次（多实例、通知丢了、重启后遗留的 WAITING）。派发时在调度线程里领取（`claimWaitingSubmission`：`WAITING → RUNNING`、`judgeAttempts + 1`，一条条件 SQL），再交给判题线程，同一条不会派两次。同时在用沙箱的名额由 `SandboxSlots`（`judge.queue.concurrency`，默认 2，和标程运行共用，公平信号量）控制：沙箱和后端在同一台 2 核机器上，再多不会更快，还会让用户代码的墙钟时间变长、被误判超时。判题线程是固定数量的平台线程（`judgeExecutor`）：判题长时间阻塞在等沙箱的 HTTP 响应上，JDK 21 的 HttpURLConnection 里有 `synchronized`，虚拟线程会占住载体线程，把推送这些虚拟线程上的活卡住。轮询和排队计数依赖 `idx_status_id (status, id)` 索引。排队人数通过 `/question/question_submit/queue/status` 查询（`aheadCount` = 前方 WAITING 数，`queueLength` = 队列总长，与实际派发顺序一致；登录即可访问；Long 字段序列化为字符串）。
+2. **编排**：`JudgeServiceImpl.judgeClaimed` 判一个已经领取的提交，返回结局（`JudgeOutcome`），不抛异常：`runJudgePipeline` 调用沙箱、构建上下文、调用 `JudgeManager.applyStrategy` 并回写结果，成功时 `RUNNING → SUCCEED`。**沙箱没给出结果**（连不上、超时、HTTP 不是 200、响应读不懂、沙箱报系统错误，`RemoteCodeSandbox` 抛 `SandboxUnavailableException`）时提交退回排队（`REQUEUED`；退回之前先发 `SandboxFailedEvent` 让调度器马上暂停，免得这中间空出来的名额又把它领走），调度器暂停派发 2 秒，之后先探活（`JudgeService.sandboxAvailable` → 沙箱的 `/health`），不通就每 2 秒再探、不领取提交（以前直接拿排在最前面的提交去试，沙箱重启的几秒里同一个提交就被试满次数判了系统错误），通了再只派一个试试（出事之前就派出去的判题判成了不算沙箱恢复：503 这类故障只拒新请求），还不行就 4、8……最多 60 秒；派满 `judge.queue.max-attempts`（默认 3）次还没结果的判系统错误（`GAVE_UP`）。后端自己出错（题目没了、没有用例、任何 `Throwable`，包括栈溢出）时 `RUNNING → FAILED`（`FAILED`，不暂停）。`processSubmission` 是「领取 + judgeClaimed」，领取失败返回 `SKIPPED`。多实例部署时重复派发靠原子领取收敛，不会重复判题。
+3. **崩溃恢复（at-least-once）**：启动后首轮派发自动续判遗留的 WAITING 记录；每 60s 把 RUNNING 超过 `judge.queue.stale-running-minutes`（默认 10 分钟，必须远大于判题最长耗时）的记录重置回 WAITING 重判；派满次数的判系统错误，不再每隔几分钟重判一次（判它会把后端弄挂的提交也就最多挂这么几次）。派发次数存在 `question_submit.judgeAttempts`（`V19__judge_attempts.sql`）。
 4. **沙箱**（工厂 + 代理模式）：`CodeSandboxFactory` 按 `codesandbox.type` 创建实现，`CodeSandboxProxy` 包一层，在 DEBUG 级别记录完整的请求和响应。两个实现：
    - `RemoteCodeSandbox`：调用真实沙箱的 `/executeCode`，所有语言走同一个接口；每个请求用 ECDSA 签名（`SandboxAuthSigner`，协议见 `docs/sandbox-auth/README.md`）；
    - `ExampleCodeSandbox`：本地模拟，不联网，判题结果是假的，只用于跑通流程。
-5. **策略**（策略模式 + 模板方法）：`AbstractJudgeStrategy.evaluate` 统一处理执行错误和资源限制（运行出错、超时、内存超限、输出超限时，在结论后写上沙箱停在第几个用例和它的输入，再接沙箱的诊断，格式和答案错误一样，大内容只给开头）；`JudgeManager` 用语言枚举注册表选择策略，再由共享的 `JudgeOutputComparator` 解析模板输出的 JSON 并按声明的类型比较。C++ 使用题目的基准限制，Go 额外 16 MB，Java 额外 64 MB / 2000 ms，Python 额外 32 MB / 2000 ms，JavaScript 额外 64 MB / 1000 ms（Node 空程序就要 50 MB 左右）。时间补偿也加在交给沙箱的 CPU 时间上限里（`JudgeStrategy.timeLimitWithAllowance`，判题请求的 `timeLimit`）。沙箱返回的时间是 CPU 时间、内存是常驻内存峰值。
-6. **用例**：题目的 `judgeCase` 只存输入参数定义和输出类型；用例在 `question_judge_case` 表，一行一个，存**原文**：`input` 就是程序的标准输入（一个参数一行，每个值写成 JSON，字符串带引号），`expectedOutput` 是一个 JSON 值。判题时 `input` 加上末尾换行原样交给沙箱，`expectedOutput` 读成 JSON 交给比较器；各语言的初始代码模板（`QuestionStarterCodeDefaults`）按行读（C++ 用沙箱镜像里的判题读写库 `oj::read` / `oj::write`，不再 include nlohmann/json）。链表 `LINKED_LIST`、二叉树 `BINARY_TREE` 在用例里和 LeetCode 一样写成数组（二叉树按层序、空位写 `null`），各语言用沙箱镜像里判题读写库的 `ListNode` / `TreeNode` 和数组互相转换；校验规则见 `docs/frontend/judge-cases.md`，判题时二叉树去掉末尾的 `null` 再比。沙箱只把输入交给程序并返回 stdout，不理解 OJ 的值类型，也不接收预期答案。
+5. **策略**（策略模式 + 模板方法）：`AbstractJudgeStrategy.evaluate` 统一处理执行错误和资源限制（运行出错、超时、内存超限、输出超限时，在结论后写上沙箱停在第几个用例和它的输入，再接沙箱的诊断，格式和答案错误一样，大内容只给开头）；`JudgeManager` 用语言枚举注册表选择策略，再由共享的 `JudgeOutputComparator` 解析模板输出的 JSON 并按声明的类型比较。C++ 使用题目的基准限制，Go 额外 16 MB，Java 额外 64 MB / 2000 ms，Python 额外 32 MB / 2000 ms，JavaScript 额外 64 MB / 1000 ms（Node 空程序就要 50 MB 左右）。时间补偿也加在交给沙箱的 CPU 时间上限里（`JudgeStrategy.timeLimitWithAllowance`，判题请求的 `timeLimit`）；内存补偿加在用户代码容器的内存上限里（`JudgeManager.sandboxMemoryLimit`，判题请求的 `memoryLimit`，KB，夹在 64MB 到 256MB 之间：两个判题容器一起吃满也不能把同一台机器上的 MySQL、后端挤掉），判内存超限仍按沙箱测到的峰值。沙箱返回的时间是 CPU 时间、内存是常驻内存峰值。
+6. **用例**：题目的 `judgeCase` 只存输入参数定义和输出类型；用例在 `question_judge_case` 表，一行一个，存**原文**：`input` 就是程序的标准输入（一个参数一行，每个值写成 JSON，字符串带引号），`expectedOutput` 是一个 JSON 值。判题时 `input` 加上末尾换行原样交给沙箱（`RemoteCodeSandbox` 用 Jackson 直接写成 UTF-8 字节再签名、发送，不先拼成字符串），`expectedOutput` 在比较到这个用例时才读成 JSON（`JudgeTestCase.expectedOutput()`，200 个用例、每个 1MB 时一开始全部解析要占几百 MB）；各语言的初始代码模板（`QuestionStarterCodeDefaults`）按行读（C++ 用沙箱镜像里的判题读写库 `oj::read` / `oj::write`，不再 include nlohmann/json）。链表 `LINKED_LIST`、二叉树 `BINARY_TREE` 在用例里和 LeetCode 一样写成数组（二叉树按层序、空位写 `null`），各语言用沙箱镜像里判题读写库的 `ListNode` / `TreeNode` 和数组互相转换；校验规则见 `docs/frontend/judge-cases.md`，判题时二叉树去掉末尾的 `null` 再比。沙箱只把输入交给程序并返回 stdout，不理解 OJ 的值类型，也不接收预期答案。
 
 ### 出题：用例和标程（`QuestionJudgeCaseServiceImpl`、`StandardRunService`，前端对接见 `docs/frontend/judge-cases.md`）
 
@@ -48,7 +48,7 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 - **题面和题解**：各最多 2 万字（`QuestionServiceImpl.MAX_TEXT_LENGTH`）。两列是 `TEXT`（65535 字节），全是中文也存得下；题解会原样放进鸭鸭的系统提示词，再放宽要考虑上下文占用，超过 2.1 万中文字还得先把列改成 `MEDIUMTEXT`。
 - **上限**：一道题最多 200 个用例；单个输入 8MB，单个预期输出 1MB（沙箱每个用例的输出上限），全部加起来 16MB（每次判题都把全部输入发给沙箱）。nginx 的请求体上限要比 16MB 大。
 - **编辑页**：`/question/get` 的 `judgeCases` 里，2 万字符以内的内容带全文，更长的只带开头 200 个字符和字节数（SQL 里截，不读全文到后端）；全文用 `GET /question/judge-case/get` 单独取。
-- **标程**：题目表 `standardLanguage` / `standardCode`，只给作者和管理员看（`QuestionVO` 不带）。`POST /question/judge-case/standard-run` 用标程跑用例：`generate` 生成预期输出，`verify` 和已有的预期输出核对；用例可以是页面上还没保存的（带内容），已保存没改的只带 `id`。任务在内存里排队（单线程，同时只跑一个，不和判题抢沙箱），每批最多 5 个用例或 4MB 输入交给沙箱，某个用例出错就从下一个继续；页面用 `GET /question/judge-case/standard-run/get?from=` 轮询，只拿新结果。任务半小时后丢掉，后端重启就没了。
+- **标程**：题目表 `standardLanguage` / `standardCode`，只给作者和管理员看（`QuestionVO` 不带）。`POST /question/judge-case/standard-run` 用标程跑用例：`generate` 生成预期输出，`verify` 和已有的预期输出核对；用例可以是页面上还没保存的（带内容），已保存没改的只带 `id`。任务在内存里排队（单线程，同时只跑一个；每人同时只能有一个没跑完的，全站排着的最多 3 个，超了 42930），每批交给沙箱前先占一个沙箱名额（`SandboxSlots`，和判题共用、先来先得），每批最多 5 个用例或 4MB 输入交给沙箱，某个用例出错就从下一个继续；页面用 `GET /question/judge-case/standard-run/get?from=` 轮询，只拿新结果。任务半小时后丢掉，跑完、结果全给了页面 1 分钟后也丢掉（生成的预期输出可能有十几 MB），后端重启就没了。
 
 ### 提交归档与统计（`QuestionSubmitServiceImpl` + `QuestionSubmitMapper.xml`）
 
@@ -201,26 +201,26 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 
 ### 鉴权
 
-- 登录态存在 session：`UserService.getLoginUser(request)` 读 session 属性 `user_login`（`UserConstant.USER_LOGIN_STATE`），登出即删除该属性；密码在别处改过的会话当作没登录（见「账号」）。会话 Cookie 的路径是 `/`（`server.servlet.session.cookie.path`），不是默认的 `/api`：取 `/img/check/` 下的图片时浏览器也要带上它。
+- 登录态存在 session：`UserService.getLoginUser(request)` 读 session 属性 `user_login`（`UserConstant.USER_LOGIN_STATE`），只用 `getSession(false)` 读：没登录的请求不新建会话（不带 Cookie 的爬虫每个请求都建一个会话的话，一天几十万个）；登出时整个会话作废（`invalidate`）；密码在别处改过的会话当作没登录（见「账号」）。会话 Cookie 的路径是 `/`（`server.servlet.session.cookie.path`），不是默认的 `/api`：取 `/img/check/` 下的图片时浏览器也要带上它。
 - 接口权限：`@AuthCheck(mustRole = "admin")` 注解 + `AuthInterceptor` 切面校验。
 - 提交代码公开（产品决策"公开代码促进学习"）：`list/page`、`group/page`、`rank`、`get` 登录即可访问，提交的 `code` 对所有登录用户可见；`userAccount` 脱敏不返回（与 UserVO 一致）。
 
 ### 重要约定
 
-- **提交相关接口都在 `QuestionController`**：`/question/question_submit/do`、`list/page`、`group/page`、`rank`、`get`、`queue/status`、`my/list/page`、`my/get`、`case`（没通过时出错用例的全文；判题信息记下 `caseIndex` / `caseId` / `caseHash`，用 `QuestionJudgeCaseService.fingerprint` 判断提交之后用例改过没有，前端对接见 `docs/frontend/my-submissions.md`）。
+- **提交相关接口都在 `QuestionController`**：`/question/question_submit/do`、`list/page`（每页最多 50 条）、`group/page`、`rank`、`get`、`queue/status`、`my/list/page`、`my/get`、`case`（没通过时出错用例的全文，一个最大 8MB：每人每分钟 20 次、全站同时 2 个；判题信息记下 `caseIndex` / `caseId` / `caseHash`，用 `QuestionJudgeCaseService.fingerprint` 判断提交之后用例改过没有，前端对接见 `docs/frontend/my-submissions.md`）。
 - **JSON 以文本存库**：`question.tags` / `judgeCase` / `judgeConfig` 和 `question_submit.judgeInfo` 是 text 列存 JSON 字符串；`judgeCase`（参数定义）和用例文本统一经 `JudgeCaseDataService` 校验和转换，其他字段沿用 Hutool `JSONUtil`。
 - **Long 精度**：`JsonConfig` 全局把 Long 序列化为字符串（防止前端 JS 精度丢失）。
 - **`map-underscore-to-camel-case: false`**：实体字段名必须与数据库列名完全一致（如 `userAccount`）。
 - **逻辑删除**：全局 `isDelete` 字段（MyBatis-Plus 全局配置）。
 - **状态与结果分离**：提交状态 `SUCCEED` 表示判题流程完成，不代表 Accepted；最终结果、首个错误用例或沙箱诊断在 `judgeInfo.message`，可能是多行文本。
-- **判题并发**：`updateStatusIfCurrent` 用单条条件 SQL 保证 `WAITING → RUNNING → SUCCEED|FAILED`；并发上限由 `JudgeTaskDispatcher` 的许可数控制，没有分布式锁。修改并发、重试或失败处理时，必须测试重复执行和终态。
+- **判题并发**：`claimWaitingSubmission`、`requeueRunningSubmission`、`updateStatusIfCurrent` 都是单条条件 SQL，保证 `WAITING → RUNNING → SUCCEED|FAILED`（或沙箱出错时 `RUNNING → WAITING`）；并发上限由 `SandboxSlots` 的名额控制，没有分布式锁。修改并发、重试或失败处理时，必须测试重复执行和终态。
 
 ## 配置（`src/main/resources/`）
 
 公共项在 `application.yml`，环境差异在 profile 文件中覆盖。**`application.yml` 不设默认 profile**：`mvn spring-boot:run` 由 pom 自动激活 dev，IDE 运行需加 `-Dspring.profiles.active=dev`，Docker 镜像固定 `SPRING_PROFILES_ACTIVE=prod`。不指定 profile 时应用因缺少数据库配置而启动失败，不会退回开发配置。
 
 - `application-dev.yml`：写全开发默认值，clone 即可运行。监听 127.0.0.1:8102（`SERVER_ADDRESS` 可覆盖）；MySQL `localhost:3306/oj_db`，root / oj_dev（`MYSQL_URL` / `MYSQL_USERNAME` / `MYSQL_PASSWORD` 可覆盖）；SQL 日志和 Knife4j 打开；沙箱默认 `example`，联调真实沙箱设 `CODESANDBOX_TYPE=remote` 和 `CODESANDBOX_URL`（默认 `http://localhost:8100`）。内置**开发专用**签名密钥对（key-id `sandbox-key-dev-2026`，与沙箱 dev 公钥配对；私钥已公开，生产沙箱不信任）。本机差异用环境变量或项目根目录的 `config/application-dev.yml`（已 gitignore）覆盖，不要改仓库里的文件。
-- `application-prod.yml`：生产配置的唯一来源。端口 8101，数据库 `my-oj-db:3306/oj_db`，账号 `oj_app`；SQL 日志和接口文档关闭，session 24 小时，HikariCP 池 10，响应压缩开。密码、沙箱地址、签名密钥、OSS 的 AccessKey 和发信账号从环境变量读取（`MYSQL_PASSWORD`、`CODESANDBOX_URL`、`CODESANDBOX_AUTH_KEY_ID`、`CODESANDBOX_AUTH_PRIVATE_KEY`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`MAIL_USERNAME`、`MAIL_PASSWORD`），缺失时启动失败。验证码邮件走阿里云邮件推送的 SMTP（`spring.mail.*`，`account.mail.mode=smtp`）。图片存 OSS（`image.storage=oss`，Bucket `myoj-img`，北京内网地址）。
+- `application-prod.yml`：生产配置的唯一来源。端口 8101，数据库 `my-oj-db:3306/oj_db`，账号 `oj_app`；SQL 日志和接口文档关闭，session 24 小时，HikariCP 池 10（等连接最多 5 秒）、SELECT 最多 10 秒，响应压缩开。密码、沙箱地址、签名密钥、OSS 的 AccessKey 和发信账号从环境变量读取（`MYSQL_PASSWORD`、`CODESANDBOX_URL`、`CODESANDBOX_AUTH_KEY_ID`、`CODESANDBOX_AUTH_PRIVATE_KEY`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`MAIL_USERNAME`、`MAIL_PASSWORD`），缺失时启动失败。验证码邮件走阿里云邮件推送的 SMTP（`spring.mail.*`，`account.mail.mode=smtp`）。图片存 OSS（`image.storage=oss`，Bucket `myoj-img`，北京内网地址）。
 - `src/test/resources/application-test.yml`：叠加在 dev 之上，关闭判题调度器（`judge.queue.enabled=false`）和图片清理（`image.cleanup.enabled=false`）。
 - AI 配置（`ai.*`，绑定到 `AiProperties`，启动时由 `AiConfig` 校验）：公共部分在 `application.yml`（DeepSeek 地址、可选模型及上下文窗口、超时、陪练参数）；dev 的 `ai.mode` 默认 `mock`（模拟模型，不需要任何 Key，`AI_MODE=live` 切到真实模型），并内置**开发专用**的 Key 加密主密钥；prod 为 `live`，主密钥从 `AI_KEY_ENCRYPTION_KEY` 读取，缺失时启动失败。用户 Key 用 AES-GCM 加密存进 `user_ai_setting`，接口只返回后 4 位。
 
@@ -235,12 +235,14 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 - `CodeSandboxTest` 调用真实沙箱，默认跳过；需要时设 `RUN_SANDBOX_TESTS=true`，沙箱地址用 `CODESANDBOX_URL`。其他测试用 mock 或本机临时端口（参考 `RemoteCodeSandboxTest`）。
 - 测试类命名 `*Test`，方法名描述被测行为。
 - Mockito 由 surefire 以 `-javaagent` 加载（见 pom）。在 IDE 里直接运行测试报 MockMaker 初始化失败时，给 JVM 加同样的 `-javaagent:<mockito-core jar>`。
+- **压测**（`tools/loadtest/`，说明见里面的 README）：假沙箱 + 100 人同时提交并像页面一样轮询，记请求量、SQL 数、后端内存和判对判错；可以让假沙箱中途断开或返回 503。改判题调度、失败处理、限流、内存配置时前后各跑一次对比。
 
 ## 编码约定
 
 - 四空格缩进，沿用现有的 Spring 和 Lombok 写法；类名 PascalCase，方法和字段 camelCase，常量 UPPER_SNAKE_CASE。
 - 请求模型放在 `model/dto/<功能>`；接口返回统一用 `BaseResponse` / `ResultUtils`，错误抛 `BusinessException`。
-- **密码字段必须加 `@ToString.Exclude`**：`LogInterceptor` 会以 INFO 级别打印接口入参的 toString（见 `PasswordToStringTest`）。API Key、用户代码和对话内容同样排除（见 `SensitiveToStringTest`）。
+- **请求日志不打印参数**：`LogInterceptor` 每个请求结束时记一行（方法、路径、耗时、请求体字节数、IP），页面每秒轮询的接口（`QUIET_PATHS`）只在慢或出错时记，超过 2 秒的记 warn。参数里有代码、用例（一次最多 16MB）、聊天内容，以前全文打进日志。
+- **密码字段必须加 `@ToString.Exclude`**：请求对象难免被别处的日志打出来（见 `PasswordToStringTest`）。API Key、用户代码、对话内容、用例和标程同样排除（见 `SensitiveToStringTest`）。
 - 业务异常（4xxxx）记 warn 不打堆栈，系统错误（5xxxx）记 error。
 
 ## 安全与凭据
@@ -260,7 +262,10 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 - **`server/setup-server.sh`**：服务器一次性准备（建 `deploy` 账号、钥匙、版本目录，把正在运行的后端记为 `initial`），可重复执行，`--check` 只检查不改；`--backup` 更新 deploy.sh、装上数据库备份并马上备份一次（见下一条）；`--sandbox` 只更新 deploy.sh 并开通沙箱的自动部署（沙箱目录归部署账号组，sudo 规则在 `/etc/sudoers.d/my-oj-deploy-sandbox`），再给沙箱仓库生成一把自己的钥匙，authorized_keys 里限定为 `deploy.sh --only sandbox`，只能部署、回滚沙箱和看状态。
 - **数据库备份**（`server/backup.sh` + `server/oss_put.py`，说明和阿里云配置步骤见 `docs/backup.md`）：systemd `my-oj-backup.timer` 每天 3:30 前后以部署账号执行 `backup.sh run`：在数据库容器里 `mysqldump --single-transaction`（root 密码用容器自己的环境变量）→ gzip → 检查完整和结束标记 → `$MY_OJ_DIR/backups` 留 3 份 → 用只能写的 RAM 子账号传 OSS 备份桶的 `mysql/`（`oss_put.py` 只用 Python 标准库，V1 签名，不覆盖同名文件，核对 ETag），桶的生命周期 30 天删除。`.env` 的 `OSS_BACKUP_*` 只给备份用、不是部署必需。`verify` 恢复进临时库逐表核对，`restore <文件> --yes` 先另存现在的库再覆盖。测试钩子 `MY_OJ_DEPLOY_CONF`、`BACKUP_DB_EXEC` 只在不是 SSH 调用时生效；`.env` 里的 `OSS_BACKUP_SCHEME=http` / `OSS_BACKUP_CONNECT` 只给测试连假 OSS，线上不写。改了脚本跑 `bash deploy/server/tests/backup-test.sh`（假 mysqldump / mysql、假 OSS，不连任何真东西）。
 - `oj-backend/Dockerfile`：amazoncorretto:21-alpine，固定 `SPRING_PROFILES_ACTIVE=prod`，以非 root 用户运行。
-- `docker-compose.yml`：MySQL 8.4（宿主机 127.0.0.1:3307）+ 后端（127.0.0.1:8101，镜像固定 `my-oj-backend:current`，不写 build，healthcheck 打 `/api/actuator/health`）+ 前端 nginx（挂载 `oj-frontend/www`，nginx.conf 来自前端仓库）。只通过环境变量传值，变量模板见 `deploy/.env.example`。应用使用 `oj_app` 账号，root 只允许容器内登录；这两项只在首次初始化数据卷时生效。
+- `docker-compose.yml`：MySQL 8.4（宿主机 127.0.0.1:3307）+ 后端（127.0.0.1:8101，镜像固定 `my-oj-backend:current`，不写 build，healthcheck 打 `/api/actuator/health`）+ 前端 nginx（挂载 `oj-frontend/www`，nginx.conf 来自前端仓库）。
+  - **内存预算**（整台机器 1.6G 内存、2G 交换，和沙箱、用户代码容器共用）：后端堆 288M、元空间 128M 等都有上限，容器 600M（100 人同时交时实测堆最多 124M、元空间 87M）；MySQL 缓冲池 128M、最多 30 个连接，容器 512M；两个都是 `oom_score_adj: -500`，内存不够时内核先杀用户代码容器（沙箱把它们设成最先被杀）。后端堆用光直接退出（`ExitOnOutOfMemoryError`），容器自动重启。
+  - **MySQL 不写二进制日志**（`--skip-log-bin`）：没有从库，恢复靠每天的备份（见 `docs/backup.md`）。应用的连接里 SELECT 最多跑 10 秒（JDBC 的 `sessionVariables=max_execution_time`），连接池满时最多等 5 秒（`hikari.connection-timeout`）。
+  - 部署脚本只重建后端；数据库、nginx 的配置变化要在服务器上重建对应容器才生效（`docker compose up -d --no-deps my-oj-db`，数据库约 10～30 秒不可用）。只通过环境变量传值，变量模板见 `deploy/.env.example`。应用使用 `oj_app` 账号，root 只允许容器内登录；这两项只在首次初始化数据卷时生效。
 - 健康检查：actuator 只开放 `health`，不返回组件明细（`application.yml` 的 `management.*`，见 `ActuatorEndpointTest`）；nginx 对外屏蔽 `/api/actuator/`。
 - `docker-compose.dev.yml`：只用于本地开发的 MySQL，与生产无关。
 

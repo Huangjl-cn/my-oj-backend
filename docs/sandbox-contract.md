@@ -12,7 +12,7 @@
 | 请求体 | JSON，UTF-8 |
 | 鉴权 | 四个签名请求头，见 [沙箱调用鉴权](./sandbox-auth/README.md) |
 | 超时 | 连接超时是 `codesandbox.timeout`（毫秒）；读取超时是它再加上用例数 ×（单用例墙钟上限 + 1 秒），见下面的「资源限制」 |
-| 探活 | `GET /health`，不需要鉴权 |
+| 探活 | `GET /health`，不需要鉴权；进程能接请求就返回 200。判题因为沙箱出错暂停以后，后端用它看沙箱回来了没有（2 秒没回当作连不上，不通就每 2 秒再探），通了才接着派提交 |
 
 后端实现：`judge/codesandbox/impl/RemoteCodeSandbox`；沙箱实现：`controller/MainController` → `sandbox/dispatch/DockerCodeSandboxDispatcher`。
 
@@ -23,6 +23,7 @@
   "code": "用户提交的完整代码",
   "language": "java",
   "timeLimit": 3000,
+  "memoryLimit": 262144,
   "cases": [
     { "input": "[2,7,11,15]\n9\n" },
     { "input": "[3,2,4]\n6\n" }
@@ -33,6 +34,7 @@
 - `language`：`java`、`cpp`、`go`、`python`、`javascript`。两边各有一份语言枚举，增减语言时要同时修改。
 - `cases`：每个元素是一次程序运行，`input` 原样作为程序的标准输入。后端把用例表里存的输入原文（一个参数一行、每个值写成 JSON，字符串带引号转义，数组、矩阵是 JSON 数组）加上末尾换行放进来，各语言的初始代码模板（`QuestionStarterCodeDefaults`）按行读。出题时用标程生成预期输出也走这个接口。
 - `timeLimit`：每个用例的 CPU 时间上限，毫秒，已经加上语言补偿（`JudgeStrategy.timeLimitWithAllowance`）。不传时沙箱用 8000，最大 10000。
+- `memoryLimit`：用户代码容器的内存上限，KB：题目的内存限制加上语言补偿，夹在 64MB 到 256MB 之间（`JudgeManager.sandboxMemoryLimit`）。不传时沙箱用默认值 256MB，超过 256MB 按 256MB。判内存超限仍由后端按沙箱测到的峰值判；容器上限只是保护整台机器：沙箱和后端、MySQL 在同一台 1.6G 内存的机器上，两个判题容器一起吃满也不能把它们挤掉。
 - 旧字段 `cases[].args`（追加在运行命令后的参数）沙箱仍然接受，后端已不再发送。
 
 沙箱必须遵守：
@@ -75,7 +77,7 @@
 {"code":401,"message":"unauthorized: <原因>"}
 ```
 
-已知问题：后端目前不检查 HTTP 状态码，会把 401、5xx 的响应体当成执行结果解析，这时的判题结果不可信；排查时看两端日志。
+后端只把 HTTP 200、`status` 为 1～3 的响应当执行结果；401、5xx、连不上、超时、响应读不懂、`status = 4` 都算「沙箱没给出结果」（`SandboxUnavailableException`）：判题时提交退回排队、暂停派发一会儿再试，派满 `judge.queue.max-attempts` 次才判系统错误。所以沙箱重启、短暂出错时排队的提交只是等一会儿。
 
 ## 执行环境中的 JSON 库
 
@@ -93,6 +95,6 @@ C++ 读写库输出的格式和 nlohmann/json 一样，支持基本类型和由�
 
 ## 资源限制
 
-CPU 时间上限由请求的 `timeLimit` 决定；内存（512MB，用光时判内存超限）、进程数、编译超时（30 秒）、输出大小（每个用例 1MB）等由沙箱统一设定，具体数值见沙箱仓库。沙箱同一时间最多编译 2 份代码（直接 include nlohmann/json 的 C++ 代码单独编译），等编译名额最多 30 秒，等不到返回系统错误。
+CPU 时间上限由请求的 `timeLimit` 决定，内存上限由 `memoryLimit` 决定（默认 256MB，用光时判内存超限；沙箱还没支持这个字段时是固定的 512MB）；进程数、编译超时（30 秒）、输出大小（每个用例 1MB）等由沙箱统一设定，具体数值见沙箱仓库。沙箱同一时间最多编译 2 份代码（直接 include nlohmann/json 的 C++ 代码单独编译），等编译名额最多 30 秒，等不到返回系统错误。
 
 沙箱处理一次请求最长要「等编译名额 30 秒 + 编译超时 30 秒 + 用例数 ×（单用例墙钟上限 + 1 秒）」，墙钟上限是 CPU 时间上限的两倍加 1 秒。后端的读取超时按这个算（`RemoteCodeSandbox.readTimeoutMillis`）：和用例数无关的部分配在 `codesandbox.timeout`（70 秒，比 60 秒多出建删容器的余量），再按请求的用例数和时间上限加上后一项；但不超过判题卡死回收的时间（`judge.queue.stale-running-minutes` 减 1 分钟），否则同一个提交会被重新排队判两次。沙箱的这些数值改了，要一起改这里和 `readTimeoutMillis`。

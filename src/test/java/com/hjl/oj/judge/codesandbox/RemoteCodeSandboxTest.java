@@ -1,7 +1,5 @@
 package com.hjl.oj.judge.codesandbox;
 
-import com.hjl.oj.common.ErrorCode;
-import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.judge.codesandbox.auth.SandboxAuthSigner;
 import com.hjl.oj.judge.codesandbox.impl.RemoteCodeSandbox;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCaseRequest;
@@ -79,6 +77,10 @@ class RemoteCodeSandboxTest {
             // 用例的输入走标准输入，不再用命令行参数，也不用更早的 inputList
             assertFalse(requestBody.get().contains("\"args\""));
             assertFalse(requestBody.get().contains("inputList"));
+            // 请求体直接写成字节：要标明是 JSON；没设的字段（时间、内存上限）不写，沙箱用默认值
+            assertTrue(requestHeaders.get().getFirst("Content-Type").startsWith("application/json"));
+            assertFalse(requestBody.get().contains("null"));
+            assertFalse(requestBody.get().contains("memoryLimit"));
         } finally {
             server.stop(0);
             serverExecutor.close();
@@ -117,15 +119,103 @@ class RemoteCodeSandboxTest {
                     .cases(List.of())
                     .build();
 
-            BusinessException exception = assertThrows(
-                    BusinessException.class,
-                    () -> codeSandbox.executeCode(request));
-
-            assertEquals(ErrorCode.API_REQUEST_ERROR.getCode(), exception.getCode());
+            // 超时是沙箱这边的问题：判题会把提交退回排队，不当成判题结果
+            assertThrows(SandboxUnavailableException.class, () -> codeSandbox.executeCode(request));
         } finally {
             server.stop(0);
             serverExecutor.close();
         }
+    }
+
+    @Test
+    void executeCodeThrowsWhenSandboxAnswersWithAnHttpError() throws Exception {
+        // 以前把 503 的响应体当执行结果，判成「答案错误、没有输出」
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        ExecutorService serverExecutor = Executors.newVirtualThreadPerTaskExecutor();
+        server.setExecutor(serverExecutor);
+        server.createContext("/executeCode", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            byte[] response = "{\"code\":503,\"message\":\"busy\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(503, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            RemoteCodeSandbox codeSandbox = new RemoteCodeSandbox();
+            ReflectionTestUtils.setField(codeSandbox, "codesandboxUrl",
+                    "http://127.0.0.1:" + server.getAddress().getPort());
+            ReflectionTestUtils.setField(codeSandbox, "timeout", 2000);
+            ReflectionTestUtils.setField(codeSandbox, "sandboxAuthSigner", newTestSigner());
+            ExecuteCodeRequest request = ExecuteCodeRequest.builder()
+                    .code("class Main {}")
+                    .language(QuestionSubmitLanguageEnum.JAVA.getValue())
+                    .cases(List.of())
+                    .build();
+
+            SandboxUnavailableException exception = assertThrows(SandboxUnavailableException.class,
+                    () -> codeSandbox.executeCode(request));
+            assertTrue(exception.getMessage().contains("503"), exception.getMessage());
+        } finally {
+            server.stop(0);
+            serverExecutor.close();
+        }
+    }
+
+    @Test
+    void executeCodeThrowsWhenSandboxIsDown() throws Exception {
+        // 找一个没人监听的端口
+        int port;
+        try (java.net.ServerSocket socket = new java.net.ServerSocket(0)) {
+            port = socket.getLocalPort();
+        }
+        RemoteCodeSandbox codeSandbox = new RemoteCodeSandbox();
+        ReflectionTestUtils.setField(codeSandbox, "codesandboxUrl", "http://127.0.0.1:" + port);
+        ReflectionTestUtils.setField(codeSandbox, "timeout", 2000);
+        ReflectionTestUtils.setField(codeSandbox, "sandboxAuthSigner", newTestSigner());
+        ExecuteCodeRequest request = ExecuteCodeRequest.builder()
+                .code("class Main {}")
+                .language(QuestionSubmitLanguageEnum.JAVA.getValue())
+                .cases(List.of())
+                .build();
+
+        assertThrows(SandboxUnavailableException.class, () -> codeSandbox.executeCode(request));
+    }
+
+    @Test
+    void isAvailableAsksTheHealthEndpoint() throws Exception {
+        AtomicInteger healthStatus = new AtomicInteger(200);
+        AtomicInteger healthCalls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        ExecutorService serverExecutor = Executors.newVirtualThreadPerTaskExecutor();
+        server.setExecutor(serverExecutor);
+        server.createContext("/health", exchange -> {
+            healthCalls.incrementAndGet();
+            assertEquals("GET", exchange.getRequestMethod());
+            byte[] response = "ok".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(healthStatus.get(), response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        try {
+            RemoteCodeSandbox codeSandbox = new RemoteCodeSandbox();
+            ReflectionTestUtils.setField(codeSandbox, "codesandboxUrl", "http://127.0.0.1:" + port);
+
+            assertTrue(codeSandbox.isAvailable());
+            healthStatus.set(503);
+            assertFalse(codeSandbox.isAvailable());
+            assertEquals(2, healthCalls.get());
+        } finally {
+            server.stop(0);
+            serverExecutor.close();
+        }
+
+        // 停了（端口没人听）：连不上，不抛异常
+        RemoteCodeSandbox stopped = new RemoteCodeSandbox();
+        ReflectionTestUtils.setField(stopped, "codesandboxUrl", "http://127.0.0.1:" + port);
+        assertFalse(stopped.isAvailable());
     }
 
     @Test

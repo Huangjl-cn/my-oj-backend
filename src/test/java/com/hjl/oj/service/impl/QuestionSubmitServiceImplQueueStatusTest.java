@@ -24,11 +24,13 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Date;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -118,15 +120,21 @@ class QuestionSubmitServiceImplQueueStatusTest {
     }
 
     @Test
-    void resetStaleRunningSubmissionsDelegatesToUpdate() {
-        when(questionSubmitMapper.update(isNull(), any())).thenReturn(3);
+    void recoverStaleRunningSubmissionsFailsExhaustedOnesAndRequeuesTheRest() {
+        // 第一条更新：派满次数的判失败；第二条：其余的重新排队
+        when(questionSubmitMapper.update(isNull(), any())).thenReturn(1).thenReturn(3);
         Date staleThreshold = new Date(System.currentTimeMillis() - 600_000L);
 
-        boolean reset = questionSubmitService.resetStaleRunningSubmissions(staleThreshold);
+        int[] recovered = questionSubmitService.recoverStaleRunningSubmissions(staleThreshold, 3, "{\"message\":\"x\"}");
 
-        assertTrue(reset);
-        verify(questionSubmitMapper).update(isNull(), updateWrapperCaptor.capture());
-        assertTrue(updateWrapperCaptor.getValue().getSqlSet().contains("status="));
+        assertArrayEquals(new int[]{3, 1}, recovered);
+        verify(questionSubmitMapper, times(2)).update(isNull(), updateWrapperCaptor.capture());
+        String failSql = updateWrapperCaptor.getAllValues().get(0).getSqlSegment();
+        String requeueSql = updateWrapperCaptor.getAllValues().get(1).getSqlSegment();
+        // 单元测试里没有应用的 MyBatis 配置，列名会被转成下划线（judge_attempts），线上是 judgeAttempts
+        assertTrue(failSql.matches("(?s).*(judgeAttempts|judge_attempts) >=.*"), failSql);
+        assertTrue(updateWrapperCaptor.getAllValues().get(0).getSqlSet().matches("(?s).*(judgeInfo|judge_info)=.*"));
+        assertTrue(requeueSql.matches("(?s).*(judgeAttempts|judge_attempts) <.*"), requeueSql);
     }
 
     private QuestionSubmit waitingSubmit(long id) {

@@ -15,6 +15,7 @@ import com.hjl.oj.model.vo.UserVO;
 import com.hjl.oj.service.UserService;
 import com.hjl.oj.utils.SqlUtils;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpSession;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.BeanUtils;
@@ -40,8 +41,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
      */
     @Override
     public User getLoginUser(HttpServletRequest request) {
-        // 先判断是否已登录
-        Object userObj = request.getSession().getAttribute(USER_LOGIN_STATE);
+        // 先判断是否已登录（没有会话就是没登录，不新建：不带 Cookie 的爬虫每个请求都会建一个会话，一天几十万个）
+        Object userObj = sessionAttribute(request, USER_LOGIN_STATE);
         User currentUser = (User) userObj;
         if (currentUser == null || currentUser.getId() == null) {
             throw new BusinessException(ErrorCode.NOT_LOGIN_ERROR);
@@ -57,7 +58,10 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         }
         // 登录以后密码变了（本人在别处改了、找回了，或管理员重置了）：这个会话作废
         if (!Objects.equals(((User) userObj).getUserPassword(), currentUser.getUserPassword())) {
-            request.getSession().removeAttribute(USER_LOGIN_STATE);
+            HttpSession session = request.getSession(false);
+            if (session != null) {
+                session.removeAttribute(USER_LOGIN_STATE);
+            }
             throw new BusinessException(ErrorCode.NOT_LOGIN_ERROR);
         }
         return currentUser;
@@ -69,7 +73,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     @Override
     public boolean isAdmin(HttpServletRequest request) {
         // 仅管理员可查询
-        Object userObj = request.getSession().getAttribute(USER_LOGIN_STATE);
+        Object userObj = sessionAttribute(request, USER_LOGIN_STATE);
         User user = (User) userObj;
         return isAdmin(user);
     }
@@ -84,13 +88,21 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
      */
     @Override
     public boolean userLogout(HttpServletRequest request) {
-        if (request.getSession().getAttribute(USER_LOGIN_STATE) == null) {
+        HttpSession session = request.getSession(false);
+        if (session == null || session.getAttribute(USER_LOGIN_STATE) == null) {
             throw new BusinessException(ErrorCode.OPERATION_ERROR, "未登录");
         }
-        // 移除登录态
-        request.getSession().removeAttribute(USER_LOGIN_STATE);
-        request.getSession().removeAttribute(PREVIOUS_LOGIN);
+        // 整个会话作废（不只是去掉登录态），会话 id 也就没用了
+        session.invalidate();
         return true;
+    }
+
+    /**
+     * 读会话里的一个属性；没有会话时返回 null，不新建会话
+     */
+    private static Object sessionAttribute(HttpServletRequest request, String name) {
+        HttpSession session = request.getSession(false);
+        return session == null ? null : session.getAttribute(name);
     }
 
     @Override

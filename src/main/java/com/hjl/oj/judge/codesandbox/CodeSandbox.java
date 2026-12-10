@@ -15,4 +15,12 @@ public interface CodeSandbox {
      * @return 代码执行响应
      */
     ExecuteCodeResponse executeCode(ExecuteCodeRequest executeCodeRequest);
+
+    /**
+     * 探活：沙箱现在连不连得上。判题因为沙箱出错暂停以后，调度器先用它看沙箱回来了没有，
+     * 不拿排队的提交去试（试一次就用掉那个提交的一次派发机会）
+     */
+    default boolean isAvailable() {
+        return true;
+    }
 }

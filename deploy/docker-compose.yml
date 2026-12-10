@@ -15,14 +15,22 @@ services:
       # 应用专用账号，只授权 oj_db；账号名与 application-prod.yml 一致
       MYSQL_USER: oj_app
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请在 deploy/.env 中设置 MYSQL_PASSWORD}
+    # 内存预算（整台机器 1.6G，和后端、沙箱、用户代码容器共用，见 AGENTS.md「部署」）：
+    # 缓冲池 128M，连接最多 30 个（后端连接池 10 个，加备份、运维），常态约 360M（缓冲池 64M 时实测 297M）。
+    # 不写二进制日志：没有从库，按时间点恢复也不用（每天有备份，见 docs/backup.md），以前每次判题、聊天都多写一份。
+    # 这些改动只在重建数据库容器时生效：docker compose up -d --no-deps my-oj-db（约 10～30 秒不可用）
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
       - --performance-schema=OFF
-      - --innodb-buffer-pool-size=64M
+      - --innodb-buffer-pool-size=128M
       - --innodb-buffer-pool-instances=1
       - --table-open-cache=256
-      - --max-connections=50
+      - --max-connections=30
+      - --skip-log-bin
+    # 内存上限兜底；内存不够时内核先杀用户代码容器（沙箱把它们设成最先被杀），数据库和后端排在最后
+    mem_limit: 512m
+    oom_score_adj: -500
     ports:
       - "127.0.0.1:3307:3306"
     volumes:
@@ -50,7 +58,11 @@ services:
     restart: unless-stopped
     environment:
       TZ: Asia/Shanghai
-      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75.0 -Duser.timezone=Asia/Shanghai
+      # 内存预算：堆 288M（100 人同时交时实测最多用 124M），元空间（实测 87M）、代码缓存、直接内存各有上限，
+      # 加上线程和其他，进程不会超过容器的 600M。堆用光时直接退出（容器自动重启），不半死不活地卡着
+      JAVA_TOOL_OPTIONS: >-
+        -Xms128m -Xmx288m -XX:MaxMetaspaceSize=128m -XX:ReservedCodeCacheSize=48m -XX:MaxDirectMemorySize=32m
+        -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError -Duser.timezone=Asia/Shanghai
       # 应用配置只在 application-prod.yml（镜像固定 prod profile），这里只传它引用的环境变量，值来自 deploy/.env
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请在 deploy/.env 中设置 MYSQL_PASSWORD}
       CODESANDBOX_URL: ${CODESANDBOX_URL:?请在 deploy/.env 中设置 CODESANDBOX_URL}
@@ -61,6 +73,8 @@ services:
       OSS_ACCESS_KEY_SECRET: ${OSS_ACCESS_KEY_SECRET:?请在 deploy/.env 中设置 OSS_ACCESS_KEY_SECRET}
       MAIL_USERNAME: ${MAIL_USERNAME:?请在 deploy/.env 中设置 MAIL_USERNAME}
       MAIL_PASSWORD: ${MAIL_PASSWORD:?请在 deploy/.env 中设置 MAIL_PASSWORD}
+    mem_limit: 600m
+    oom_score_adj: -500
     ports:
       - "127.0.0.1:8101:8101"
     volumes:

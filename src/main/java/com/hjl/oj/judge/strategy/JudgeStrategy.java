@@ -20,4 +20,9 @@ public interface JudgeStrategy {
      * 题目时间限制加上这门语言的补偿（毫秒）：交给沙箱当 CPU 时间上限，判超时也按它
      */
     long timeLimitWithAllowance(long timeLimit);
+
+    /**
+     * 题目内存限制加上这门语言的补偿（KB）：判内存超限按它
+     */
+    long memoryLimitWithAllowance(long memoryLimit);
 }

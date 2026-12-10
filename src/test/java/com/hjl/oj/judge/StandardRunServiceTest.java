@@ -3,9 +3,11 @@ package com.hjl.oj.judge;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.judge.codesandbox.CodeSandbox;
+import com.hjl.oj.judge.codesandbox.SandboxUnavailableException;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCaseRequest;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCodeResponse;
 import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
+import com.hjl.oj.judge.queue.SandboxSlots;
 import com.hjl.oj.judge.strategy.comparator.JudgeOutputComparator;
 import com.hjl.oj.model.dto.question.JudgeCaseConfig;
 import com.hjl.oj.model.dto.question.JudgeParameterDefinition;
@@ -55,6 +57,8 @@ class StandardRunServiceTest {
 
     private StandardRunService service;
 
+    private SandboxSlots slots;
+
     @BeforeEach
     void setUp() {
         service = new StandardRunService() {
@@ -68,6 +72,8 @@ class StandardRunServiceTest {
         ReflectionTestUtils.setField(dataService, "objectMapper", objectMapper);
         ReflectionTestUtils.setField(service, "judgeCaseDataService", dataService);
         ReflectionTestUtils.setField(service, "outputComparator", new JudgeOutputComparator(objectMapper, dataService));
+        slots = new SandboxSlots(1);
+        ReflectionTestUtils.setField(service, "sandboxSlots", slots);
     }
 
     @AfterEach
@@ -123,6 +129,59 @@ class StandardRunServiceTest {
 
         assertEquals("failed", done.getStatus());
         assertEquals("编译错误：Main.java:1: error", done.getMessage());
+    }
+
+    @Test
+    void sandboxFailuresFailTheTaskWithAHint() throws Exception {
+        sandbox = request -> {
+            throw new SandboxUnavailableException("沙箱返回 HTTP 503");
+        };
+
+        StandardRunVO done = await(service.start(request("generate", "INTEGER", List.of(runCase("a", "5", null))), user));
+
+        assertEquals("failed", done.getStatus());
+        assertEquals("沙箱出错，稍后再试", done.getMessage());
+        assertEquals(1, slots.available(), "出错也要还名额");
+    }
+
+    @Test
+    void eachChunkWaitsForASandboxSlotSharedWithJudging() throws Exception {
+        // 判题占着唯一的名额：标程运行等着，不调沙箱
+        assertTrue(slots.tryAcquire());
+        String taskId = service.start(request("generate", "INTEGER", List.of(runCase("a", "5", null))), user);
+        Thread.sleep(200);
+        assertEquals(0, sandboxCalls.get());
+
+        slots.release();
+        StandardRunVO done = await(taskId);
+        assertEquals("done", done.getStatus());
+        assertEquals(1, sandboxCalls.get());
+        assertEquals(1, slots.available());
+    }
+
+    @Test
+    void oneUnfinishedTaskPerUserAndAFewSiteWide() throws Exception {
+        // 判题占着唯一的名额，任务都跑不完
+        assertTrue(slots.tryAcquire());
+        List<StandardRunRequest.StandardRunCase> one = List.of(runCase("a", "5", null));
+        String first = service.start(request("generate", "INTEGER", one), user);
+
+        BusinessException busy = assertThrows(BusinessException.class,
+                () -> service.start(request("generate", "INTEGER", one), user));
+        assertEquals("你还有一个标程运行没跑完，等它跑完再来", busy.getMessage());
+
+        List<String> others = new ArrayList<>();
+        for (long id = 2; id <= StandardRunService.MAX_PENDING_TASKS; id++) {
+            others.add(service.start(request("generate", "INTEGER", one), user(id)));
+        }
+        BusinessException full = assertThrows(BusinessException.class,
+                () -> service.start(request("generate", "INTEGER", one), user(99L)));
+        assertEquals("标程运行排队的人太多，稍后再试", full.getMessage());
+
+        slots.release();
+        assertEquals("done", await(first).getStatus());
+        // 跑完了就能再来
+        assertEquals("done", await(service.start(request("generate", "INTEGER", one), user)).getStatus());
     }
 
     @Test

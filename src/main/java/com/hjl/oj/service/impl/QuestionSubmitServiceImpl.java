@@ -2,11 +2,13 @@ package com.hjl.oj.service.impl;
 
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.json.JSONUtil;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
+import com.hjl.oj.account.AttemptCounter;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.companion.context.Verdict;
 import com.hjl.oj.companion.context.VerdictClassifier;
@@ -14,6 +16,7 @@ import com.hjl.oj.constant.CommonConstant;
 import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.exception.ThrowUtils;
 import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
+import com.hjl.oj.judge.queue.SubmissionQueuedEvent;
 import com.hjl.oj.mapper.QuestionSubmitMapper;
 import com.hjl.oj.model.dto.questionsubmit.*;
 import com.hjl.oj.model.dto.share.ShareStats;
@@ -50,9 +53,12 @@ import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -84,6 +90,10 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
      * 归档排序字段：提交时间
      */
     private static final String SORT_FIELD_CREATE_TIME = "createTime";
+    /**
+     * 全部提交每页最多几条：每条带代码，页太大一次就要读出几 MB
+     */
+    private static final int MAX_ARCHIVE_PAGE_SIZE = 50;
     /**
      * 做题日历最少、最多统计多少天
      */
@@ -163,6 +173,20 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
     private QuestionService questionService;
     @Resource
     private UserService userService;
+    @Resource
+    private ApplicationEventPublisher eventPublisher;
+    @Resource
+    private AttemptCounter attemptCounter;
+    /**
+     * 每人同时最多几个提交在排队或判题：一个人连着点提交会占满队列，别人要等很久
+     */
+    @Value("${judge.submit.max-active:2}")
+    private int maxActiveSubmissions;
+    /**
+     * 每人每分钟最多提交几次（单实例内存计数）
+     */
+    @Value("${judge.submit.per-minute:10}")
+    private int submissionsPerMinute;
 
     /**
      * SUM 聚合在无匹配行时返回 null，对外统一为 0
@@ -186,6 +210,14 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
         // 题要存在、对当前用户可见（待审核、没通过的只有作者和管理员能提交）
         questionService.getVisibleQuestion(questionSubmitAddRequest.getQuestionId(), loginUser);
         long userId = loginUser.getId();
+        long active = this.count(new LambdaQueryWrapper<QuestionSubmit>()
+                .eq(QuestionSubmit::getUserId, userId)
+                .in(QuestionSubmit::getStatus, QuestionSubmitStatusEnum.WAITING.getValue(),
+                        QuestionSubmitStatusEnum.RUNNING.getValue()));
+        ThrowUtils.throwIf(active >= maxActiveSubmissions, ErrorCode.SUBMIT_RATE_LIMITED,
+                "你还有 " + active + " 个提交在排队或判题，判完再交");
+        ThrowUtils.throwIf(!attemptCounter.tryAcquire("submit:" + userId, submissionsPerMinute, Duration.ofMinutes(1)),
+                ErrorCode.SUBMIT_RATE_LIMITED, "一分钟内最多提交 " + submissionsPerMinute + " 次，歇一会儿再交");
         QuestionSubmit questionSubmit = new QuestionSubmit();
         questionSubmit.setUserId(userId);
         questionSubmit.setQuestionId(questionSubmitAddRequest.getQuestionId());
@@ -198,7 +230,8 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
         if (!save) {
             throw new BusinessException(ErrorCode.SYSTEM_ERROR, "数据插入失败");
         }
-        // 提交记录即队列元素：落库后由 JudgeTaskDispatcher 轮询拾起判题，削峰填谷
+        // 提交记录即队列元素：事务提交后通知 JudgeTaskDispatcher 立刻派发（它也会定时轮询，通知丢了也不要紧）
+        eventPublisher.publishEvent(new SubmissionQueuedEvent(questionSubmit.getId()));
         return questionSubmit.getId();
     }
 
@@ -251,13 +284,40 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
     }
 
     @Override
-    public boolean resetStaleRunningSubmissions(Date staleThreshold) {
-        // 判题最长耗时受 codesandbox.timeout 约束，超时仍是 RUNNING 的记录只可能是进程中断遗留
+    public boolean claimWaitingSubmission(long questionSubmitId) {
         LambdaUpdateWrapper<QuestionSubmit> updateWrapper = new LambdaUpdateWrapper<>();
-        updateWrapper.eq(QuestionSubmit::getStatus, QuestionSubmitStatusEnum.RUNNING.getValue())
+        updateWrapper.eq(QuestionSubmit::getId, questionSubmitId)
+                .eq(QuestionSubmit::getStatus, QuestionSubmitStatusEnum.WAITING.getValue())
+                .eq(QuestionSubmit::getIsDelete, 0)
+                .set(QuestionSubmit::getStatus, QuestionSubmitStatusEnum.RUNNING.getValue())
+                .setSql("judgeAttempts = judgeAttempts + 1");
+        return this.update(updateWrapper);
+    }
+
+    @Override
+    public boolean requeueRunningSubmission(long questionSubmitId) {
+        return updateStatusIfCurrent(questionSubmitId, QuestionSubmitStatusEnum.RUNNING,
+                QuestionSubmitStatusEnum.WAITING, null);
+    }
+
+    @Override
+    public int[] recoverStaleRunningSubmissions(Date staleThreshold, int maxAttempts, String failedJudgeInfo) {
+        // 判题最长耗时受沙箱的读取超时约束（不超过卡死阈值减 1 分钟），超时仍是 RUNNING 的只可能是进程中断遗留，
+        // 或者判这个提交会把后端弄挂：派过 maxAttempts 次的不再重判，免得每隔几分钟挂一次
+        LambdaUpdateWrapper<QuestionSubmit> failWrapper = new LambdaUpdateWrapper<>();
+        failWrapper.eq(QuestionSubmit::getStatus, QuestionSubmitStatusEnum.RUNNING.getValue())
                 .lt(QuestionSubmit::getUpdateTime, staleThreshold)
+                .ge(QuestionSubmit::getJudgeAttempts, maxAttempts)
+                .set(QuestionSubmit::getStatus, QuestionSubmitStatusEnum.FAILED.getValue())
+                .set(QuestionSubmit::getJudgeInfo, failedJudgeInfo);
+        int failed = this.getBaseMapper().update(null, failWrapper);
+        LambdaUpdateWrapper<QuestionSubmit> requeueWrapper = new LambdaUpdateWrapper<>();
+        requeueWrapper.eq(QuestionSubmit::getStatus, QuestionSubmitStatusEnum.RUNNING.getValue())
+                .lt(QuestionSubmit::getUpdateTime, staleThreshold)
+                .lt(QuestionSubmit::getJudgeAttempts, maxAttempts)
                 .set(QuestionSubmit::getStatus, QuestionSubmitStatusEnum.WAITING.getValue());
-        return this.getBaseMapper().update(null, updateWrapper) > 0;
+        int requeued = this.getBaseMapper().update(null, requeueWrapper);
+        return new int[]{requeued, failed};
     }
 
     /**
@@ -329,7 +389,8 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
     public Page<QuestionSubmitVO> getQuestionSubmitArchiveVOPage(QuestionSubmitArchiveQueryRequest archiveQueryRequest,
                                                                  User loginUser) {
         ThrowUtils.throwIf(archiveQueryRequest == null || archiveQueryRequest.getCurrent() <= 0
-                || archiveQueryRequest.getPageSize() <= 0, ErrorCode.PARAMS_ERROR);
+                || archiveQueryRequest.getPageSize() <= 0 || archiveQueryRequest.getPageSize() > MAX_ARCHIVE_PAGE_SIZE,
+                ErrorCode.PARAMS_ERROR);
         JudgeResultEnum judgeResult = resolveJudgeResult(archiveQueryRequest.getJudgeResult());
         String sortField = archiveQueryRequest.getSortField();
         ThrowUtils.throwIf(StringUtils.isNotBlank(sortField) && !ARCHIVE_SORT_FIELDS.contains(sortField),

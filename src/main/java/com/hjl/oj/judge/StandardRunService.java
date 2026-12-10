@@ -8,9 +8,11 @@ import com.hjl.oj.exception.ThrowUtils;
 import com.hjl.oj.judge.codesandbox.CodeSandbox;
 import com.hjl.oj.judge.codesandbox.CodeSandboxFactory;
 import com.hjl.oj.judge.codesandbox.CodeSandboxProxy;
+import com.hjl.oj.judge.codesandbox.SandboxUnavailableException;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCaseRequest;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCodeRequest;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCodeResponse;
+import com.hjl.oj.judge.queue.SandboxSlots;
 import com.hjl.oj.judge.strategy.comparator.JudgeOutputComparator;
 import com.hjl.oj.model.dto.question.JudgeCaseConfig;
 import com.hjl.oj.model.dto.question.StandardRunRequest;
@@ -45,7 +47,8 @@ import java.util.concurrent.Executors;
 
 /**
  * 用标程跑用例：生成预期输出，或者和已有的预期输出核对。
- * <p>在后台跑，页面轮询进度。同一时间只跑一个任务（不和判题抢沙箱）；用例分批交给沙箱，每批编译一次，
+ * <p>在后台跑，页面轮询进度。同一时间只跑一个任务；每批用例交给沙箱前先占一个沙箱名额（{@link SandboxSlots}，
+ * 和判题共用，先来先得），所以标程运行不会让同时在用沙箱的数量超出上限。用例分批交给沙箱，每批编译一次，
  * 单次调用不会太长。任务放在内存里，半小时后丢掉。
  */
 @Service
@@ -67,6 +70,16 @@ public class StandardRunService {
     private static final long CHUNK_BYTES = 4L * 1024 * 1024;
 
     private static final long TASK_TTL_MILLIS = 30 * 60_000L;
+
+    /**
+     * 跑完、结果全给了页面以后再留多久（页面没收到可以重拉）
+     */
+    private static final long DELIVERED_TTL_MILLIS = 60_000L;
+
+    /**
+     * 全站同时排着（含正在跑的）最多几个任务：每个任务带着最多 16MB 的用例在内存里等
+     */
+    static final int MAX_PENDING_TASKS = 3;
 
     private static final int MAX_CODE_CHARS = 64 * 1024;
 
@@ -99,6 +112,9 @@ public class StandardRunService {
 
     @Resource
     private UserService userService;
+
+    @Resource
+    private SandboxSlots sandboxSlots;
 
     @Value("${codesandbox.type:example}")
     private String type;
@@ -167,10 +183,20 @@ public class StandardRunService {
         Long timeLimit = request.getJudgeConfig() == null || request.getJudgeConfig().getTimeLimit() == null
                 || request.getJudgeConfig().getTimeLimit() <= 0
                 ? null : judgeManager.sandboxTimeLimit(language, request.getJudgeConfig().getTimeLimit());
-        dropExpiredTasks();
+        Long memoryLimit = request.getJudgeConfig() == null || request.getJudgeConfig().getMemoryLimit() == null
+                || request.getJudgeConfig().getMemoryLimit() <= 0
+                ? null : judgeManager.sandboxMemoryLimit(language, request.getJudgeConfig().getMemoryLimit());
         Task task = new Task(UUID.randomUUID().toString(), user.getId(), mode, language.getValue(), request.getCode(),
-                config.getOutputDefinition().getType(), timeLimit, cases);
-        tasks.put(task.id, task);
+                config.getOutputDefinition().getType(), timeLimit, memoryLimit, cases);
+        synchronized (tasks) {
+            dropExpiredTasks();
+            boolean userBusy = tasks.values().stream()
+                    .anyMatch(other -> other.userId.equals(user.getId()) && !other.finished());
+            ThrowUtils.throwIf(userBusy, ErrorCode.SUBMIT_RATE_LIMITED, "你还有一个标程运行没跑完，等它跑完再来");
+            long pending = tasks.values().stream().filter(other -> !other.finished()).count();
+            ThrowUtils.throwIf(pending >= MAX_PENDING_TASKS, ErrorCode.SUBMIT_RATE_LIMITED, "标程运行排队的人太多，稍后再试");
+            tasks.put(task.id, task);
+        }
         executor.execute(() -> run(task));
         return task.id;
     }
@@ -190,10 +216,15 @@ public class StandardRunService {
         vo.setMessage(task.message);
         vo.setTotal(task.total);
         vo.setMaxTime(task.maxTime);
+        boolean finished = task.finished();
         synchronized (task.results) {
             vo.setFinished(task.results.size());
             int start = Math.max(0, Math.min(from, task.results.size()));
             vo.setResults(new ArrayList<>(task.results.subList(start, task.results.size())));
+        }
+        if (finished && task.deliveredAt == 0L) {
+            // 跑完的结果全给了：再留一会儿给页面重拉，之后就丢掉（生成的预期输出可能有十几 MB）
+            task.deliveredAt = System.currentTimeMillis();
         }
         return vo;
     }
@@ -213,14 +244,22 @@ public class StandardRunService {
                     end++;
                 }
                 List<RunCase> chunk = cases.subList(next, end);
-                ExecuteCodeResponse response = sandbox.executeCode(ExecuteCodeRequest.builder()
+                ExecuteCodeRequest request = ExecuteCodeRequest.builder()
                         .code(task.code)
                         .language(task.language)
                         .timeLimit(task.timeLimit)
+                        .memoryLimit(task.memoryLimit)
                         .cases(chunk.stream()
                                 .map(runCase -> ExecuteCaseRequest.builder().input(runCase.input() + "\n").build())
                                 .toList())
-                        .build());
+                        .build();
+                ExecuteCodeResponse response;
+                sandboxSlots.acquire();
+                try {
+                    response = sandbox.executeCode(request);
+                } finally {
+                    sandboxSlots.release();
+                }
                 String verdict = response.getJudgeInfo() == null ? null : response.getJudgeInfo().getMessage();
                 if (response.getJudgeInfo() != null && response.getJudgeInfo().getTime() != null) {
                     task.maxTime = Math.max(task.maxTime == null ? 0 : task.maxTime, response.getJudgeInfo().getTime());
@@ -250,6 +289,12 @@ public class StandardRunService {
                 }
             }
             task.status = "done";
+        } catch (SandboxUnavailableException e) {
+            log.warn("标程运行时沙箱没给出结果，task={}：{}", task.id, e.getMessage());
+            task.fail("沙箱出错，稍后再试");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            task.fail("服务正在停止，稍后再试");
         } catch (BusinessException e) {
             task.fail(e.getMessage());
         } catch (Exception e) {
@@ -319,7 +364,8 @@ public class StandardRunService {
 
     private void dropExpiredTasks() {
         long now = System.currentTimeMillis();
-        tasks.values().removeIf(task -> now - task.createdAt > TASK_TTL_MILLIS);
+        tasks.values().removeIf(task -> now - task.createdAt > TASK_TTL_MILLIS
+                || task.deliveredAt > 0L && now - task.deliveredAt > DELIVERED_TTL_MILLIS);
     }
 
     @PreDestroy
@@ -344,6 +390,7 @@ public class StandardRunService {
         final String code;
         final String outputType;
         final Long timeLimit;
+        final Long memoryLimit;
         final int total;
         final long createdAt = System.currentTimeMillis();
         final List<StandardRunVO.StandardRunCaseResult> results = Collections.synchronizedList(new ArrayList<>());
@@ -351,9 +398,13 @@ public class StandardRunService {
         volatile String status = "waiting";
         volatile String message;
         volatile Long maxTime;
+        /**
+         * 跑完以后第一次把全部结果给页面的时间，0 表示还没有
+         */
+        volatile long deliveredAt;
 
         Task(String id, Long userId, String mode, String language, String code, String outputType, Long timeLimit,
-             List<RunCase> cases) {
+             Long memoryLimit, List<RunCase> cases) {
             this.id = id;
             this.userId = userId;
             this.mode = mode;
@@ -361,6 +412,7 @@ public class StandardRunService {
             this.code = code;
             this.outputType = outputType;
             this.timeLimit = timeLimit;
+            this.memoryLimit = memoryLimit;
             this.cases = cases;
             this.total = cases.size();
         }
@@ -372,6 +424,10 @@ public class StandardRunService {
         void fail(String reason) {
             message = reason;
             status = "failed";
+        }
+
+        boolean finished() {
+            return "done".equals(status) || "failed".equals(status);
         }
     }
 }

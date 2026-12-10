@@ -2,6 +2,7 @@ package com.hjl.oj.model.dto.question;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
+import lombok.ToString;
 
 import java.io.Serial;
 import java.io.Serializable;
@@ -26,6 +27,7 @@ public class StandardRunRequest implements Serializable {
     private String language;
 
     @Schema(description = "标程代码")
+    @ToString.Exclude
     private String code;
 
     @Schema(description = "页面上当前的输入参数定义和输出类型（可以还没保存）")
@@ -35,6 +37,7 @@ public class StandardRunRequest implements Serializable {
     private JudgeConfig judgeConfig;
 
     @Schema(description = "要跑的用例，按顺序")
+    @ToString.Exclude
     private List<StandardRunCase> cases;
 
     /**
@@ -53,9 +56,11 @@ public class StandardRunRequest implements Serializable {
         private Long id;
 
         @Schema(description = "输入原文；不传就用已保存的")
+        @ToString.Exclude
         private String input;
 
         @Schema(description = "预期输出原文（核对时用）；不传就用已保存的")
+        @ToString.Exclude
         private String expectedOutput;
     }
 }

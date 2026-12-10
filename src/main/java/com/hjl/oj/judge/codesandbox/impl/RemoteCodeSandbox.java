@@ -3,12 +3,15 @@ package com.hjl.oj.judge.codesandbox.impl;
 import cn.hutool.http.HttpResponse;
 import cn.hutool.http.HttpUtil;
 import cn.hutool.json.JSONUtil;
-import com.hjl.oj.common.ErrorCode;
-import com.hjl.oj.exception.BusinessException;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hjl.oj.judge.codesandbox.CodeSandbox;
+import com.hjl.oj.judge.codesandbox.SandboxUnavailableException;
 import com.hjl.oj.judge.codesandbox.auth.SandboxAuthSigner;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCodeRequest;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCodeResponse;
+import com.hjl.oj.model.enums.ExecuteStatusEnum;
 import jakarta.annotation.Resource;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,11 +25,22 @@ import java.util.Map;
  * <p>调用鉴权采用 ECDSA 请求签名（见 {@link SandboxAuthSigner}）：
  * 每个请求携带 key-id / timestamp / nonce / 签名四个请求头，
  * 沙箱侧验签、校验时间窗并拒绝重复 nonce（协议细节见 docs/sandbox-auth/README.md）。
+ *
+ * <p>只有 HTTP 200、而且是执行结果（status 为执行成功、编译错误或运行错误）才返回；
+ * 其他情况（连不上、超时、401、5xx、响应读不懂、沙箱报系统错误）都抛 {@link SandboxUnavailableException}，
+ * 由判题把提交退回排队，不当成判题结果。
  */
 @Component
 public class RemoteCodeSandbox implements CodeSandbox {
 
     private static final String EXECUTE_CODE_PATH = "/executeCode";
+
+    /**
+     * 探活接口（不需要鉴权，沙箱进程起来了就返回 200）和它的超时：沙箱和后端在同一台机器上，2 秒还没回就当作连不上
+     */
+    private static final String HEALTH_PATH = "/health";
+
+    static final int HEALTH_TIMEOUT_MILLIS = 2_000;
 
     /**
      * 请求没带时间上限时沙箱用的每个用例 CPU 时间上限，和沙箱能设的最大值（沙箱 DockerExecutionEngine 的常量）
@@ -53,34 +67,79 @@ public class RemoteCodeSandbox implements CodeSandbox {
     @Resource
     private SandboxAuthSigner sandboxAuthSigner;
 
+    /**
+     * 请求体直接写成 UTF-8 字节（不先拼成字符串再转）：用例加起来最多 16MB，少复制一两份；不写 null 字段
+     */
+    private static final ObjectMapper REQUEST_MAPPER = new ObjectMapper()
+            .setSerializationInclusion(JsonInclude.Include.NON_NULL);
+
     @Override
     public ExecuteCodeResponse executeCode(ExecuteCodeRequest executeCodeRequest) {
         String url = codesandboxUrl + EXECUTE_CODE_PATH;
-        String json = JSONUtil.toJsonStr(executeCodeRequest);
+        byte[] json;
+        try {
+            json = REQUEST_MAPPER.writeValueAsBytes(executeCodeRequest);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("判题请求写不成 JSON", e);
+        }
         Map<String, String> authHeaders = sandboxAuthSigner.buildAuthHeaders(json);
 
+        String responseStr;
+        int status;
         // 使用 try-with-resources 确保 HTTP 连接资源被正确关闭
         try (HttpResponse response = HttpUtil.createPost(url)
                 .addHeaders(authHeaders)
+                .contentType("application/json;charset=UTF-8")
                 .body(json)
                 .setConnectionTimeout(timeout)
                 .setReadTimeout(readTimeoutMillis(executeCodeRequest, timeout, staleRunningMinutes))
                 .execute()) {
-
-            String responseStr = response.body();
-            if (StringUtils.isBlank(responseStr)) {
-                throw new BusinessException(ErrorCode.API_REQUEST_ERROR,
-                        "executeCode error, path=" + EXECUTE_CODE_PATH + ", message = " + responseStr);
-            }
-            return JSONUtil.toBean(responseStr, ExecuteCodeResponse.class);
-        } catch (BusinessException e) {
-            // 业务异常直接抛出
-            throw e;
+            status = response.getStatus();
+            responseStr = response.body();
         } catch (Exception e) {
-            // 其他异常包装为业务异常
-            throw new BusinessException(ErrorCode.API_REQUEST_ERROR,
-                    "executeCode error, path=" + EXECUTE_CODE_PATH + ": " + e.getMessage());
+            throw new SandboxUnavailableException("沙箱连不上或超时：" + e.getMessage(), e);
         }
+        return parseResponse(status, responseStr);
+    }
+
+    @Override
+    public boolean isAvailable() {
+        try (HttpResponse response = HttpUtil.createGet(codesandboxUrl + HEALTH_PATH)
+                .setConnectionTimeout(HEALTH_TIMEOUT_MILLIS)
+                .setReadTimeout(HEALTH_TIMEOUT_MILLIS)
+                .execute()) {
+            return response.getStatus() == 200;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * 只认 HTTP 200 的执行结果；沙箱报系统错误（status 4，例如等编译名额超时、Docker 出错）也算沙箱这边的问题
+     */
+    static ExecuteCodeResponse parseResponse(int httpStatus, String body) {
+        if (httpStatus != 200) {
+            throw new SandboxUnavailableException("沙箱返回 HTTP " + httpStatus + "：" + StringUtils.abbreviate(body, 200));
+        }
+        if (StringUtils.isBlank(body)) {
+            throw new SandboxUnavailableException("沙箱返回了空响应");
+        }
+        ExecuteCodeResponse response;
+        try {
+            response = JSONUtil.toBean(body, ExecuteCodeResponse.class);
+        } catch (Exception e) {
+            throw new SandboxUnavailableException("沙箱的响应读不懂：" + StringUtils.abbreviate(body, 200), e);
+        }
+        Integer executeStatus = response == null ? null : response.getStatus();
+        boolean result = ExecuteStatusEnum.ACCEPTED.getValue().equals(executeStatus)
+                || ExecuteStatusEnum.COMPILE_ERROR.getValue().equals(executeStatus)
+                || ExecuteStatusEnum.RUNTIME_ERROR.getValue().equals(executeStatus);
+        if (!result) {
+            String message = response == null || response.getJudgeInfo() == null ? null : response.getJudgeInfo().getMessage();
+            throw new SandboxUnavailableException("沙箱没有给出执行结果，status=" + executeStatus
+                    + "：" + StringUtils.abbreviate(StringUtils.defaultString(message, response == null ? null : response.getMessage()), 200));
+        }
+        return response;
     }
 
     /**
