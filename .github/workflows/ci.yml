@@ -1,4 +1,5 @@
-# 每次 push 和提 PR 都跑一遍：编译 + 全部测试（测试不连数据库和沙箱，GitHub 的机器上可以直接跑）
+# 每次 push 和提 PR 都跑一遍：编译 + 全部测试（测试不连数据库和沙箱，GitHub 的机器上可以直接跑；
+# 另起一个 Redis 服务，跑连真 Redis 的那几个测试）
 name: CI
 
 on:
@@ -20,6 +21,17 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # 账号计数和验证码的 Redis 版（Lua 脚本）连真 Redis 测：RUN_REDIS_TESTS=true 时才跑，本机默认跳过
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - name: 拉代码
         uses: actions/checkout@v7
@@ -33,6 +45,8 @@ jobs:
 
       - name: 编译和测试
         run: mvn -B -ntp verify
+        env:
+          RUN_REDIS_TESTS: "true"
 
       - name: 测试失败时保存测试报告
         if: failure()

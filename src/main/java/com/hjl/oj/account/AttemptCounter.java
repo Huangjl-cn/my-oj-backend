@@ -12,7 +12,8 @@ import java.util.function.LongSupplier;
 
 /**
  * 按键计数：记下每次的时间，只数时间窗以内的（单实例内存里，重启清零）。
- * 键自带前缀区分用途，比如 login-account:alice、code-ip:1.2.3.4
+ * 直接用它的是按分钟算的限制（提交、下载出错用例），发版最多多放一分钟；
+ * 账号安全的计数（发信、注册、登录失败）要跨发版保留，走 {@link AccountCounters}（线上在 Redis，内存版也基于本类）
  */
 @Component
 public class AttemptCounter {
@@ -57,12 +58,22 @@ public class AttemptCounter {
      * 记一次
      */
     public void record(String key) {
+        record(key, Integer.MAX_VALUE);
+    }
+
+    /**
+     * 记一次，只留最近的 keepAtMost 条
+     */
+    public void record(String key, int keepAtMost) {
         long now = clock.getAsLong();
         times.compute(key, (k, queue) -> {
             ArrayDeque<Long> list = queue == null ? new ArrayDeque<>() : queue;
             synchronized (list) {
                 dropOld(list, now);
                 list.addLast(now);
+                while (list.size() > Math.max(1, keepAtMost)) {
+                    list.pollFirst();
+                }
             }
             return list;
         });
