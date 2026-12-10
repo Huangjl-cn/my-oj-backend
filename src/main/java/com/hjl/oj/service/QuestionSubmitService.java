@@ -42,12 +42,18 @@ public interface QuestionSubmitService extends IService<QuestionSubmit> {
                                   String judgeInfo);
 
     /**
-     * 原子完成判题并更新题目统计。
+     * 判题有了终态（RUNNING → SUCCEED / FAILED）：一条条件 SQL 写状态、判题信息和由它算出的结果列
+     * （accepted / timeMs / memoryKb / verdict，见 SubmitResult），同一个事务里更新这个人这道题的状态
+     * （user_question_status）。已经不是 RUNNING 了返回 false，什么都不改
+     *
+     * @param submission 至少有 id、userId、questionId、createTime
      */
-    QuestionSubmit completeSubmissionAndUpdateStats(long questionSubmitId,
-                                                    long questionId,
-                                                    String judgeInfo,
-                                                    boolean accepted);
+    boolean finishSubmission(QuestionSubmit submission, QuestionSubmitStatusEnum target, String judgeInfo);
+
+    /**
+     * 判完（RUNNING → SUCCEED，同 finishSubmission）并更新题目的提交数、通过数，在一个事务里
+     */
+    QuestionSubmit completeSubmissionAndUpdateStats(QuestionSubmit submission, String judgeInfo);
 
     /**
      * 获取查询条件
@@ -147,7 +153,7 @@ public interface QuestionSubmitService extends IService<QuestionSubmit> {
 
     /**
      * 判题卡死回收：RUNNING 且 updateTime 早于阈值的提交，派发次数还没到 maxAttempts 的重置回 WAITING，
-     * 到了的判为失败（写入 failedJudgeInfo）。返回 [重新排队的条数, 判失败的条数]。
+     * 到了的判为失败（写入 failedJudgeInfo，一条条走 finishSubmission）。返回 [重新排队的条数, 判失败的条数]。
      */
     int[] recoverStaleRunningSubmissions(Date staleThreshold, int maxAttempts, String failedJudgeInfo);
 

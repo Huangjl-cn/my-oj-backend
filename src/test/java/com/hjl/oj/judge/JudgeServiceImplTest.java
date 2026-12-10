@@ -83,8 +83,8 @@ class JudgeServiceImplTest {
         questionSubmit.setStatus(QuestionSubmitStatusEnum.RUNNING.getValue());
         questionSubmit.setJudgeAttempts(1);
         lenient().when(questionSubmitService.getById(SUBMIT_ID)).thenReturn(questionSubmit);
-        lenient().when(questionSubmitService.updateStatusIfCurrent(eq(SUBMIT_ID), eq(QuestionSubmitStatusEnum.RUNNING),
-                eq(QuestionSubmitStatusEnum.FAILED), any())).thenReturn(true);
+        lenient().when(questionSubmitService.finishSubmission(eq(questionSubmit), eq(QuestionSubmitStatusEnum.FAILED),
+                any())).thenReturn(true);
     }
 
     @Test
@@ -115,7 +115,7 @@ class JudgeServiceImplTest {
         assertEquals(JudgeOutcome.SKIPPED, judgeService.judgeClaimed(SUBMIT_ID));
 
         verify(judgeManager, never()).applyStrategy(any());
-        verify(questionSubmitService, never()).updateStatusIfCurrent(anyLong(), any(), any(), any());
+        verify(questionSubmitService, never()).finishSubmission(any(), any(), any());
     }
 
     @Test
@@ -133,11 +133,7 @@ class JudgeServiceImplTest {
         assertEquals("1", context.getValue().getJudgeCases().getFirst().input());
         assertEquals(IntNode.valueOf(1), context.getValue().getJudgeCases().getFirst().expectedOutput());
         assertEquals(List.of("1"), context.getValue().getOutputList());
-        verify(questionSubmitService).completeSubmissionAndUpdateStats(
-                SUBMIT_ID,
-                questionSubmit.getQuestionId(),
-                JSONUtil.toJsonStr(judgeInfo),
-                true);
+        verify(questionSubmitService).completeSubmissionAndUpdateStats(questionSubmit, JSONUtil.toJsonStr(judgeInfo));
     }
 
     @Test
@@ -186,8 +182,8 @@ class JudgeServiceImplTest {
         InOrder order = inOrder(eventPublisher, questionSubmitService);
         order.verify(eventPublisher).publishEvent(new SandboxFailedEvent(SUBMIT_ID));
         order.verify(questionSubmitService).requeueRunningSubmission(SUBMIT_ID);
-        verify(questionSubmitService, never()).updateStatusIfCurrent(anyLong(), any(), any(), any());
-        verify(questionSubmitService, never()).completeSubmissionAndUpdateStats(anyLong(), anyLong(), any(), anyBoolean());
+        verify(questionSubmitService, never()).finishSubmission(any(), any(), any());
+        verify(questionSubmitService, never()).completeSubmissionAndUpdateStats(any(), any());
         verify(judgeManager, never()).applyStrategy(any());
     }
 
@@ -201,8 +197,8 @@ class JudgeServiceImplTest {
 
         verify(questionSubmitService, never()).requeueRunningSubmission(anyLong());
         ArgumentCaptor<String> json = ArgumentCaptor.forClass(String.class);
-        verify(questionSubmitService).updateStatusIfCurrent(eq(SUBMIT_ID), eq(QuestionSubmitStatusEnum.RUNNING),
-                eq(QuestionSubmitStatusEnum.FAILED), json.capture());
+        verify(questionSubmitService).finishSubmission(eq(questionSubmit), eq(QuestionSubmitStatusEnum.FAILED),
+                json.capture());
         String message = JSONUtil.toBean(json.getValue(), JudgeInfo.class).getMessage();
         assertTrue(message.startsWith(JudgeInfoMessageEnum.SYSTEM_ERROR.getValue() + "\n"), message);
         assertTrue(message.contains("3 次"), message);
@@ -255,9 +251,8 @@ class JudgeServiceImplTest {
     }
 
     private void verifyMarkedFailedWith(String message) {
-        verify(questionSubmitService).updateStatusIfCurrent(
-                eq(SUBMIT_ID),
-                eq(QuestionSubmitStatusEnum.RUNNING),
+        verify(questionSubmitService).finishSubmission(
+                eq(questionSubmit),
                 eq(QuestionSubmitStatusEnum.FAILED),
                 argThat(json -> message.equals(JSONUtil.toBean(json, JudgeInfo.class).getMessage())));
     }

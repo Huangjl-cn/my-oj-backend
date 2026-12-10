@@ -45,6 +45,26 @@ public class QuestionSubmit implements Serializable {
      * 判题状态（0-待判题，1-判题中，2-成功，3-失败）
      */
     private Integer status;
+
+    /**
+     * 是否通过：1 / 0，还没判完是 null（判完时和状态一起写，见 SubmitResult）
+     */
+    private Integer accepted;
+
+    /**
+     * 用时（毫秒）；判题失败的没有
+     */
+    private Integer timeMs;
+
+    /**
+     * 内存峰值（KB）；判题失败的没有
+     */
+    private Integer memoryKb;
+
+    /**
+     * 结果分类（Verdict 的名字）
+     */
+    private String verdict;
     /**
      * 派发判题的次数（领取时加一；沙箱出错退回排队、卡死回收后会再派）
      */
