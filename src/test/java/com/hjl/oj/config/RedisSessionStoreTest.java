@@ -8,6 +8,7 @@ import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.session.Session;
 import org.springframework.session.data.redis.RedisSessionRepository;
 import org.springframework.session.web.http.CookieSerializer;
 import org.springframework.session.web.http.SessionRepositoryFilter;
@@ -52,8 +53,9 @@ class RedisSessionStoreTest {
     @Test
     void sessionsExpireLikeServletSessionsAndLiveUnderTheOjPrefix() {
         assertNotNull(sessionRepositoryFilter);
-        // 新建的会话只在内存里，保存时才写 Redis
-        assertEquals(Duration.ofSeconds(2592000), sessionRepository.createSession().getMaxInactiveInterval());
+        // 新建的会话只在内存里，保存时才写 Redis（RedisSession 不公开，按 Session 接口用）
+        Session session = sessionRepository.createSession();
+        assertEquals(Duration.ofSeconds(2592000), session.getMaxInactiveInterval());
         assertEquals("oj:session:sessions:abc",
                 ReflectionTestUtils.invokeMethod(sessionRepository, "getSessionKey", "abc"));
     }
