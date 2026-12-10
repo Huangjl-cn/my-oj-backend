@@ -109,13 +109,13 @@ public class JudgeServiceImpl implements JudgeService {
             JudgeInfo judgeInfo = new JudgeInfo();
             judgeInfo.setMessage(JudgeInfoMessageEnum.SYSTEM_ERROR.getValue()
                     + "\n判题服务暂时不可用，试了 " + attempts + " 次都没有结果，请稍后重新提交");
-            markFailed(questionSubmitId, JSONUtil.toJsonStr(judgeInfo));
+            markFailed(questionSubmit, JSONUtil.toJsonStr(judgeInfo));
             log.error("沙箱一直没给出结果，提交判为系统错误（已派 {} 次），questionSubmitId={}：{}",
                     attempts, questionSubmitId, e.getMessage());
             return JudgeOutcome.GAVE_UP;
         } catch (Throwable e) {
             // 包括 StackOverflowError 这类 Error：不判失败的话提交会一直是 RUNNING，被卡死回收后再判、再出错
-            markFailed(questionSubmitId);
+            markFailed(questionSubmit);
             log.error("判题失败，questionSubmitId={}", questionSubmitId, e);
             return JudgeOutcome.FAILED;
         }
@@ -180,13 +180,8 @@ public class JudgeServiceImpl implements JudgeService {
         judgeContext.setQuestionSubmit(questionSubmit);
         //根据语言属性来获取执行哪个判题策略
         JudgeInfo judgeInfo = judgeManager.applyStrategy(judgeContext);
-        String judgeInfoJson = JSONUtil.toJsonStr(judgeInfo);
-        boolean accepted = JudgeInfoMessageEnum.ACCEPTED.getValue().equals(judgeInfo.getMessage());
-        questionSubmitService.completeSubmissionAndUpdateStats(
-                questionSubmitId,
-                questionSubmit.getQuestionId(),
-                judgeInfoJson,
-                accepted);
+        // 结果列（是否通过、用时、内存、结果分类）和每人每题的状态由 finishSubmission 按判题信息算好一起写
+        questionSubmitService.completeSubmissionAndUpdateStats(questionSubmit, JSONUtil.toJsonStr(judgeInfo));
     }
 
     /**
@@ -227,24 +222,21 @@ public class JudgeServiceImpl implements JudgeService {
         return limit > 0L ? limit : null;
     }
 
-    private void markFailed(long questionSubmitId) {
+    private void markFailed(QuestionSubmit questionSubmit) {
         JudgeInfo judgeInfo = new JudgeInfo();
         judgeInfo.setMessage(JudgeInfoMessageEnum.SYSTEM_ERROR.getValue());
-        markFailed(questionSubmitId, JSONUtil.toJsonStr(judgeInfo));
+        markFailed(questionSubmit, JSONUtil.toJsonStr(judgeInfo));
     }
 
-    private void markFailed(long questionSubmitId, String judgeInfoJson) {
+    private void markFailed(QuestionSubmit questionSubmit, String judgeInfoJson) {
         try {
-            boolean updated = questionSubmitService.updateStatusIfCurrent(
-                    questionSubmitId,
-                    QuestionSubmitStatusEnum.RUNNING,
-                    QuestionSubmitStatusEnum.FAILED,
-                    judgeInfoJson);
+            boolean updated = questionSubmitService.finishSubmission(
+                    questionSubmit, QuestionSubmitStatusEnum.FAILED, judgeInfoJson);
             if (!updated) {
-                log.warn("判题失败状态未更新，questionSubmitId={}", questionSubmitId);
+                log.warn("判题失败状态未更新，questionSubmitId={}", questionSubmit.getId());
             }
         } catch (Exception updateException) {
-            log.error("判题失败状态更新异常，questionSubmitId={}", questionSubmitId, updateException);
+            log.error("判题失败状态更新异常，questionSubmitId={}", questionSubmit.getId(), updateException);
         }
     }
 

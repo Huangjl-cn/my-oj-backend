@@ -15,9 +15,11 @@ import com.hjl.oj.companion.context.VerdictClassifier;
 import com.hjl.oj.constant.CommonConstant;
 import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.exception.ThrowUtils;
+import com.hjl.oj.judge.SubmitResult;
 import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
 import com.hjl.oj.judge.queue.SubmissionQueuedEvent;
 import com.hjl.oj.mapper.QuestionSubmitMapper;
+import com.hjl.oj.mapper.UserQuestionStatusMapper;
 import com.hjl.oj.model.dto.questionsubmit.*;
 import com.hjl.oj.model.dto.share.ShareStats;
 import com.hjl.oj.model.dto.questionsubmit.LanguageStatRow;
@@ -57,6 +59,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.LocalDate;
@@ -177,6 +180,10 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
     private ApplicationEventPublisher eventPublisher;
     @Resource
     private AttemptCounter attemptCounter;
+    @Resource
+    private UserQuestionStatusMapper userQuestionStatusMapper;
+    @Resource
+    private TransactionTemplate transactionTemplate;
     /**
      * 每人同时最多几个提交在排队或判题：一个人连着点提交会占满队列，别人要等很久
      */
@@ -252,24 +259,56 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
     }
 
     @Override
+    public boolean finishSubmission(QuestionSubmit submission, QuestionSubmitStatusEnum target, String judgeInfo) {
+        return Boolean.TRUE.equals(transactionTemplate.execute(status -> finish(submission, target, judgeInfo) != null));
+    }
+
+    @Override
     @Transactional(rollbackFor = Exception.class)
-    public QuestionSubmit completeSubmissionAndUpdateStats(long questionSubmitId,
-                                                           long questionId,
-                                                           String judgeInfo,
-                                                           boolean accepted) {
-        boolean completed = updateStatusIfCurrent(
-                questionSubmitId,
-                QuestionSubmitStatusEnum.RUNNING,
-                QuestionSubmitStatusEnum.SUCCEED,
-                judgeInfo);
-        if (!completed) {
+    public QuestionSubmit completeSubmissionAndUpdateStats(QuestionSubmit submission, String judgeInfo) {
+        SubmitResult result = finish(submission, QuestionSubmitStatusEnum.SUCCEED, judgeInfo);
+        if (result == null) {
             throw new BusinessException(ErrorCode.SYSTEM_ERROR, "题目状态更新错误");
         }
-        boolean counted = questionService.incrementJudgeCount(questionId, accepted);
+        boolean counted = questionService.incrementJudgeCount(submission.getQuestionId(), result.isAccepted());
         if (!counted) {
             throw new BusinessException(ErrorCode.SYSTEM_ERROR, "题目统计更新错误");
         }
-        return getById(questionSubmitId);
+        return getById(submission.getId());
+    }
+
+    /**
+     * RUNNING → 终态（调用方负责事务）：一条条件 SQL 写状态、判题信息和结果列，写成了再更新这个人这道题的状态。
+     * 没写成（已经不是 RUNNING）返回 null
+     */
+    private SubmitResult finish(QuestionSubmit submission, QuestionSubmitStatusEnum target, String judgeInfo) {
+        if (target != QuestionSubmitStatusEnum.SUCCEED && target != QuestionSubmitStatusEnum.FAILED) {
+            throw new IllegalArgumentException("不是终态：" + target);
+        }
+        SubmitResult result = SubmitResult.of(target, judgeInfo);
+        LambdaUpdateWrapper<QuestionSubmit> update = new LambdaUpdateWrapper<>();
+        update.eq(QuestionSubmit::getId, submission.getId())
+                .eq(QuestionSubmit::getStatus, QuestionSubmitStatusEnum.RUNNING.getValue())
+                .eq(QuestionSubmit::getIsDelete, 0)
+                .set(QuestionSubmit::getStatus, target.getValue())
+                .set(QuestionSubmit::getJudgeInfo, judgeInfo)
+                .set(QuestionSubmit::getAccepted, result.accepted())
+                .set(QuestionSubmit::getTimeMs, result.timeMs())
+                .set(QuestionSubmit::getMemoryKb, result.memoryKb())
+                .set(QuestionSubmit::getVerdict, result.verdict().name());
+        if (!this.update(update)) {
+            return null;
+        }
+        // 第一次通过是第几次提交：这道题的提交里 id 不比它大的（含排队、判题中、判题失败的，和以前学习统计的算法一样）
+        Integer attempts = result.isAccepted()
+                ? Math.toIntExact(this.count(new QueryWrapper<QuestionSubmit>()
+                .eq("userId", submission.getUserId())
+                .eq("questionId", submission.getQuestionId())
+                .le("id", submission.getId())))
+                : null;
+        userQuestionStatusMapper.recordJudged(submission.getUserId(), submission.getQuestionId(), submission.getId(),
+                submission.getCreateTime(), result.isAccepted(), attempts);
+        return result;
     }
 
     @Override
@@ -304,13 +343,24 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
     public int[] recoverStaleRunningSubmissions(Date staleThreshold, int maxAttempts, String failedJudgeInfo) {
         // 判题最长耗时受沙箱的读取超时约束（不超过卡死阈值减 1 分钟），超时仍是 RUNNING 的只可能是进程中断遗留，
         // 或者判这个提交会把后端弄挂：派过 maxAttempts 次的不再重判，免得每隔几分钟挂一次
-        LambdaUpdateWrapper<QuestionSubmit> failWrapper = new LambdaUpdateWrapper<>();
-        failWrapper.eq(QuestionSubmit::getStatus, QuestionSubmitStatusEnum.RUNNING.getValue())
+        // 判失败的一条条走 finishSubmission：结果列和每人每题的状态要跟着写（这种提交极少）
+        List<QuestionSubmit> exhausted = this.list(new LambdaQueryWrapper<QuestionSubmit>()
+                .select(QuestionSubmit::getId, QuestionSubmit::getUserId, QuestionSubmit::getQuestionId,
+                        QuestionSubmit::getCreateTime)
+                .eq(QuestionSubmit::getStatus, QuestionSubmitStatusEnum.RUNNING.getValue())
                 .lt(QuestionSubmit::getUpdateTime, staleThreshold)
-                .ge(QuestionSubmit::getJudgeAttempts, maxAttempts)
-                .set(QuestionSubmit::getStatus, QuestionSubmitStatusEnum.FAILED.getValue())
-                .set(QuestionSubmit::getJudgeInfo, failedJudgeInfo);
-        int failed = this.getBaseMapper().update(null, failWrapper);
+                .ge(QuestionSubmit::getJudgeAttempts, maxAttempts));
+        // 一条写不进去只记日志、接着处理别的，也不耽误下面重新排队：留在 RUNNING 的下一轮再试
+        int failed = 0;
+        for (QuestionSubmit submission : exhausted) {
+            try {
+                if (finishSubmission(submission, QuestionSubmitStatusEnum.FAILED, failedJudgeInfo)) {
+                    failed++;
+                }
+            } catch (RuntimeException e) {
+                log.error("卡死的提交判失败时出错，questionSubmitId={}", submission.getId(), e);
+            }
+        }
         LambdaUpdateWrapper<QuestionSubmit> requeueWrapper = new LambdaUpdateWrapper<>();
         requeueWrapper.eq(QuestionSubmit::getStatus, QuestionSubmitStatusEnum.RUNNING.getValue())
                 .lt(QuestionSubmit::getUpdateTime, staleThreshold)
