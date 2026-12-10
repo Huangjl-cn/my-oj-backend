@@ -89,6 +89,9 @@ public class AiSettingServiceImpl extends ServiceImpl<UserAiSettingMapper, UserA
                             "不支持的思考强度：" + request.getThinkingEffort()));
             update.setThinkingEffort(effort.getValue());
         }
+        if (request.getSubmitReaction() != null) {
+            update.setSubmitReaction(request.getSubmitReaction() ? 1 : 0);
+        }
         upsert(userId, update);
         return toVO(findByUserId(userId));
     }
@@ -140,6 +143,15 @@ public class AiSettingServiceImpl extends ServiceImpl<UserAiSettingMapper, UserA
     @Override
     public ThinkingEffort getThinkingEffort(long userId) {
         return thinkingEffort(findByUserId(userId));
+    }
+
+    @Override
+    public boolean isSubmitReactionEnabled(long userId) {
+        return submitReaction(findByUserId(userId));
+    }
+
+    private static boolean submitReaction(UserAiSetting setting) {
+        return setting == null || setting.getSubmitReaction() == null || setting.getSubmitReaction() != 0;
     }
 
     private static ThinkingEffort thinkingEffort(UserAiSetting setting) {
@@ -201,6 +213,7 @@ public class AiSettingServiceImpl extends ServiceImpl<UserAiSettingMapper, UserA
         HintModeEnum hintMode = setting == null ? null : HintModeEnum.getEnumByValue(setting.getHintMode());
         vo.setHintMode((hintMode == null ? HintModeEnum.GUIDED : hintMode).getValue());
         vo.setThinkingEffort(thinkingEffort(setting).getValue());
+        vo.setSubmitReaction(submitReaction(setting));
         List<AiModelOptionVO> models = aiProperties.getDeepseek().getModels().stream()
                 .map(model -> new AiModelOptionVO(model.getId(), model.getDisplayName(), model.getContextWindow()))
                 .toList();

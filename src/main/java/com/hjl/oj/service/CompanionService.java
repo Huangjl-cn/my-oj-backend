@@ -55,7 +55,8 @@ public interface CompanionService {
     CompanionSessionVO deleteConversation(User loginUser, CompanionDeleteConversationRequest request);
 
     /**
-     * 判题结束后的反应，记在当前对话里。同一次提交重复调用返回第一次的结果；没配 Key 或模型调用失败时返回兜底话术
+     * 判题结束后的反应，记在当前对话里。同一次提交重复调用返回第一次的结果；没配 Key 或模型调用失败时返回兜底话术；
+     * 用户关了「提交后点评」时返回 null（不调用模型、不留记录）
      */
     CompanionReactionVO react(User loginUser, CompanionReactRequest request);
 

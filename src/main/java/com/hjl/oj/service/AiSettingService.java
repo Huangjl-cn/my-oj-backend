@@ -10,7 +10,7 @@ import com.hjl.oj.model.enums.HintModeEnum;
 import com.hjl.oj.model.vo.AiSettingVO;
 
 /**
- * 用户 AI 设置：API Key（加密存储）、模型、提示模式
+ * 用户 AI 设置：API Key（加密存储）、模型、提示模式、思考强度、提交后点评
  */
 public interface AiSettingService extends IService<UserAiSetting> {
 
@@ -42,6 +42,11 @@ public interface AiSettingService extends IService<UserAiSetting> {
      * 用户选的思考强度，没选过时为默认（low）
      */
     ThinkingEffort getThinkingEffort(long userId);
+
+    /**
+     * 提交后点评开着没有（没存过设置时是开的）
+     */
+    boolean isSubmitReactionEnabled(long userId);
 
     /**
      * 用户所选模型的上下文窗口（token 数）

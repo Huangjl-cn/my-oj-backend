@@ -182,6 +182,7 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 - **会话与对话**：`companion_session` 每人每题一行（档位、方向、当前对话）；`companion_conversation` 是同一题下的多段对话，各有记忆和上下文占用；消息带 `conversationId`。聊天、提示、看答案、压缩上下文都按请求里的 `conversationId` 操作，并把它设为当前对话，提交后的反应记在当前对话里。
 - **记忆**（`companion/memory/`）：每段对话一份，存 `companion_conversation.memory`（LangChain4j 序列化格式，写入前去掉思考内容）。上下文占用达到窗口的 `ai.companion.compact-ratio`（默认 0.8）时发送前自动压缩，也可手动压缩：较早的对话整理成分节笔记、用户提问原文保留、最近 `keep-recent-rounds` 轮原样保留，超长时分段滚动压缩。提示和反应不挂记忆，提示的结果由服务层补写进记忆，反应在下一轮作为"最近的提交与你的反应"带进用户消息。
 - **调用约束**：同一用户同一时间只有一个进行中的 AI 调用（`AiCallGuard`，单实例内生效）；提交后反应在没配 Key 或调用失败时用兜底话术（只表达情绪，不给解题信息），同一次提交重复调用返回同一结果。
+- **提交后点评开关**（`user_ai_setting.submitReaction`，`V20__submit_reaction.sql`，默认开）：关了以后 `react` 返回 null（不调用模型、不存消息，前端也不调，只按结果做一下本地表情）；用户主动发消息时，「最近的提交与你的反应」改成直接取上次写入记忆之后（新对话从建对话起）判完的提交，只带结果，关之前点评过的带上当时说的话（`judgedSubmissionEvents`）。
 - **上下文占用**：流式结束时 LangChain4j 给的是整轮累计用量，当前上下文取最后一次调用的输入加输出（总数减去中间各次）。
 
 ### 账号（`account/` + `AccountServiceImpl`，接口在 `AccountController`：`/user/register`、`/user/login`、`/user/challenge`、`/user/email/*`、`/user/password/*`、`/user/admin/password/reset`）

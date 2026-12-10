@@ -37,6 +37,11 @@ public class AiSettingVO implements Serializable {
     @Schema(description = "思考强度：none 不思考 / low / high / max（默认 low）")
     private String thinkingEffort;
 
+    /**
+     * 提交后点评：判完题鸭鸭看结果说一句。关了不调用模型，也不在对话里留记录
+     */
+    private Boolean submitReaction;
+
     @Schema(description = "是否为模拟模式（开发环境默认开启，回复是固定话术）")
     private Boolean mockMode;
 }
