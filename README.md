@@ -42,6 +42,7 @@ flowchart LR
     F -- "/api" --> B["my-oj-backend（本仓库）<br/>题目、判题调度、AI 陪练"]
     B -- "ECDSA 签名请求" --> S["my-oj-sandbox<br/>Docker 里编译、运行代码"]
     B --> D[("MySQL 8.4")]
+    B --> R[("Redis 7.4<br/>登录会话")]
     B -. "用户自己的 Key" .-> L["DeepSeek"]
 ```
 
@@ -142,17 +143,19 @@ flowchart LR
 | Spring Boot | 3.5.16 | 基础框架 |
 | MyBatis-Plus | 3.5.17 | ORM |
 | MySQL + Flyway | 8.4 | 数据库；表结构由 Flyway 迁移管理，启动时自动执行 |
+| Redis + Spring Session | 7.4 | 登录会话（发版不掉线）；开发和测试默认不连 |
 | LangChain4j | 1.24.0 | AI 陪练（DeepSeek，OpenAI 兼容接口） |
 | Knife4j | 4.4.0 | 接口文档（OpenAPI 3） |
 | Hutool | 5.8.47 | 工具库 |
-| Docker Compose | - | 部署（MySQL + 后端 + 前端 nginx） |
+| Docker Compose | - | 部署（MySQL + Redis + 后端 + 前端 nginx） |
 
 ## 快速开始
 
 **前置条件**：JDK 21、Maven 3.6.3+；开发数据库用 Docker 一键启动（或自备 MySQL 8）。clone 后不需要创建任何配置文件。
 
 ```bash
-# 1. 启动开发数据库（MySQL 8.4，账号 root / oj_dev；首次启动只建空库 oj_db）
+# 1. 启动开发数据库（MySQL 8.4，账号 root / oj_dev；首次启动只建空库 oj_db）。
+#    同时起一个 Redis，默认用不上：会话在进程里，加 redis profile 才连它（见下面）
 docker compose -f deploy/docker-compose.dev.yml up -d
 
 # 2. 启动后端（自动激活 dev profile，默认使用模拟沙箱，监听 127.0.0.1:8102）
@@ -166,6 +169,7 @@ mvn spring-boot:run
 - **改表结构**：在 `src/main/resources/db/migration/` 加一个新版本（版本号接着往后排，如 `V10__xxx.sql`），后端启动时自动执行；执行过的版本不能再改。见 [AGENTS.md](./AGENTS.md) 的「数据库结构」。
 - **在 IDE 里运行** `MainApplication`：加 VM 参数 `-Dspring.profiles.active=dev`。
 - **联调真实沙箱**（[my-oj-sandbox](https://github.com/Huangjl-cn/my-oj-sandbox)）：`CODESANDBOX_TYPE=remote CODESANDBOX_URL=http://<沙箱地址>:8100 mvn spring-boot:run`。开发用的签名密钥对已内置，与沙箱的 dev 配置配对。
+- **会话放 Redis**（和线上一样，发版不掉线）：`mvn spring-boot:run -Dspring-boot.run.profiles=dev,redis`，连本机 `localhost:6379`。不加时不需要 Redis。
 - **AI 陪练**默认用模拟模型（不需要任何 Key，回复是固定话术）；要联调真实模型，用 `AI_MODE=live mvn spring-boot:run` 启动，再在页面的 AI 设置里保存自己的 DeepSeek Key。
 - **其他开发配置**都可以用环境变量覆盖，见 `src/main/resources/application-dev.yml`；也可以在项目根目录建 `config/application-dev.yml`（已被 gitignore）。
 
@@ -188,7 +192,7 @@ RUN_SANDBOX_TESTS=true CODESANDBOX_URL=http://<沙箱地址>:8100 mvn test -Dtes
 
 - **每次 push 和 PR**：`ci.yml` 跑 `mvn verify`。
 - **合进 master**：`deploy.yml` 构建 jar，在 GitHub 的 `production` 环境里批准后，通过 SSH 把 jar、Dockerfile 和 `docker-compose.yml` 送到服务器。服务器上的 `deploy/server/deploy.sh` 接手：
-  1. 构建镜像 `my-oj-backend:<提交号>`；
+  1. 构建镜像 `my-oj-backend:<提交号>`；`docker-compose.yml` 里新加的服务（比如 Redis）还没有容器的，先把它起来、等健康，起不来就停在这里，线上不动；
   2. 把镜像标成 `current` 并重建后端容器，新后端启动时 Flyway 执行还没执行过的表结构迁移（不用再手动执行 SQL）；
   3. 等健康检查 `/api/actuator/health` 通过，不通过就切回上一版本。
 - **重新部署旧提交**：Actions → Deploy → Run workflow，填提交号。
@@ -196,7 +200,7 @@ RUN_SANDBOX_TESTS=true CODESANDBOX_URL=http://<沙箱地址>:8100 mvn test -Dtes
 
 前端仓库的部署走同一个 `deploy.sh`（`frontend` 命令）。部署钥匙在服务器上被限定为只能执行这个脚本。
 
-服务器第一次接入自动部署时，用 root 运行一次 `deploy/server/setup-server.sh`（先加 `--check` 只看不改）。它会：
+服务器第一次接入自动部署时，用 root 运行一次 `deploy/server/setup-server.sh`（先加 `--check` 只看不改）；以后部署脚本改了，用 `--update` 只换脚本。它会：
 - 建部署账号 `deploy` 和部署钥匙；
 - 把前端改成版本目录结构；
 - 把正在运行的后端记成第一个版本。
@@ -216,7 +220,7 @@ my-oj/
 └── .deploy/                  # 部署记录和日志（deploy.log）
 ```
 
-- 启动 MySQL（宿主机 127.0.0.1:3307）、后端（127.0.0.1:8101）和前端 nginx（80/443）。
+- 启动 MySQL（宿主机 127.0.0.1:3307）、Redis（不映射端口，只有后端连得上）、后端（127.0.0.1:8101）和前端 nginx（80/443）。
 - 镜像固定使用 prod profile，接口文档和 SQL 日志关闭。
 - 应用使用只授权 `oj_db` 的 `oj_app` 账号；root 只能在容器内登录：`docker exec -it my-oj-db mysql -uroot -p`。账号在首次初始化数据卷时创建。
 
@@ -226,6 +230,7 @@ my-oj/
 |---|---|---|
 | `MYSQL_ROOT_PASSWORD` | MySQL root 密码，只用于运维 | 是 |
 | `MYSQL_PASSWORD` | 应用账号 `oj_app` 的密码 | 是 |
+| `REDIS_PASSWORD` | Redis 的密码，`openssl rand -hex 32` 生成 | 是 |
 | `CODESANDBOX_URL` | 沙箱地址，不带 `/executeCode`，如 `http://10.0.0.2:8100` | 否 |
 | `CODESANDBOX_AUTH_KEY_ID` | 签名 key-id，与沙箱生产配置一致 | 否 |
 | `CODESANDBOX_AUTH_PRIVATE_KEY` | 签名私钥（Base64 PKCS#8），生成方法见[沙箱调用鉴权](./docs/sandbox-auth/README.md) | 是 |
@@ -238,7 +243,7 @@ mvn clean package
 # 把 target/my-oj.jar 和 deploy/oj-backend/Dockerfile 上传到服务器的同一个目录，在那里执行：
 docker build -t my-oj-backend:manual .
 docker tag my-oj-backend:manual my-oj-backend:current
-# 在服务器的 my-oj 目录执行（表结构迁移在后端启动时自动执行）：
+# 在服务器的 my-oj 目录执行（表结构迁移在后端启动时自动执行）。compose 里新加了服务时先把它起来：docker compose up -d --wait <服务名>
 docker compose up -d --no-deps --force-recreate my-oj-backend
 docker exec my-oj-frontend nginx -s reload   # 后端换了容器，让 nginx 重新解析地址
 ```

@@ -16,6 +16,13 @@ spring:
       max-lifetime: 1800000
       # 连接都在用时最多等 5 秒就报错（默认 30 秒）：数据库慢的时候请求不会一个个排着等、把线程占光
       connection-timeout: 5000
+  # 登录会话存在 Redis：my-oj-redis 是 deploy/docker-compose.yml 里的服务名，密码来自 deploy/.env。
+  # Redis 连不上时健康检查是 DOWN（部署脚本切回上一版）；登录的请求失败，没登录的浏览不受影响
+  data:
+    redis:
+      host: my-oj-redis
+      port: 6379
+      password: ${REDIS_PASSWORD}
   # 发验证码邮件：阿里云邮件推送的 SMTP（ECS 封了 25 端口，用 465 + SSL）。
   # 账号是在邮件推送控制台建的发信地址，密码是给它设的 SMTP 密码
   mail:

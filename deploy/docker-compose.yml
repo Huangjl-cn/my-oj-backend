@@ -49,6 +49,50 @@ services:
     networks:
       - my-oj-network
 
+  # 登录会话（Spring Session），以后还有验证码和各种额度：发版重建后端容器时这些不丢。
+  # 只存会话这类小东西，正常几 MB；满了淘汰最久没用的（多半是闲置的会话），好过所有写入失败。
+  # AOF 每秒落盘（不做 RDB 快照），重建 Redis 容器会话也还在；不进每天的数据库备份（丢了就是重新登录一次）。
+  # 不映射端口，只有同一个网络里的后端连得上；密码来自 deploy/.env。
+  # 新加这个服务时，部署脚本在切换后端之前先把它起来（server/deploy.sh 的 start_new_services）
+  my-oj-redis:
+    image: redis:7.4-alpine
+    container_name: my-oj-redis
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      # 只给健康检查的 redis-cli 用
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?请在 deploy/.env 中设置 REDIS_PASSWORD}
+    # 必须以 redis-server 开头：镜像的入口脚本只在这时降成 redis 用户运行（套一层 sh -c 就是 root）。
+    # 密码和环境变量一样在 docker inspect 里看得到；进程列表里看不到（redis 启动后改写了自己的命令行）
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:?请在 deploy/.env 中设置 REDIS_PASSWORD}
+      - --maxmemory
+      - 64mb
+      - --maxmemory-policy
+      - allkeys-lru
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --save
+      - ""
+    # 64M 数据 + AOF 重写时 fork 出来的副本
+    mem_limit: 128m
+    oom_score_adj: -500
+    volumes:
+      - my-oj-redis-data:/data
+    healthcheck:
+      # redis-cli 从 REDISCLI_AUTH 读密码，不用写在命令行上
+      test: [ "CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -q PONG" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - my-oj-network
+
   my-oj-backend:
     # 镜像由部署脚本 server/deploy.sh 构建：每个版本打 my-oj-backend:<提交号>，正在用的那个再标成 current，
     # 回滚就是把 current 指回旧版本。这里不写 build，免得手动 up --build 用 oj-backend/ 下的旧 jar 覆盖掉 current
@@ -73,6 +117,7 @@ services:
       OSS_ACCESS_KEY_SECRET: ${OSS_ACCESS_KEY_SECRET:?请在 deploy/.env 中设置 OSS_ACCESS_KEY_SECRET}
       MAIL_USERNAME: ${MAIL_USERNAME:?请在 deploy/.env 中设置 MAIL_USERNAME}
       MAIL_PASSWORD: ${MAIL_PASSWORD:?请在 deploy/.env 中设置 MAIL_PASSWORD}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?请在 deploy/.env 中设置 REDIS_PASSWORD}
     mem_limit: 600m
     oom_score_adj: -500
     ports:
@@ -88,6 +133,8 @@ services:
       start_period: 180s
     depends_on:
       my-oj-db:
+        condition: service_healthy
+      my-oj-redis:
         condition: service_healthy
     networks:
       - my-oj-network
@@ -125,4 +172,5 @@ networks:
 
 volumes:
   my-oj-db-data:
+  my-oj-redis-data:
   my-oj-backend-logs:
