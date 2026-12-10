@@ -56,7 +56,8 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 2. **按题聚合视图** `group/page`：XML 中的自定义 SQL `selectQuestionGroupPage` / `countQuestionGroup`（窗口函数 `ROW_NUMBER` + `MIN(...) OVER`）；total 是题目数（`setSearchCount(false)` + 显式 count）；bestTime / bestMemory 分别独立取最小值（可能来自不同提交），统计范围随 `judgeResult` 等筛选变化，没有有效指标的行自动排除，null 排在最后。
 3. **指标击败率** `rank`：对比人群是同题、同语言、仅 Accepted（复用 `JudgeResultEnum.ACCEPTED.getSqlFragment()`）、含本人；"超过"按指标 `>=` 本次提交计（持平计入，首次通过为 1/1 = 100%）。只返回 Total / Beaten 计数，比例由前端计算。
 4. **学习统计** `progress/stats`（`getMyLearningStats`）：各标签的题目数 / 已通过 / 做过没通过（`QuestionStats.buildTagProgress`，难度标签不算）、各语言的提交次数和通过题数、最近第一次通过的 10 道题、一次通过的题数和最近 6 道、最近一年一天里各小时的提交次数（`selectUserHourCounts`）、判完的提交按结果分的次数（`selectUserVerdictCounts` 按「状态 + 消息第一行」分组，再用 `VerdictClassifier` 归类，中英文写法都认）、最常卡住的标签（`QuestionStats.buildTagAttempts`：已通过的题平均第几次才过，通过不到 2 道的标签不算）。「第一次通过是第几次提交」用两层 `ROW_NUMBER` 在 `selectUserFirstAccepted` 里一次算出；题目（id、title、tags）只查一次。按难度的进度（`progress/my`）和做题日历（`progress/calendar`）是另外的接口，不重复返回。
-5. **SQL 前提**：`judgeInfo` 列永远是合法 JSON（WAITING 行写 `"{}"`，见 `doQuestionSubmit`），以上 SQL 的 `JSON_EXTRACT` 依赖这一点；自定义 SQL 的列名直接用 camelCase（因为 `map-underscore-to-camel-case: false`）；窗口函数要求 MySQL 8.0+。
+5. **结果真列和每人每题状态**（`V21__submit_result_columns.sql`，已有数据由 Java 迁移 `V22__backfill_submit_results` 按主键每批 500 条回填，判定规则冻结在迁移里）：`question_submit` 的 `accepted`（1 / 0）、`timeMs`、`memoryKb`、`verdict`（`Verdict` 的名字）在判完时由 `SubmitResult` 按状态和判题信息算好、和状态一起写（通过 = 已判完而且消息逐字是 `Accepted`，和 `JudgeResultEnum.from`、前端一样；结果分类同 `VerdictClassifier`；判题失败一律系统错误、没有用时内存），排队、判题中的是 null。`user_question_status`（主键 userId + questionId）记通过过没有、第一次通过的提交和时间、第几次才过（按 id 数这道题这个人没删的提交），判完时在同一个事务里用一条 upsert 更新（`UserQuestionStatusMapper.recordJudged`：后交的先判完也取 id 更小的那次，通过过的不会变回没通过）。索引 `(questionId, language, accepted, timeMs)` / `(..., memoryKb)` 给击败率，`(userId, createTime)` 给日历和学习统计。
+6. **SQL 前提**：`judgeInfo` 列永远是合法 JSON（WAITING 行写 `"{}"`，见 `doQuestionSubmit`），以上 SQL 的 `JSON_EXTRACT` 依赖这一点；自定义 SQL 的列名直接用 camelCase（因为 `map-underscore-to-camel-case: false`）；窗口函数要求 MySQL 8.0+。
 
 ### 题目审核（`QuestionServiceImpl`，接口 `/question/review`）
 
@@ -221,7 +222,7 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 - **`map-underscore-to-camel-case: false`**：实体字段名必须与数据库列名完全一致（如 `userAccount`）。
 - **逻辑删除**：全局 `isDelete` 字段（MyBatis-Plus 全局配置）。
 - **状态与结果分离**：提交状态 `SUCCEED` 表示判题流程完成，不代表 Accepted；最终结果、首个错误用例或沙箱诊断在 `judgeInfo.message`，可能是多行文本。
-- **判题并发**：`claimWaitingSubmission`、`requeueRunningSubmission`、`updateStatusIfCurrent` 都是单条条件 SQL，保证 `WAITING → RUNNING → SUCCEED|FAILED`（或沙箱出错时 `RUNNING → WAITING`）；并发上限由 `SandboxSlots` 的名额控制，没有分布式锁。修改并发、重试或失败处理时，必须测试重复执行和终态。
+- **判题并发**：`claimWaitingSubmission`、`requeueRunningSubmission`、`finishSubmission` 都是单条条件 SQL，保证 `WAITING → RUNNING → SUCCEED|FAILED`（或沙箱出错时 `RUNNING → WAITING`）；终态只走 `finishSubmission`（正常判完经 `completeSubmissionAndUpdateStats`，判题失败、沙箱一直没结果、卡死回收判失败都是它），结果列和每人每题状态跟着在同一个事务里写，别再直接改 `status`；并发上限由 `SandboxSlots` 的名额控制，没有分布式锁。修改并发、重试或失败处理时，必须测试重复执行和终态。
 
 ## 配置（`src/main/resources/`）
 
