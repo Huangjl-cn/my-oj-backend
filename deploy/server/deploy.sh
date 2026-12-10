@@ -9,7 +9,8 @@
 # 命令：
 #   frontend <提交号>           从标准输入读前端包（dist/ 和 nginx.conf 的 tar.gz），部署为新版本
 #   backend <提交号>            从标准输入读后端包（my-oj.jar、Dockerfile、docker-compose.yml 的 tar.gz）。
-#                               表结构由后端启动时的 Flyway 迁移负责，这里不执行 SQL；旧包里多带的 create_table.sql 不理会
+#                               表结构由后端启动时的 Flyway 迁移负责，这里不执行 SQL；旧包里多带的 create_table.sql 不理会。
+#                               compose 里新加的服务（还没有容器的）先起来、等它健康，再切换后端；已有的服务不碰
 #   sandbox <提交号>            从标准输入读沙箱的离线部署包（jar、Java 8、oj-runner、SHA256SUMS 的 tar.gz），
 #                               放进 /opt/oj-code-sandbox/releases、切换 current、重启 systemd 服务（只有这一条 sudo）
 #   rollback frontend|backend|sandbox   切回上一个版本
@@ -27,6 +28,8 @@ readonly DEFAULT_CONFIG=/etc/my-oj-deploy.conf
 readonly KEEP_RELEASES=5
 readonly MAX_UPLOAD_BYTES=$((400 * 1024 * 1024))
 readonly HEALTH_TIMEOUT_SECONDS=300
+# compose 里新加的服务（Redis 这类）从拉镜像到健康最多等多久
+readonly NEW_SERVICE_TIMEOUT_SECONDS=300
 readonly LOCK_WAIT_SECONDS=900
 
 readonly BACKEND_SERVICE=my-oj-backend
@@ -355,7 +358,35 @@ update_compose_file() {
     cat -- "$new" >"$COMPOSE_FILE"
     find "$BACKEND_STATE" -maxdepth 1 -name 'docker-compose.*.yml' -printf '%f\n' | sort | head -n -10 |
         while IFS= read -r old; do rm -f -- "$BACKEND_STATE/$old"; done
-    log "docker-compose.yml 已更新。这次只重建后端；数据库和 nginx 的配置变化要在服务器上执行 docker compose up -d 才生效"
+    log "docker-compose.yml 已更新。新加的服务会先起来，再重建后端；已有的数据库、nginx 等的配置变化要在服务器上执行 docker compose up -d 才生效"
+}
+
+# compose 里有、但还没有容器的服务（新加的 Redis 这类）：切换后端之前先起来，等它健康（新后端可能离不开它）。
+# 已经有容器的服务一律不碰，停着的也不碰（可能是有意停的）。起不来就删掉这次建的容器（数据卷留着），
+# 后端不切换，下次部署再试
+start_new_services() {
+    local existing services service
+    services=$(compose config --services) || fail "读不出 docker-compose.yml 里的服务"
+    existing=$(compose ps -a --services) || fail "读不出现有的容器"
+    # 服务名从 3 号描述符读：循环里的 docker 命令不会吃掉它
+    while IFS= read -r service <&3; do
+        if [[ -z $service || $service == "$BACKEND_SERVICE" ]] || grep -qxF -- "$service" <<<"$existing"; then
+            continue
+        fi
+        log "compose 里新加了服务 $service，先把它起来（最多等 $NEW_SERVICE_TIMEOUT_SECONDS 秒）"
+        if compose up -d --no-deps --wait --wait-timeout "$NEW_SERVICE_TIMEOUT_SECONDS" "$service" >/dev/null 2>&1; then
+            log "$service 已经起来并通过健康检查"
+            continue
+        fi
+        if [[ -n $LOG_FILE ]]; then
+            {
+                printf -- '---- %s %s 没有起来：docker compose logs --tail 100 ----\n' "$(date '+%F %T')" "$service"
+                compose logs --no-color --tail 100 "$service" 2>&1 || true
+            } >>"$LOG_FILE"
+        fi
+        compose rm -fs "$service" >/dev/null 2>&1 || true
+        fail "新服务 $service 没有起来（容器日志只写进了服务器上的部署日志），后端没有切换，线上还是原来的版本"
+    done 3<<<"$services"
 }
 
 prune_backend_images() {
@@ -429,6 +460,8 @@ deploy_backend() {
     docker build -q -t "$BACKEND_IMAGE:$sha" "$context" >/dev/null
     # 手动部署用到的 Dockerfile 也同步一份
     cp -- "$package/Dockerfile" "$MY_OJ_DIR/oj-backend/Dockerfile"
+
+    start_new_services
 
     previous=$(backend_current)
     log "切换后端到 $sha"
