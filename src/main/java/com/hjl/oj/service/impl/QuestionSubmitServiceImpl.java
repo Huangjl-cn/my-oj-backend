@@ -350,10 +350,15 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
                 .eq(QuestionSubmit::getStatus, QuestionSubmitStatusEnum.RUNNING.getValue())
                 .lt(QuestionSubmit::getUpdateTime, staleThreshold)
                 .ge(QuestionSubmit::getJudgeAttempts, maxAttempts));
+        // 一条写不进去只记日志、接着处理别的，也不耽误下面重新排队：留在 RUNNING 的下一轮再试
         int failed = 0;
         for (QuestionSubmit submission : exhausted) {
-            if (finishSubmission(submission, QuestionSubmitStatusEnum.FAILED, failedJudgeInfo)) {
-                failed++;
+            try {
+                if (finishSubmission(submission, QuestionSubmitStatusEnum.FAILED, failedJudgeInfo)) {
+                    failed++;
+                }
+            } catch (RuntimeException e) {
+                log.error("卡死的提交判失败时出错，questionSubmitId={}", submission.getId(), e);
             }
         }
         LambdaUpdateWrapper<QuestionSubmit> requeueWrapper = new LambdaUpdateWrapper<>();

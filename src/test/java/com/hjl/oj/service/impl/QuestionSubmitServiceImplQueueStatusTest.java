@@ -160,6 +160,31 @@ class QuestionSubmitServiceImplQueueStatusTest {
         assertTrue(requeueSql.matches("(?s).*(judgeAttempts|judge_attempts) <.*"), requeueSql);
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void recoverStaleRunningSubmissionsKeepsGoingWhenOneCannotBeFailed() {
+        // 第一条写不进去（比如这一行有问题），第二条照样判失败，其余的照样重新排队
+        QuestionSubmit broken = new QuestionSubmit();
+        broken.setId(31L);
+        broken.setUserId(7L);
+        broken.setQuestionId(8L);
+        QuestionSubmit fine = new QuestionSubmit();
+        fine.setId(32L);
+        fine.setUserId(7L);
+        fine.setQuestionId(9L);
+        when(questionSubmitMapper.selectList(any(Wrapper.class))).thenReturn(List.of(broken, fine));
+        when(questionSubmitMapper.update(isNull(), any()))
+                .thenThrow(new IllegalStateException("写不进去"))
+                .thenReturn(1)
+                .thenReturn(3);
+
+        int[] recovered = questionSubmitService.recoverStaleRunningSubmissions(new Date(), 3, "{\"message\":\"系统错误\"}");
+
+        assertArrayEquals(new int[]{3, 1}, recovered);
+        verify(userQuestionStatusMapper).recordJudged(7L, 9L, 32L, null, false, null);
+        verify(questionSubmitMapper, times(3)).update(isNull(), any());
+    }
+
     private QuestionSubmit waitingSubmit(long id) {
         QuestionSubmit questionSubmit = new QuestionSubmit();
         questionSubmit.setId(id);

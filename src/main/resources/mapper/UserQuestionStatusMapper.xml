@@ -4,7 +4,8 @@
         "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.hjl.oj.mapper.UserQuestionStatusMapper">
 
-    <!-- ON DUPLICATE KEY UPDATE 从左往右赋值、后面的读到前面改过的值：所以 firstAcceptedId 放在最后，
+    <!-- 新值的行别名 j 给列另起名字（jAccepted……）：和表的列同名的话，UPDATE 里不加前缀的列名有歧义，MySQL 直接报错。
+         ON DUPLICATE KEY UPDATE 从左往右赋值、后面的读到前面改过的值：所以 firstAcceptedId 放在最后，
          前面几项比较的都是原来的 firstAcceptedId -->
     <insert id="recordJudged">
         INSERT INTO user_question_status
@@ -14,14 +15,14 @@
                     <when test="accepted">#{submissionId}, #{submitTime}, #{attemptsToAccept}</when>
                     <otherwise>NULL, NULL, NULL</otherwise>
                 </choose>)
-        AS new
+        AS j (jUserId, jQuestionId, jAccepted, jFirstId, jFirstTime, jAttempts)
         ON DUPLICATE KEY UPDATE
-            attemptsToAccept  = IF(new.accepted = 1 AND (firstAcceptedId IS NULL OR new.firstAcceptedId &lt; firstAcceptedId),
-                                   new.attemptsToAccept, attemptsToAccept),
-            firstAcceptedTime = IF(new.accepted = 1 AND (firstAcceptedId IS NULL OR new.firstAcceptedId &lt; firstAcceptedId),
-                                   new.firstAcceptedTime, firstAcceptedTime),
-            firstAcceptedId   = IF(new.accepted = 1 AND (firstAcceptedId IS NULL OR new.firstAcceptedId &lt; firstAcceptedId),
-                                   new.firstAcceptedId, firstAcceptedId),
-            accepted          = GREATEST(accepted, new.accepted)
+            attemptsToAccept  = IF(jAccepted = 1 AND (firstAcceptedId IS NULL OR jFirstId &lt; firstAcceptedId),
+                                   jAttempts, attemptsToAccept),
+            firstAcceptedTime = IF(jAccepted = 1 AND (firstAcceptedId IS NULL OR jFirstId &lt; firstAcceptedId),
+                                   jFirstTime, firstAcceptedTime),
+            firstAcceptedId   = IF(jAccepted = 1 AND (firstAcceptedId IS NULL OR jFirstId &lt; firstAcceptedId),
+                                   jFirstId, firstAcceptedId),
+            accepted          = GREATEST(accepted, jAccepted)
     </insert>
 </mapper>
