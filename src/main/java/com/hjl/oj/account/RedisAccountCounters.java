@@ -18,30 +18,27 @@ public class RedisAccountCounters implements AccountCounters {
     static final String PREFIX = "oj:rl:";
 
     /**
-     * 参数：现在、时间窗、上限、这一次的成员。先去掉时间窗外的，没到上限就记一次
+     * 参数（都是 Java 算好的十进制整数，Lua 里不做数字和字符串的转换）：现在、时间窗起点（现在 - 时间窗，
+     * 分数不大于它的都在窗外）、时间窗（毫秒，也是过期时间）、上限、这一次的成员。先去掉窗外的，没到上限就记一次
      */
     private static final RedisScript<Long> TRY_ACQUIRE = RedisScript.of("""
-            local now = tonumber(ARGV[1])
-            local window = tonumber(ARGV[2])
-            redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)
-            if redis.call('ZCARD', KEYS[1]) < tonumber(ARGV[3]) then
-              redis.call('ZADD', KEYS[1], now, ARGV[4])
-              redis.call('PEXPIRE', KEYS[1], window)
+            redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[2])
+            if redis.call('ZCARD', KEYS[1]) < tonumber(ARGV[4]) then
+              redis.call('ZADD', KEYS[1], ARGV[1], ARGV[5])
+              redis.call('PEXPIRE', KEYS[1], ARGV[3])
               return 1
             end
             return 0
             """, Long.class);
 
     /**
-     * 参数：现在、时间窗、最多留几条、这一次的成员。记一次，只留最近的几条
+     * 参数：现在、时间窗起点、时间窗、只留最近的几条之外的最后一名（-(几条 + 1)）、这一次的成员。记一次，只留最近的几条
      */
     private static final RedisScript<Long> RECORD = RedisScript.of("""
-            local now = tonumber(ARGV[1])
-            local window = tonumber(ARGV[2])
-            redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)
-            redis.call('ZADD', KEYS[1], now, ARGV[4])
-            redis.call('ZREMRANGEBYRANK', KEYS[1], 0, -(tonumber(ARGV[3]) + 1))
-            redis.call('PEXPIRE', KEYS[1], window)
+            redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[2])
+            redis.call('ZADD', KEYS[1], ARGV[1], ARGV[5])
+            redis.call('ZREMRANGEBYRANK', KEYS[1], 0, ARGV[4])
+            redis.call('PEXPIRE', KEYS[1], ARGV[3])
             return 1
             """, Long.class);
 
@@ -70,15 +67,18 @@ public class RedisAccountCounters implements AccountCounters {
     @Override
     public void record(String key, Duration window, int keepAtMost) {
         long now = clock.getAsLong();
+        long lastToDrop = -(Math.max(1, keepAtMost) + 1L);
         RedisCalls.call(() -> redis.execute(RECORD, List.of(PREFIX + key), String.valueOf(now),
-                String.valueOf(window.toMillis()), String.valueOf(Math.max(1, keepAtMost)), member(now)));
+                String.valueOf(now - window.toMillis()), String.valueOf(window.toMillis()),
+                String.valueOf(lastToDrop), member(now)));
     }
 
     @Override
     public boolean tryAcquire(String key, int limit, Duration window) {
         long now = clock.getAsLong();
         Long allowed = RedisCalls.call(() -> redis.execute(TRY_ACQUIRE, List.of(PREFIX + key), String.valueOf(now),
-                String.valueOf(window.toMillis()), String.valueOf(limit), member(now)));
+                String.valueOf(now - window.toMillis()), String.valueOf(window.toMillis()), String.valueOf(limit),
+                member(now)));
         return allowed != null && allowed == 1L;
     }
 
