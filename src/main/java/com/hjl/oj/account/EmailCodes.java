@@ -7,16 +7,13 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
-import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Duration;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.LongSupplier;
 
 /**
- * 邮箱验证码：6 位数字，10 分钟有效，最多试 5 次，用过就作废。只存在内存里（重启后要重新获取），只存哈希。
- * 发之前查频率：同一邮箱同一用途 60 秒一次、一个邮箱一天 10 封、一个 IP 一天 20 封、全站一天 200 封
+ * 邮箱验证码：6 位数字，10 分钟有效，最多试 5 次，用过就作废，只存哈希。
+ * 发之前查频率：同一邮箱同一用途 60 秒一次、一个邮箱一天 10 封、一个 IP 一天 20 封、全站一天 200 封。
+ * 验证码和冷却存在 {@link EmailCodeStore}，频率记在 {@link AccountCounters}：线上都在 Redis，发版后照样有效
  */
 @Slf4j
 @Component
@@ -60,109 +57,83 @@ public class EmailCodes {
 
     private final AccountMailer mailer;
 
-    private final AttemptCounter counter;
+    private final AccountCounters counter;
 
-    private final LongSupplier clock;
+    private final EmailCodeStore store;
 
     private final SecureRandom random = new SecureRandom();
 
-    private final Map<String, Entry> codes = new ConcurrentHashMap<>();
-
-    private static final class Entry {
-        private final byte[] hash;
-        private final long sentAt;
-        private final long expiresAt;
-        private int attempts;
-
-        private Entry(byte[] hash, long sentAt, long expiresAt) {
-            this.hash = hash;
-            this.sentAt = sentAt;
-            this.expiresAt = expiresAt;
-        }
-    }
-
     @Autowired
-    public EmailCodes(AccountProperties properties, AccountMailer mailer, AttemptCounter counter) {
-        this(properties, mailer, counter, System::currentTimeMillis);
-    }
-
-    EmailCodes(AccountProperties properties, AccountMailer mailer, AttemptCounter counter, LongSupplier clock) {
+    public EmailCodes(AccountProperties properties, AccountMailer mailer, AccountCounters counter,
+                      EmailCodeStore store) {
         this.properties = properties;
         this.mailer = mailer;
         this.counter = counter;
-        this.clock = clock;
+        this.store = store;
     }
 
     /**
      * 发一封验证码。email 要先 {@link Emails#normalize} 过
      */
     public void send(Purpose purpose, String email, String ip) {
-        long now = clock.getAsLong();
         String key = key(purpose, email);
-        Entry last = codes.get(key);
-        long cooldown = properties.getCodeCooldownSeconds() * 1000L;
-        if (last != null && now - last.sentAt < cooldown) {
-            long wait = (cooldown - (now - last.sentAt) + 999) / 1000;
-            throw new BusinessException(ErrorCode.ACCOUNT_RATE_LIMITED, "验证码已经发了，" + wait + " 秒后可以重发");
+        // 先占住冷却（同一邮箱同一用途同时点两次只发一封）；这次没发出去就取消，马上可以再发
+        long wait = store.startCooldown(key, Duration.ofSeconds(properties.getCodeCooldownSeconds()));
+        if (wait > 0) {
+            throw new BusinessException(ErrorCode.ACCOUNT_RATE_LIMITED,
+                    "验证码已经发了，" + (wait + 999) / 1000 + " 秒后可以重发");
         }
-        if (!counter.tryAcquire("code-email:" + email, properties.getCodesPerEmailPerDay(), DAY)) {
-            throw new BusinessException(ErrorCode.ACCOUNT_RATE_LIMITED, "这个邮箱今天收到的验证码太多了，明天再试");
-        }
-        if (!counter.tryAcquire("code-ip:" + ip, properties.getCodesPerIpPerDay(), DAY)) {
-            throw new BusinessException(ErrorCode.ACCOUNT_RATE_LIMITED, "操作太频繁，明天再试");
-        }
-        if (!counter.tryAcquire("code-all", properties.getMailsPerDay(), DAY)) {
-            log.warn("今天发出的邮件已经到上限 {} 封", properties.getMailsPerDay());
-            throw new BusinessException(ErrorCode.ACCOUNT_RATE_LIMITED, "今天发出的邮件太多了，明天再试");
-        }
-        String code = String.format("%06d", random.nextInt(1_000_000));
+        boolean saved = false;
         try {
-            mailer.send(email, CodeMail.of(purpose, code, properties.getCodeTtlMinutes(),
-                    properties.getMail().getSiteUrl()));
-        } catch (RuntimeException e) {
-            log.error("给 {} 发验证码失败", Emails.mask(email), e);
-            throw new BusinessException(ErrorCode.OPERATION_ERROR, "邮件没发出去，稍后再试");
+            if (!counter.tryAcquire("code-email:" + email, properties.getCodesPerEmailPerDay(), DAY)) {
+                throw new BusinessException(ErrorCode.ACCOUNT_RATE_LIMITED, "这个邮箱今天收到的验证码太多了，明天再试");
+            }
+            if (!counter.tryAcquire("code-ip:" + ip, properties.getCodesPerIpPerDay(), DAY)) {
+                throw new BusinessException(ErrorCode.ACCOUNT_RATE_LIMITED, "操作太频繁，明天再试");
+            }
+            if (!counter.tryAcquire("code-all", properties.getMailsPerDay(), DAY)) {
+                log.warn("今天发出的邮件已经到上限 {} 封", properties.getMailsPerDay());
+                throw new BusinessException(ErrorCode.ACCOUNT_RATE_LIMITED, "今天发出的邮件太多了，明天再试");
+            }
+            String code = String.format("%06d", random.nextInt(1_000_000));
+            try {
+                mailer.send(email, CodeMail.of(purpose, code, properties.getCodeTtlMinutes(),
+                        properties.getMail().getSiteUrl()));
+            } catch (RuntimeException e) {
+                log.error("给 {} 发验证码失败", Emails.mask(email), e);
+                throw new BusinessException(ErrorCode.OPERATION_ERROR, "邮件没发出去，稍后再试");
+            }
+            store.save(key, hash(code), Duration.ofMinutes(properties.getCodeTtlMinutes()));
+            saved = true;
+        } finally {
+            if (!saved) {
+                cancelCooldown(key);
+            }
         }
-        long ttl = Duration.ofMinutes(properties.getCodeTtlMinutes()).toMillis();
-        codes.put(key, new Entry(hash(code), now, now + ttl));
-        sweep(now);
     }
 
     /**
      * 核对验证码，对了就作废；不对、过期、试太多次都抛异常
      */
     public void verify(Purpose purpose, String email, String code) {
-        long now = clock.getAsLong();
-        String key = key(purpose, email);
         String value = StringUtils.trimToEmpty(code);
-        boolean[] matched = {false};
-        boolean[] known = {false};
-        codes.computeIfPresent(key, (k, entry) -> {
-            if (now > entry.expiresAt || entry.attempts >= properties.getCodeMaxAttempts()) {
-                return null;
+        switch (store.check(key(purpose, email), hash(value), properties.getCodeMaxAttempts())) {
+            case MATCHED -> {
             }
-            known[0] = true;
-            if (MessageDigest.isEqual(entry.hash, hash(value))) {
-                matched[0] = true;
-                return null;
-            }
-            entry.attempts++;
-            return entry.attempts >= properties.getCodeMaxAttempts() ? null : entry;
-        });
-        if (!known[0]) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "验证码已失效，请重新获取");
-        }
-        if (!matched[0]) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "验证码不对");
+            case WRONG -> throw new BusinessException(ErrorCode.PARAMS_ERROR, "验证码不对");
+            case MISSING -> throw new BusinessException(ErrorCode.PARAMS_ERROR, "验证码已失效，请重新获取");
         }
     }
 
-    int pending() {
-        return codes.size();
-    }
-
-    private void sweep(long now) {
-        codes.values().removeIf(entry -> now > entry.expiresAt);
+    /**
+     * 取消冷却失败（Redis 这时多半也连不上）不盖掉原来的错误，冷却到时自己过期
+     */
+    private void cancelCooldown(String key) {
+        try {
+            store.cancelCooldown(key);
+        } catch (RuntimeException e) {
+            log.warn("取消验证码冷却失败：{}", e.toString());
+        }
     }
 
     private static String key(Purpose purpose, String email) {

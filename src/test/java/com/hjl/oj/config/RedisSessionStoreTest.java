@@ -1,5 +1,9 @@
 package com.hjl.oj.config;
 
+import com.hjl.oj.account.AccountCounters;
+import com.hjl.oj.account.EmailCodeStore;
+import com.hjl.oj.account.RedisAccountCounters;
+import com.hjl.oj.account.RedisEmailCodeStore;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 带 redis profile（和生产一样）时会话存在 Redis：只检查装配和配置，不连真的 Redis（启动时不建连接）。
+ * 带 redis profile（和生产一样）时会话、账号的计数和验证码存在 Redis：只检查装配和配置，不连真的 Redis（启动时不建连接）。
  * 过期时间和 Cookie 沿用 server.servlet.session.*：Cookie 的路径必须是 /，取 /img/check/ 下的图时浏览器才会带上它
  */
 @SpringBootTest
@@ -41,6 +45,18 @@ class RedisSessionStoreTest {
 
     @Autowired
     private CookieSerializer cookieSerializer;
+
+    @Autowired
+    private AccountCounters accountCounters;
+
+    @Autowired
+    private EmailCodeStore emailCodeStore;
+
+    @Test
+    void accountLimitsAndCodesLiveInRedisToo() {
+        assertInstanceOf(RedisAccountCounters.class, accountCounters);
+        assertInstanceOf(RedisEmailCodeStore.class, emailCodeStore);
+    }
 
     @Test
     void redisCallsGiveUpAfterHalfASecond() {

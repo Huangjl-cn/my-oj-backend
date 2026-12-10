@@ -4,7 +4,7 @@
 
 ## 项目概述
 
-在线判题系统（Online Judge）后端。技术栈：**Spring Boot 3.5 + Java 21 + MyBatis-Plus 3.5**（spring-boot3 starter + mybatis-plus-jsqlparser 分页插件，每页最多 100 条兜底，见 `MyBatisPlusConfig`）+ Hutool + Knife4j（OpenAPI 3 + Jakarta）。没有 Spring Security，鉴权用自定义 session + AOP 切面；线上的登录会话存在 Redis（Spring Session），开发和测试默认不连 Redis。
+在线判题系统（Online Judge）后端。技术栈：**Spring Boot 3.5 + Java 21 + MyBatis-Plus 3.5**（spring-boot3 starter + mybatis-plus-jsqlparser 分页插件，每页最多 100 条兜底，见 `MyBatisPlusConfig`）+ Hutool + Knife4j（OpenAPI 3 + Jakarta）。没有 Spring Security，鉴权用自定义 session + AOP 切面；线上的登录会话（Spring Session）、账号安全的计数和验证码存在 Redis，开发和测试默认不连 Redis。
 
 用户代码在独立的代码沙箱 [my-oj-sandbox](https://github.com/Huangjl-cn/my-oj-sandbox) 中执行，接口约定见 `docs/sandbox-contract.md`。**不要在本后端里运行用户提交的代码。**
 
@@ -13,7 +13,7 @@
 ```bash
 docker compose -f deploy/docker-compose.dev.yml up -d   # 开发库：MySQL 8.4，root / oj_dev，首次启动只建空库 oj_db（表由 Flyway 建）；另有一个 Redis，只在 redis profile 下连
 mvn spring-boot:run          # 本地运行：pom 自动激活 dev profile，127.0.0.1:8102，context-path /api
-mvn test                     # 全部测试，不依赖数据库和沙箱
+mvn test                     # 全部测试，不依赖数据库、沙箱和 Redis
 mvn test -Dtest=类名          # 单个测试类
 mvn clean package            # 构建，产物 target/my-oj.jar
 ```
@@ -191,7 +191,13 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 - **密码**（`PasswordHasher`）：BCrypt（Hutool，2^10 轮）。以前的「固定盐 + MD5」照样认，登录成功时换成 BCrypt，不用迁移数据。**换过的密码旧版本认不出**：上线后别手动回滚到这之前的版本，真要回滚，这期间登录过、注册的人要管理员重置密码。密码 8 到 64 位；管理员新建用户、重置密码都生成 10 位临时密码（`newTempPassword`，去掉了容易看混的字符），只在那次返回里给。
 - **注册**：账号 4 到 20 位字母、数字、下划线（老账号不受影响），昵称 1 到 20 字，邮箱要验证码（`purpose=register`，发之前查邮箱没被占用）；一个 IP 一天最多注册 5 个（`account.registrations-per-ip-per-day`）。
 - **人机校验**（`ProofOfWork`）：工作量证明，浏览器找 nonce 让 `SHA-256(challenge + nonce)` 开头有 N 个 0 比特（发验证码 18，登录 20）。题目自带用途、难度、到期时间和 HMAC 签名（密钥每次启动随机生成，重启后旧题作废），后端不存题目；用过的记到过期，不能用两次。发验证码、找回密码一定要；登录只在 15 分钟内这个账号输错 5 次或这个 IP 输错 20 次以后要（返回 `CHALLENGE_REQUIRED` 42800）。
-- **验证码**（`EmailCodes`）：6 位数字，10 分钟、最多试 5 次、用过作废，只存哈希，在内存里（重启后要重新获取）。发之前查频率（`ACCOUNT_RATE_LIMITED` 42920）：同一邮箱同一用途 60 秒、一个邮箱一天 10 封、一个 IP 一天 20 封、全站一天 200 封（阿里云邮件推送的免费额度一天最多用 200 封）。计数都在 `AttemptCounter`（内存，单实例内有效）。
+- **验证码**（`EmailCodes`）：6 位数字，10 分钟、最多试 5 次、用过作废，只存哈希。发之前查频率（`ACCOUNT_RATE_LIMITED` 42920）：同一邮箱同一用途 60 秒、一个邮箱一天 10 封、一个 IP 一天 20 封、全站一天 200 封（阿里云邮件推送的免费额度一天最多用 200 封）。60 秒冷却先占住再发信，没发出去（到了每天的上限、邮件发不出）就取消。
+- **计数和验证码存在哪**（`AccountConfig` 按有没有 Redis 连接选，规则两边一样，`AccountCountersContract` / `EmailCodeStoreContract` 两种实现跑同一套测试）：
+  - 线上在 Redis，发版不清零。计数（`RedisAccountCounters`）是有序集合 `oj:rl:{键}`（键如 `code-email:…`、`code-ip:…`、`code-all`、`register-ip:…`、`login-account:…`、`login-ip:…`），一次一个成员、分数是时间，Lua 里去掉时间窗外的再计数（滑动窗口），过期时间等于时间窗。验证码（`RedisEmailCodeStore`）是哈希 `oj:code:{用途}:{邮箱}`（验证码哈希、试错次数，过期时间就是有效期），Lua 里原子核对；冷却是 `oj:code-cooldown:{用途}:{邮箱}`（`SET NX PX`）。
+  - 开发和测试在内存（`MemoryAccountCounters` 基于 `AttemptCounter`、`MemoryEmailCodeStore`），重启清零。
+  - Redis 出错（连不上、超时）回「服务暂时不可用，稍后再试」（`SYSTEM_ERROR`，`RedisCalls`），不退回内存，否则发版、重启时额度又被放大。
+  - 登录失败的计数每个键最多留到阈值那么多条（只关心到没到阈值），按账号计时账号名只取前 64 个字符（登录时账号可以随便填）。
+  - 按分钟算的限制（提交、下载出错用例、聊天）仍然直接用内存里的 `AttemptCounter` / `ChatRateLimiter`：发版最多多放一分钟。人机校验用过的题也在内存（密钥每次启动重新生成，旧题本来就作废）。
 - **发信**（`AccountMailer`，按 `account.mail.mode` 选）：dev 是 `log`，只把邮件的标题和纯文字版（含验证码）打进日志；prod 是 `smtp`，经阿里云邮件推送的 SMTP（`smtpdm.aliyun.com:465`，SSL），账号即发件地址 `MAIL_USERNAME`，密码 `MAIL_PASSWORD`。健康检查不包括邮件（`management.health.mail.enabled=false`）。
 - **验证码邮件**（`CodeMail`）：HTML 版套 `resources/mail/code.html`（表格排版 + 行内样式，各家邮箱才显示得一样），和内容相同的纯文字版一起发，鸭鸭 `mail/logo.png` 作为附件嵌在信里（`cid:logo`）；三种用途只换标题和第一句。邮件标题「123456 是你的 MyOJ 验证码」，底部的网站地址是 `account.mail.site-url`（默认 `https://myoj.space`）。
 - **IP**（`ClientIp`）：取 nginx 的 `X-Real-IP`（nginx 会覆盖浏览器带的同名头；后端端口只在本机，外面伪造不了），没有就用连接地址。
@@ -233,7 +239,8 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 
 - JUnit 5 + Spring Boot Test + Mockito。测试放在与被测代码相同的包下，覆盖成功和校验失败两类路径。
 - 加载 Spring 上下文的测试统一用 `@ActiveProfiles({"dev", "test"})`，上下文不连数据库。
-- `CodeSandboxTest` 调用真实沙箱，默认跳过；需要时设 `RUN_SANDBOX_TESTS=true`，沙箱地址用 `CODESANDBOX_URL`。其他测试用 mock 或本机临时端口（参考 `RemoteCodeSandboxTest`）。
+- `CodeSandboxTest` 调用真实沙箱，默认跳过；需要时设 `RUN_SANDBOX_TESTS=true`，沙箱地址用 `CODESANDBOX_URL`。
+- 账号计数和验证码的 Redis 版（`RedisAccountCountersTest`、`RedisEmailCodeStoreTest`）连真 Redis，默认跳过；设 `RUN_REDIS_TESTS=true` 才跑，地址用 `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD`（默认 `localhost:6379`、不带密码），只动带随机前缀的键、跑完删掉。CI 另起一个 Redis 服务，每次都跑。其他测试用 mock 或本机临时端口（参考 `RemoteCodeSandboxTest`）。
 - 测试类命名 `*Test`，方法名描述被测行为。
 - Mockito 由 surefire 以 `-javaagent` 加载（见 pom）。在 IDE 里直接运行测试报 MockMaker 初始化失败时，给 JVM 加同样的 `-javaagent:<mockito-core jar>`。
 - **压测**（`tools/loadtest/`，说明见里面的 README）：假沙箱 + 100 人同时提交并像页面一样轮询，记请求量、SQL 数、后端内存和判对判错；可以让假沙箱中途断开或返回 503。改判题调度、失败处理、限流、内存配置时前后各跑一次对比。

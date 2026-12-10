@@ -41,6 +41,18 @@ class AttemptCounterTest {
     }
 
     @Test
+    void recordCanKeepOnlyTheLatestFew() {
+        Duration window = Duration.ofMinutes(15);
+        for (int i = 0; i < 30; i++) {
+            counter.record("login-account:x", 5);
+        }
+        assertEquals(5, counter.count("login-account:x", window));
+        counter.record("plain");
+        counter.record("plain");
+        assertEquals(2, counter.count("plain", window));
+    }
+
+    @Test
     void sweepForgetsKeysOlderThanADay() {
         counter.record("old");
         now.addAndGet(Duration.ofDays(1).toMillis());

@@ -3,7 +3,7 @@ package com.hjl.oj.service.impl;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.hjl.oj.account.AccountProperties;
-import com.hjl.oj.account.AttemptCounter;
+import com.hjl.oj.account.AccountCounters;
 import com.hjl.oj.account.ClientIp;
 import com.hjl.oj.account.EmailCodes;
 import com.hjl.oj.account.Emails;
@@ -44,7 +44,7 @@ import java.util.regex.Pattern;
 
 
 /**
- * 账号安全。频率和失败次数记在内存里（{@link AttemptCounter}），验证码见 {@link EmailCodes}，
+ * 账号安全。频率和失败次数见 {@link AccountCounters}（线上在 Redis，发版不清零），验证码见 {@link EmailCodes}，
  * 人机校验见 {@link ProofOfWork}，密码哈希见 {@link PasswordHasher}
  */
 @Slf4j
@@ -73,6 +73,11 @@ public class AccountServiceImpl implements AccountService {
 
     private static final String EMAIL_TAKEN = "这个邮箱已经绑定了别的账号";
 
+    /**
+     * 登录失败按账号计数时，账号名最多取这么长（登录时账号可以随便填，键不能跟着无限长）
+     */
+    private static final int MAX_ACCOUNT_KEY = 64;
+
     @Resource
     private UserService userService;
 
@@ -86,7 +91,7 @@ public class AccountServiceImpl implements AccountService {
     private EmailCodes emailCodes;
 
     @Resource
-    private AttemptCounter attempts;
+    private AccountCounters attempts;
 
     @Resource
     private AccountProperties properties;
@@ -157,7 +162,7 @@ public class AccountServiceImpl implements AccountService {
             }
             id = user.getId();
         }
-        attempts.record(ipKey);
+        attempts.record(ipKey, DAY, properties.getRegistrationsPerIpPerDay());
         return id;
     }
 
@@ -180,8 +185,8 @@ public class AccountServiceImpl implements AccountService {
         }
         User user = userService.getOne(new QueryWrapper<User>().eq("userAccount", account));
         if (user == null || !passwordHasher.matches(password, user.getUserPassword())) {
-            attempts.record(accountKey);
-            attempts.record(ipKey);
+            attempts.record(accountKey, window, properties.getLoginFailuresPerAccount());
+            attempts.record(ipKey, window, properties.getLoginFailuresPerIp());
             log.info("登录失败：账号和密码对不上");
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "账号或密码错误");
         }
@@ -345,7 +350,8 @@ public class AccountServiceImpl implements AccountService {
         return normalized;
     }
 
-    private static String loginKey(String account) {
-        return "login-account:" + StringUtils.defaultString(account).toLowerCase(Locale.ROOT);
+    static String loginKey(String account) {
+        return "login-account:" + StringUtils.left(StringUtils.defaultString(account), MAX_ACCOUNT_KEY)
+                .toLowerCase(Locale.ROOT);
     }
 }

@@ -3,8 +3,9 @@ package com.hjl.oj.service.impl;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.hjl.oj.account.AccountProperties;
-import com.hjl.oj.account.AttemptCounter;
+import com.hjl.oj.account.AccountCounters;
 import com.hjl.oj.account.EmailCodes;
+import com.hjl.oj.account.MemoryAccountCounters;
 import com.hjl.oj.account.LoginSessions;
 import com.hjl.oj.account.PasswordHasher;
 import com.hjl.oj.account.PreviousLogin;
@@ -63,7 +64,7 @@ class AccountServiceImplTest {
 
     private final AccountProperties properties = new AccountProperties();
 
-    private final AttemptCounter attempts = new AttemptCounter();
+    private final AccountCounters attempts = new MemoryAccountCounters();
 
     private AccountServiceImpl service;
 
@@ -304,6 +305,14 @@ class AccountServiceImplTest {
         service.login(withChallenge, http());
         verify(proofOfWork).verify("c", "1", ProofOfWork.LOGIN);
         service.login(loginRequest("alice", "password-1"), http());
+    }
+
+    @Test
+    void loginFailureKeysIgnoreCaseAndStayShort() {
+        assertEquals(AccountServiceImpl.loginKey("alice"), AccountServiceImpl.loginKey("ALICE"));
+        // 登录时账号可以随便填：再长也只取开头 64 个字符当键
+        String key = AccountServiceImpl.loginKey("x".repeat(10_000));
+        assertEquals("login-account:".length() + 64, key.length());
     }
 
     @Test

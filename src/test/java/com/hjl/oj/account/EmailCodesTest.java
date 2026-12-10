@@ -40,7 +40,8 @@ class EmailCodesTest {
             }
             sent.add(new String[]{to, mail.subject(), mail.text(), mail.html()});
         };
-        codes = new EmailCodes(properties, mailer, new AttemptCounter(now::get), now::get);
+        codes = new EmailCodes(properties, mailer, new MemoryAccountCounters(now::get),
+                new MemoryEmailCodeStore(now::get));
     }
 
     @Test
@@ -128,12 +129,28 @@ class EmailCodesTest {
     }
 
     @Test
-    void aFailedMailLeavesNoCodeBehind() {
+    void aFailedMailLeavesNoCodeAndNoCooldownBehind() {
         mailFails = true;
         BusinessException e = assertThrows(BusinessException.class,
                 () -> codes.send(EmailCodes.Purpose.REGISTER, EMAIL, IP));
         assertEquals("邮件没发出去，稍后再试", e.getMessage());
-        assertEquals(0, codes.pending());
+        BusinessException none = assertThrows(BusinessException.class,
+                () -> codes.verify(EmailCodes.Purpose.REGISTER, EMAIL, "123456"));
+        assertEquals("验证码已失效，请重新获取", none.getMessage());
+        // 没发出去就不用等冷却，马上可以再发
+        mailFails = false;
+        assertDoesNotThrow(() -> codes.send(EmailCodes.Purpose.REGISTER, EMAIL, IP));
+    }
+
+    @Test
+    void hittingADailyLimitDoesNotStartTheCooldown() {
+        properties.setCodesPerIpPerDay(1);
+        codes.send(EmailCodes.Purpose.REGISTER, EMAIL, IP);
+        BusinessException limited = assertThrows(BusinessException.class,
+                () -> codes.send(EmailCodes.Purpose.RESET, "bob@qq.com", IP));
+        assertEquals("操作太频繁，明天再试", limited.getMessage());
+        // 换个网络马上就能给 bob 发：上一次没发出去，没有留下冷却
+        assertDoesNotThrow(() -> codes.send(EmailCodes.Purpose.RESET, "bob@qq.com", "5.6.7.8"));
     }
 
     private String lastCode() {
