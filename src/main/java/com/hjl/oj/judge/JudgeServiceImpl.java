@@ -12,6 +12,7 @@ import com.hjl.oj.judge.codesandbox.model.ExecuteCaseRequest;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCodeRequest;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCodeResponse;
 import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
+import com.hjl.oj.judge.queue.SandboxFailedEvent;
 import com.hjl.oj.judge.strategy.model.JudgeContext;
 import com.hjl.oj.judge.strategy.model.JudgeTestCase;
 import com.hjl.oj.model.dto.question.JudgeCaseConfig;
@@ -31,6 +32,7 @@ import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -53,6 +55,9 @@ public class JudgeServiceImpl implements JudgeService {
 
     @Resource
     private QuestionJudgeCaseService questionJudgeCaseService;
+
+    @Resource
+    private ApplicationEventPublisher eventPublisher;
 
     @Value("${codesandbox.type:example}")
     private String type;
@@ -92,6 +97,8 @@ public class JudgeServiceImpl implements JudgeService {
             runJudgePipeline(questionSubmitId, questionSubmit);
             return JudgeOutcome.COMPLETED;
         } catch (SandboxUnavailableException e) {
+            // 先让调度器暂停，再退回排队：反过来的话，这中间空出来的名额会立刻又领走这个提交
+            eventPublisher.publishEvent(new SandboxFailedEvent(questionSubmitId));
             int attempts = questionSubmit.getJudgeAttempts() == null ? 1 : questionSubmit.getJudgeAttempts();
             if (attempts < maxAttempts) {
                 boolean requeued = questionSubmitService.requeueRunningSubmission(questionSubmitId);

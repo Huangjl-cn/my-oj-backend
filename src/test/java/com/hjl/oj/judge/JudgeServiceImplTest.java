@@ -7,6 +7,7 @@ import com.hjl.oj.judge.codesandbox.SandboxUnavailableException;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCodeRequest;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCodeResponse;
 import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
+import com.hjl.oj.judge.queue.SandboxFailedEvent;
 import com.hjl.oj.judge.strategy.model.JudgeContext;
 import com.hjl.oj.model.dto.question.JudgeCaseConfig;
 import com.hjl.oj.model.entity.Question;
@@ -22,9 +23,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
@@ -58,6 +61,9 @@ class JudgeServiceImplTest {
 
     @Mock
     private QuestionJudgeCaseService questionJudgeCaseService;
+
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
 
     @InjectMocks
     private JudgeServiceImpl judgeService;
@@ -176,8 +182,10 @@ class JudgeServiceImplTest {
 
         assertEquals(JudgeOutcome.REQUEUED, service.judgeClaimed(SUBMIT_ID));
 
-        // 退回排队，不写判题结果、不算统计
-        verify(questionSubmitService).requeueRunningSubmission(SUBMIT_ID);
+        // 先通知调度器暂停，再退回排队（反过来的话，刚退回的提交可能马上又被领走），不写判题结果、不算统计
+        InOrder order = inOrder(eventPublisher, questionSubmitService);
+        order.verify(eventPublisher).publishEvent(new SandboxFailedEvent(SUBMIT_ID));
+        order.verify(questionSubmitService).requeueRunningSubmission(SUBMIT_ID);
         verify(questionSubmitService, never()).updateStatusIfCurrent(anyLong(), any(), any(), any());
         verify(questionSubmitService, never()).completeSubmissionAndUpdateStats(anyLong(), anyLong(), any(), anyBoolean());
         verify(judgeManager, never()).applyStrategy(any());

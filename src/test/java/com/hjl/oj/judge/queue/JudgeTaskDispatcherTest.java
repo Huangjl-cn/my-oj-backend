@@ -137,14 +137,19 @@ class JudgeTaskDispatcherTest {
 
     @Test
     void sandboxFailurePausesDispatchThenProbesWithOneSubmission() {
-        Deque<QuestionSubmit> waiting = queueOf(1L, 2L, 3L, 4L);
-        when(questionSubmitService.getNextWaitingSubmission()).thenAnswer(invocation -> waiting.poll());
-        when(questionSubmitService.claimWaitingSubmission(anyLong())).thenReturn(true);
-        when(judgeService.judgeClaimed(1L)).thenReturn(JudgeOutcome.REQUEUED);
-        when(judgeService.judgeClaimed(2L)).thenReturn(JudgeOutcome.COMPLETED);
+        FakeQueue queue = new FakeQueue(1L, 2L, 3L, 4L);
+        queue.stub(questionSubmitService);
+        when(judgeService.judgeClaimed(anyLong())).thenAnswer(invocation -> {
+            long id = invocation.getArgument(0);
+            if (id == 1L && queue.attempts(1L) == 1) {
+                queue.requeue(1L);
+                return JudgeOutcome.REQUEUED;
+            }
+            return JudgeOutcome.COMPLETED;
+        });
+        when(judgeService.sandboxAvailable()).thenReturn(true);
         ManualExecutor executor = new ManualExecutor();
-        SandboxSlots slots = new SandboxSlots(2);
-        JudgeTaskDispatcher dispatcher = dispatcher(executor, slots);
+        JudgeTaskDispatcher dispatcher = dispatcher(executor, new SandboxSlots(2));
 
         dispatcher.dispatchWaitingTasks();
         assertEquals(2, executor.pending());
@@ -154,19 +159,58 @@ class JudgeTaskDispatcherTest {
         assertTrue(dispatcher.isPaused());
         assertTrue(dispatcher.isProbing());
         dispatcher.dispatchWaitingTasks();
-        verify(questionSubmitService, never()).claimWaitingSubmission(3L);
+        assertEquals(1, queue.attempts(1L));
+        assertEquals(0, queue.attempts(3L));
 
         // 暂停结束后先只派一个试试：还有一个在判（2 号）时不派
         endPause(dispatcher);
         dispatcher.dispatchWaitingTasks();
-        verify(questionSubmitService, never()).claimWaitingSubmission(3L);
+        assertEquals(0, queue.attempts(3L));
 
-        // 2 号判完、沙箱是好的：恢复正常，两个名额都用上
+        // 2 号是出事之前派出去的，它判成了不算沙箱好了（例如沙箱只拒新请求）：接着试探，只派排在最前面的 1 号
+        executor.runNext();
+        assertTrue(dispatcher.isProbing());
+        dispatcher.dispatchWaitingTasks();
+        assertEquals(2, queue.attempts(1L));
+        assertEquals(1, executor.pending());
+        assertEquals(0, queue.attempts(3L));
+
+        // 1 号这次判成了：沙箱好了，恢复正常，两个名额都用上
         executor.runNext();
         assertFalse(dispatcher.isProbing());
         dispatcher.dispatchWaitingTasks();
-        verify(questionSubmitService).claimWaitingSubmission(3L);
-        verify(questionSubmitService).claimWaitingSubmission(4L);
+        assertEquals(1, queue.attempts(3L));
+        assertEquals(1, queue.attempts(4L));
+    }
+
+    @Test
+    void requeuedSubmissionIsNotClaimedAgainBeforeTheJudgeThreadReturns() {
+        // 判题线程先通知暂停、再退回排队；以前反过来，这中间别的判题判完空出名额，刚退回的提交马上又被领走、再失败一次
+        FakeQueue queue = new FakeQueue(1L, 2L, 3L);
+        queue.stub(questionSubmitService);
+        ManualExecutor executor = new ManualExecutor();
+        JudgeTaskDispatcher dispatcher = dispatcher(executor, new SandboxSlots(2));
+        when(judgeService.judgeClaimed(anyLong())).thenAnswer(invocation -> {
+            long id = invocation.getArgument(0);
+            if (id != 1L) {
+                return JudgeOutcome.COMPLETED;
+            }
+            dispatcher.onSandboxFailed(new SandboxFailedEvent(1L));
+            queue.requeue(1L);
+            // 退回以后、返回之前：2 号判完空出名额，调度线程又跑了一轮
+            executor.runNext();
+            dispatcher.dispatchWaitingTasks();
+            return JudgeOutcome.REQUEUED;
+        });
+
+        dispatcher.dispatchWaitingTasks();
+        executor.runNext();
+
+        assertEquals(1, queue.attempts(1L));
+        assertEquals(0, queue.attempts(3L));
+        assertTrue(dispatcher.isPaused());
+        assertTrue(dispatcher.isProbing());
+        assertEquals(JudgeTaskDispatcher.MIN_PAUSE_MILLIS, ReflectionTestUtils.getField(dispatcher, "pauseMillis"));
     }
 
     @Test
@@ -237,7 +281,7 @@ class JudgeTaskDispatcherTest {
     void doesNotProbeHealthWhenNothingIsWaiting() {
         when(questionSubmitService.getNextWaitingSubmission()).thenReturn(null);
         JudgeTaskDispatcher dispatcher = dispatcher(Runnable::run, new SandboxSlots(1));
-        dispatcher.onOutcome(JudgeOutcome.REQUEUED);
+        dispatcher.onOutcome(JudgeOutcome.REQUEUED, dispatcher.failureCount());
         endPause(dispatcher);
 
         dispatcher.dispatchWaitingTasks();
@@ -253,16 +297,16 @@ class JudgeTaskDispatcherTest {
         List<Long> pauses = new ArrayList<>();
         for (int i = 0; i < 8; i++) {
             endPause(dispatcher);
-            dispatcher.onOutcome(JudgeOutcome.REQUEUED);
+            dispatcher.onOutcome(JudgeOutcome.REQUEUED, dispatcher.failureCount());
             pauses.add((Long) ReflectionTestUtils.getField(dispatcher, "pauseMillis"));
         }
         assertEquals(List.of(2_000L, 4_000L, 8_000L, 16_000L, 32_000L, 60_000L, 60_000L, 60_000L), pauses);
 
         // 同一阵故障里另一个判题也失败：已经在暂停，不再翻倍
-        dispatcher.onOutcome(JudgeOutcome.GAVE_UP);
+        dispatcher.onOutcome(JudgeOutcome.GAVE_UP, dispatcher.failureCount());
         assertEquals(60_000L, ReflectionTestUtils.getField(dispatcher, "pauseMillis"));
 
-        dispatcher.onOutcome(JudgeOutcome.COMPLETED);
+        dispatcher.onOutcome(JudgeOutcome.COMPLETED, dispatcher.failureCount());
         assertEquals(0L, ReflectionTestUtils.getField(dispatcher, "pauseMillis"));
         assertFalse(dispatcher.isProbing());
     }
@@ -271,8 +315,8 @@ class JudgeTaskDispatcherTest {
     void backendFailuresDoNotPauseDispatch() {
         JudgeTaskDispatcher dispatcher = dispatcher(Runnable::run, new SandboxSlots(2));
 
-        dispatcher.onOutcome(JudgeOutcome.FAILED);
-        dispatcher.onOutcome(JudgeOutcome.SKIPPED);
+        dispatcher.onOutcome(JudgeOutcome.FAILED, dispatcher.failureCount());
+        dispatcher.onOutcome(JudgeOutcome.SKIPPED, dispatcher.failureCount());
 
         assertFalse(dispatcher.isPaused());
         assertFalse(dispatcher.isProbing());

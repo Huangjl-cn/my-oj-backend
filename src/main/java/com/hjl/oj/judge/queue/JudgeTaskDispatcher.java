@@ -39,7 +39,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   暂停过后先探活（沙箱的 /health），连不上就每 2 秒再探，不领取提交；连上了先只派一个试试，
  *   还不行就暂停 4、8……最多 60 秒；派了 judge.queue.max-attempts 次还没结果的判系统错误。
  *   沙箱重启时排队的提交只是等一会儿，不会被判坏：只有出事那一刻正在判的提交用掉一次机会，
- *   不会拿排在最前面的提交一次次去试、把它的机会耗光。</li>
+ *   不会拿排在最前面的提交一次次去试、把它的机会耗光。为此：判题线程退回提交之前先通知这里暂停
+ *   （{@link SandboxFailedEvent}）；出事之前就派出去的判题判成了，不算沙箱恢复（见 failureCount）。</li>
  *   <li><b>判题卡死</b>：{@link #recoverStaleRunningSubmissions()} 把 RUNNING 太久的提交（进程中断遗留，
  *   或者判它会把后端弄挂）重新排队；派满次数的判系统错误，不再无限重判。</li>
  * </ul>
@@ -119,6 +120,13 @@ public class JudgeTaskDispatcher {
     private volatile boolean probing;
 
     /**
+     * 第几阵沙箱故障（每次开始暂停加一，读写都在 this 上同步）。派发时记下当时的值，判成了以后值没变，
+     * 说明它是在最近一次故障之后才派出去的，沙箱确实好了；值变了的是故障之前就派出去的，
+     * 它判成了说明不了什么（例如沙箱只拒新请求，已经在跑的照样跑完）
+     */
+    private long failureCount;
+
+    /**
      * 上一次探活没通过（只在调度线程里读写，用来只在变化时记日志）
      */
     private boolean sandboxDown;
@@ -150,6 +158,14 @@ public class JudgeTaskDispatcher {
     @TransactionalEventListener(fallbackExecution = true)
     public void onSubmissionQueued(SubmissionQueuedEvent event) {
         wake();
+    }
+
+    /**
+     * 判题线程遇到沙箱没给出结果，在把提交退回排队之前通知这里：马上暂停，免得刚退回的提交又被领走
+     */
+    @EventListener
+    public void onSandboxFailed(SandboxFailedEvent event) {
+        sandboxFailed();
     }
 
     public void wake() {
@@ -216,8 +232,9 @@ public class JudgeTaskDispatcher {
                 return;
             }
             inFlight.incrementAndGet();
+            long failuresAtDispatch = failureCount();
             try {
-                judgeExecutor.execute(() -> runJudge(questionSubmitId));
+                judgeExecutor.execute(() -> runJudge(questionSubmitId, failuresAtDispatch));
             } catch (RejectedExecutionException e) {
                 inFlight.decrementAndGet();
                 slots.releaseUnused();
@@ -275,33 +292,31 @@ public class JudgeTaskDispatcher {
         return null;
     }
 
-    private void runJudge(long questionSubmitId) {
+    private void runJudge(long questionSubmitId, long failuresAtDispatch) {
         JudgeOutcome outcome = JudgeOutcome.FAILED;
         try {
             outcome = judgeService.judgeClaimed(questionSubmitId);
         } catch (Throwable e) {
             log.error("判题任务执行失败，questionSubmitId={}", questionSubmitId, e);
         } finally {
-            onOutcome(outcome);
+            onOutcome(outcome, failuresAtDispatch);
             inFlight.decrementAndGet();
             slots.release();
         }
     }
 
-    synchronized void onOutcome(JudgeOutcome outcome) {
-        long now = System.currentTimeMillis();
+    /**
+     * @param failuresAtDispatch 派发时的 failureCount
+     */
+    synchronized void onOutcome(JudgeOutcome outcome, long failuresAtDispatch) {
         switch (outcome) {
-            case REQUEUED, GAVE_UP -> {
-                if (now < pausedUntil) {
-                    // 同一阵故障里别的判题也失败了，已经在暂停，不再翻倍
+            // 一般已经在 onSandboxFailed 暂停过了，这里不会再翻倍
+            case REQUEUED, GAVE_UP -> sandboxFailed();
+            case COMPLETED -> {
+                if (failuresAtDispatch != failureCount) {
+                    // 故障之前就派出去的，判成了也不能说明沙箱好了，接着暂停、试探
                     return;
                 }
-                pauseMillis = pauseMillis == 0 ? MIN_PAUSE_MILLIS : Math.min(pauseMillis * 2, MAX_PAUSE_MILLIS);
-                pausedUntil = now + pauseMillis;
-                probing = true;
-                log.warn("沙箱没给出结果，暂停派发 {} 秒，之后先探活、再派一个试试", pauseMillis / 1000);
-            }
-            case COMPLETED -> {
                 if (probing || pauseMillis > 0) {
                     log.info("沙箱恢复，继续派发");
                 }
@@ -312,6 +327,23 @@ public class JudgeTaskDispatcher {
                 // FAILED（后端自己出错）、SKIPPED 和沙箱好坏无关
             }
         }
+    }
+
+    private synchronized void sandboxFailed() {
+        long now = System.currentTimeMillis();
+        if (now < pausedUntil) {
+            // 同一阵故障里别的判题也失败了（或者同一次失败先收到了通知），已经在暂停，不再翻倍
+            return;
+        }
+        pauseMillis = pauseMillis == 0 ? MIN_PAUSE_MILLIS : Math.min(pauseMillis * 2, MAX_PAUSE_MILLIS);
+        pausedUntil = now + pauseMillis;
+        probing = true;
+        failureCount++;
+        log.warn("沙箱没给出结果，暂停派发 {} 秒，之后先探活、再派一个试试", pauseMillis / 1000);
+    }
+
+    synchronized long failureCount() {
+        return failureCount;
     }
 
     private void requeueQuietly(long questionSubmitId) {
