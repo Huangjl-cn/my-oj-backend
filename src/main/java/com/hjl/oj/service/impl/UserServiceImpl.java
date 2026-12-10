@@ -1,5 +1,6 @@
 package com.hjl.oj.service.impl;
 
+import com.hjl.oj.account.LoginSessions;
 import cn.hutool.core.collection.CollUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
@@ -26,8 +27,6 @@ import java.util.List;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
-import static com.hjl.oj.constant.UserConstant.PREVIOUS_LOGIN;
-import static com.hjl.oj.constant.UserConstant.USER_LOGIN_STATE;
 
 /**
  * 用户服务实现
@@ -41,41 +40,34 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
      */
     @Override
     public User getLoginUser(HttpServletRequest request) {
-        // 先判断是否已登录（没有会话就是没登录，不新建：不带 Cookie 的爬虫每个请求都会建一个会话，一天几十万个）
-        Object userObj = sessionAttribute(request, USER_LOGIN_STATE);
-        User currentUser = (User) userObj;
-        if (currentUser == null || currentUser.getId() == null) {
+        // 会话里只有用户 id 和密码指纹（LoginSessions），用户每次从库里取：角色、封号立刻生效。
+        // 没有会话就是没登录，不新建：不带 Cookie 的爬虫每个请求都会建一个会话，一天几十万个
+        Long userId = LoginSessions.userId(request);
+        if (userId == null) {
             throw new BusinessException(ErrorCode.NOT_LOGIN_ERROR);
         }
-        // 从数据库查询（追求性能的话可以注释，直接走缓存）
-        long userId = currentUser.getId();
-        currentUser = this.getById(userId);
+        User currentUser = this.getById(userId);
         if (currentUser == null) {
+            LoginSessions.signOut(request);
             throw new BusinessException(ErrorCode.NOT_LOGIN_ERROR);
         }
         if (UserRoleEnum.BAN.getValue().equals(currentUser.getUserRole())) {
             throw new BusinessException(ErrorCode.NO_AUTH_ERROR, "账号已被封禁");
         }
         // 登录以后密码变了（本人在别处改了、找回了，或管理员重置了）：这个会话作废
-        if (!Objects.equals(((User) userObj).getUserPassword(), currentUser.getUserPassword())) {
-            HttpSession session = request.getSession(false);
-            if (session != null) {
-                session.removeAttribute(USER_LOGIN_STATE);
-            }
+        if (!LoginSessions.passwordMatches(request, currentUser.getUserPassword())) {
+            LoginSessions.signOut(request);
             throw new BusinessException(ErrorCode.NOT_LOGIN_ERROR);
         }
         return currentUser;
     }
 
     /**
-     * 是否为管理员
+     * 是否为管理员：按库里现在的角色（会话里不存角色）
      */
     @Override
     public boolean isAdmin(HttpServletRequest request) {
-        // 仅管理员可查询
-        Object userObj = sessionAttribute(request, USER_LOGIN_STATE);
-        User user = (User) userObj;
-        return isAdmin(user);
+        return isAdmin(getLoginUserPermitNull(request));
     }
 
     @Override
@@ -89,20 +81,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     @Override
     public boolean userLogout(HttpServletRequest request) {
         HttpSession session = request.getSession(false);
-        if (session == null || session.getAttribute(USER_LOGIN_STATE) == null) {
+        if (session == null || LoginSessions.userId(request) == null) {
             throw new BusinessException(ErrorCode.OPERATION_ERROR, "未登录");
         }
         // 整个会话作废（不只是去掉登录态），会话 id 也就没用了
         session.invalidate();
         return true;
-    }
-
-    /**
-     * 读会话里的一个属性；没有会话时返回 null，不新建会话
-     */
-    private static Object sessionAttribute(HttpServletRequest request, String name) {
-        HttpSession session = request.getSession(false);
-        return session == null ? null : session.getAttribute(name);
     }
 
     @Override
@@ -114,7 +98,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         BeanUtils.copyProperties(user, loginUserVO);
         loginUserVO.setShowSolved(user.getShowSolved() == null || user.getShowSolved() != 0);
         loginUserVO.setShowOnline(user.getShowOnline() == null || user.getShowOnline() != 0);
-        // 「上次登录」是这次之前那一次，在会话里（PREVIOUS_LOGIN），由调用方填
+        // 「上次登录」是这次之前那一次，在会话里（LoginSessions.previousLogin），由调用方填
         loginUserVO.setLastLoginTime(null);
         loginUserVO.setLastLoginIp(null);
         return loginUserVO;

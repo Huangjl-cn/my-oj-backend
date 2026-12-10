@@ -3,6 +3,7 @@ package com.hjl.oj.controller;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.hjl.oj.account.PasswordHasher;
+import com.hjl.oj.account.LoginSessions;
 import com.hjl.oj.account.PreviousLogin;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.hjl.oj.annotation.AuthCheck;
@@ -105,8 +106,9 @@ public class UserController {
     public BaseResponse<LoginUserVO> getLoginUser(HttpServletRequest request) {
         User user = userService.getLoginUser(request);
         LoginUserVO vo = userService.getLoginUserVO(user);
-        // 上次登录：这次之前的那一次，登录时放进了会话
-        if (request.getSession().getAttribute(UserConstant.PREVIOUS_LOGIN) instanceof PreviousLogin previous) {
+        // 上次登录：这次之前的那一次，登录时记进了会话
+        PreviousLogin previous = LoginSessions.previousLogin(request);
+        if (previous != null) {
             vo.setLastLoginTime(previous.time());
             vo.setLastLoginIp(previous.ip());
         }
@@ -388,7 +390,8 @@ public class UserController {
                 passwordRequest.getOldPassword(),
                 passwordRequest.getNewPassword(),
                 passwordRequest.getCheckPassword());
-        request.getSession().setAttribute(UserConstant.USER_LOGIN_STATE, updated);
+        // 这个会话接着用，别处的会话密码指纹对不上、失效
+        LoginSessions.passwordChanged(request, updated);
         return ResultUtils.success(true);
     }
 

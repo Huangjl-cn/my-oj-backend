@@ -197,11 +197,11 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 - **IP**（`ClientIp`）：取 nginx 的 `X-Real-IP`（nginx 会覆盖浏览器带的同名头；后端端口只在本机，外面伪造不了），没有就用连接地址。
 - **找回密码**：账号或邮箱 → 验证码发到绑定的邮箱（返回打码的邮箱）；没绑邮箱的账号提示找管理员；填的邮箱没有账号时照样说发了、但不发。设新密码后清掉这个账号的失败次数。
 - **绑定 / 更换邮箱**：验证码发到新邮箱（`purpose=bind`，要登录），再输现在的密码。
-- **会话**：登录时 `changeSessionId`，会话里存用户和这次之前那一次登录（`PREVIOUS_LOGIN`，`/user/get/login` 的 `lastLoginTime` / `lastLoginIp`），登录不改 `updateTime`。`getLoginUser` 每次从库里重新取用户，**和会话里存的密码哈希不一样就当作没登录**：自己改密码（改的那个会话随即更新）、找回、管理员重置后，别处的会话都失效；同时 `RealtimeHub.disconnect` 断开他的推送连接。
+- **会话**（`LoginSessions`）：登录时 `changeSessionId`，会话里只存用户 id、密码指纹（密码哈希的 SHA-256）和这次之前那一次登录的时间、IP（`/user/get/login` 的 `lastLoginTime` / `lastLoginIp`），都是 Java 自带的类型：会话要序列化，不存 User（加字段后旧会话读不出来，密码哈希和旧角色也不该在里面）。登录不改 `updateTime`。`getLoginUser` 每次从库里取用户，角色、封号立刻生效；**会话里的密码指纹和库里的对不上就当作没登录**：自己改密码（改的那个会话随即更新）、找回、管理员重置后，别处的会话都失效；同时 `RealtimeHub.disconnect` 断开他的推送连接。
 
 ### 鉴权
 
-- 登录态存在 session：`UserService.getLoginUser(request)` 读 session 属性 `user_login`（`UserConstant.USER_LOGIN_STATE`），只用 `getSession(false)` 读：没登录的请求不新建会话（不带 Cookie 的爬虫每个请求都建一个会话的话，一天几十万个）；登出时整个会话作废（`invalidate`）；密码在别处改过的会话当作没登录（见「账号」）。会话 Cookie 的路径是 `/`（`server.servlet.session.cookie.path`），不是默认的 `/api`：取 `/img/check/` 下的图片时浏览器也要带上它。
+- 登录态存在 session：`UserService.getLoginUser(request)` 读会话里的用户 id 和密码指纹（`LoginSessions`），只用 `getSession(false)` 读：没登录的请求不新建会话（不带 Cookie 的爬虫每个请求都建一个会话的话，一天几十万个）；登出时整个会话作废（`invalidate`）；密码在别处改过的会话当作没登录（见「账号」）。会话 Cookie 的路径是 `/`（`server.servlet.session.cookie.path`），不是默认的 `/api`：取 `/img/check/` 下的图片时浏览器也要带上它。
 - 接口权限：`@AuthCheck(mustRole = "admin")` 注解 + `AuthInterceptor` 切面校验。
 - 提交代码公开（产品决策"公开代码促进学习"）：`list/page`、`group/page`、`rank`、`get` 登录即可访问，提交的 `code` 对所有登录用户可见；`userAccount` 脱敏不返回（与 UserVO 一致）。
 

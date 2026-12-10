@@ -1,7 +1,7 @@
 package com.hjl.oj.service.impl;
 
+import com.hjl.oj.account.LoginSessions;
 import com.hjl.oj.common.ErrorCode;
-import com.hjl.oj.constant.UserConstant;
 import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.mapper.UserMapper;
 import com.hjl.oj.model.entity.User;
@@ -53,8 +53,32 @@ class UserServiceImplLoginStateTest {
         when(mapper.selectById(1L)).thenReturn(user("hash-2"));
         BusinessException e = assertThrows(BusinessException.class, () -> service.getLoginUser(request));
         assertEquals(ErrorCode.NOT_LOGIN_ERROR.getCode(), e.getCode());
-        assertNull(request.getSession().getAttribute(UserConstant.USER_LOGIN_STATE));
+        assertNull(LoginSessions.userId(request));
         assertNull(service.getLoginUserPermitNull(request));
+    }
+
+    @Test
+    void roleAndBanComeFromTheDatabaseNotTheSession() {
+        MockHttpServletRequest request = loggedIn(user("hash-1"));
+        User promoted = user("hash-1");
+        promoted.setUserRole("admin");
+        when(mapper.selectById(1L)).thenReturn(promoted);
+        assertTrue(service.isAdmin(request));
+
+        User banned = user("hash-1");
+        banned.setUserRole("ban");
+        when(mapper.selectById(1L)).thenReturn(banned);
+        BusinessException e = assertThrows(BusinessException.class, () -> service.getLoginUser(request));
+        assertEquals(ErrorCode.NO_AUTH_ERROR.getCode(), e.getCode());
+        assertFalse(service.isAdmin(request));
+    }
+
+    @Test
+    void aDeletedUserEndsTheSession() {
+        MockHttpServletRequest request = loggedIn(user("hash-1"));
+        when(mapper.selectById(1L)).thenReturn(null);
+        assertThrows(BusinessException.class, () -> service.getLoginUser(request));
+        assertNull(LoginSessions.userId(request));
     }
 
     @Test
@@ -97,7 +121,7 @@ class UserServiceImplLoginStateTest {
 
     private static MockHttpServletRequest loggedIn(User user) {
         MockHttpServletRequest request = new MockHttpServletRequest();
-        request.getSession().setAttribute(UserConstant.USER_LOGIN_STATE, user);
+        LoginSessions.signIn(request, user, null);
         return request;
     }
 
