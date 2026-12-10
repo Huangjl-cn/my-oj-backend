@@ -10,7 +10,6 @@ import com.hjl.oj.model.dto.questionsubmit.SubmitDayRow;
 import com.hjl.oj.model.dto.questionsubmit.VerdictCountRow;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.User;
-import com.hjl.oj.model.enums.JudgeResultEnum;
 import com.hjl.oj.model.vo.LanguageStatVO;
 import com.hjl.oj.model.vo.LearningStatsVO;
 import com.hjl.oj.model.vo.SolvedQuestionVO;
@@ -42,7 +41,6 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class QuestionSubmitServiceImplStatsTest {
 
-    private static final String ACCEPTED = JudgeResultEnum.ACCEPTED.getSqlFragment();
 
     @Mock
     private QuestionSubmitMapper questionSubmitMapper;
@@ -66,20 +64,20 @@ class QuestionSubmitServiceImplStatsTest {
         when(questionService.list(any(Wrapper.class))).thenReturn(List.of(
                 question(1L, "两数之和", "[\"easy\",\"数组\"]"),
                 question(2L, "接雨水", "[\"hard\",\"数组\",\"栈\"]")));
-        when(questionSubmitMapper.selectUserQuestionProgress(ACCEPTED, 7L))
+        when(questionSubmitMapper.selectUserQuestionProgress(7L))
                 .thenReturn(List.of(progress(1L, 1), progress(2L, 1)));
-        when(questionSubmitMapper.selectUserLanguageStats(ACCEPTED, 7L)).thenReturn(List.of(
+        when(questionSubmitMapper.selectUserLanguageStats(7L)).thenReturn(List.of(
                 language("java", 9L, 3L, 2L),
                 language("pascal", 1L, null, null)));
         Date later = new Date(2_000_000L);
         Date earlier = new Date(1_000_000L);
-        when(questionSubmitMapper.selectUserFirstAccepted(ACCEPTED, 7L)).thenReturn(List.of(
+        when(questionSubmitMapper.selectUserFirstAccepted(7L)).thenReturn(List.of(
                 firstAccepted(2L, later, "cpp", 4L),
                 firstAccepted(1L, earlier, "java", 1L)));
         when(questionSubmitMapper.selectUserHourCounts(7L, 365)).thenReturn(List.of(hour(21, 5L), hour(9, 2L)));
         when(questionSubmitMapper.selectUserVerdictCounts(7L)).thenReturn(List.of(
-                verdict(2, "Accepted", 3L), verdict(2, "Wrong Answer", 4L), verdict(2, "答案错误", 1L),
-                verdict(2, "Time Limit Exceeded", 2L), verdict(3, null, 1L)));
+                verdict("ACCEPTED", 3L), verdict("WRONG_ANSWER", 5L), verdict("TIME_LIMIT_EXCEEDED", 2L),
+                verdict("SYSTEM_ERROR", 1L), verdict("NOT_A_VERDICT", 1L)));
 
         LearningStatsVO stats = questionSubmitService.getMyLearningStats(user);
 
@@ -104,7 +102,8 @@ class QuestionSubmitServiceImplStatsTest {
                 new VerdictCountVO("wrong_answer", "答案错误", 5),
                 new VerdictCountVO("accepted", "通过", 3),
                 new VerdictCountVO("time_limit", "超时", 2),
-                new VerdictCountVO("other", "其他", 1)), stats.getVerdicts());
+                // 系统错误和认不出的分类名都算「其他」
+                new VerdictCountVO("other", "其他", 2)), stats.getVerdicts());
         // 题目只查一次，不逐题查
         verify(questionService, times(1)).list(any(Wrapper.class));
     }
@@ -122,7 +121,7 @@ class QuestionSubmitServiceImplStatsTest {
         for (long id = 11; id >= 1; id--) {
             rows.add(firstAccepted(id, new Date(id * 100L), "java", 2L));
         }
-        when(questionSubmitMapper.selectUserFirstAccepted(ACCEPTED, 7L)).thenReturn(rows);
+        when(questionSubmitMapper.selectUserFirstAccepted(7L)).thenReturn(rows);
 
         LearningStatsVO stats = questionSubmitService.getMyLearningStats(user);
 
@@ -151,18 +150,18 @@ class QuestionSubmitServiceImplStatsTest {
                 question(1L, "两数之和", "[\"easy\",\"数组\"]"),
                 question(2L, "接雨水", "[\"hard\",\"数组\",\"栈\"]"),
                 question(3L, "爬楼梯", "[\"easy\",\"动态规划\"]")));
-        when(questionSubmitMapper.selectUserQuestionProgress(ACCEPTED, 7L))
+        when(questionSubmitMapper.selectUserQuestionProgress(7L))
                 .thenReturn(List.of(progress(1L, 1), progress(2L, 1), progress(3L, 0), progress(99L, 1)));
-        when(questionSubmitMapper.selectUserLanguageStats(ACCEPTED, 7L)).thenReturn(List.of(
+        when(questionSubmitMapper.selectUserLanguageStats(7L)).thenReturn(List.of(
                 language("java", 9L, 3L, 1L),
                 language("cpp", 20L, 6L, 2L),
                 language("go", 3L, 0L, 0L)));
-        when(questionSubmitMapper.selectUserFirstAccepted(ACCEPTED, 7L)).thenReturn(List.of(
+        when(questionSubmitMapper.selectUserFirstAccepted(7L)).thenReturn(List.of(
                 firstAccepted(2L, new Date(2_000_000L), "cpp", 4L),
                 firstAccepted(99L, new Date(1_500_000L), "cpp", 1L),
                 firstAccepted(1L, new Date(1_000_000L), "java", 1L)));
         LocalDate today = LocalDate.now();
-        when(questionSubmitMapper.selectUserSubmitDays(ACCEPTED, 7L, 365)).thenReturn(List.of(
+        when(questionSubmitMapper.selectUserSubmitDays(7L, 365)).thenReturn(List.of(
                 day(today.minusDays(5).toString(), 3L, 1L),
                 day(today.minusDays(1).toString(), 2L, 0L),
                 day(today.toString(), 1L, 1L)));
@@ -230,10 +229,9 @@ class QuestionSubmitServiceImplStatsTest {
         return row;
     }
 
-    private static VerdictCountRow verdict(int status, String message, Long count) {
+    private static VerdictCountRow verdict(String verdict, Long count) {
         VerdictCountRow row = new VerdictCountRow();
-        row.setStatus(status);
-        row.setMessage(message);
+        row.setVerdict(verdict);
         row.setSubmitCount(count);
         return row;
     }

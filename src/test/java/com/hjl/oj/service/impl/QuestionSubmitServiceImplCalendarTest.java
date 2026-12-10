@@ -8,7 +8,6 @@ import com.hjl.oj.model.dto.questionsubmit.SubmitDayRow;
 import com.hjl.oj.model.dto.share.ShareStats;
 import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.User;
-import com.hjl.oj.model.enums.JudgeResultEnum;
 import com.hjl.oj.model.vo.SubmitCalendarVO;
 import com.hjl.oj.model.vo.SubmitDayVO;
 import com.hjl.oj.service.QuestionService;
@@ -36,7 +35,6 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class QuestionSubmitServiceImplCalendarTest {
 
-    private static final String ACCEPTED = JudgeResultEnum.ACCEPTED.getSqlFragment();
 
     @Mock
     private QuestionSubmitMapper questionSubmitMapper;
@@ -57,9 +55,9 @@ class QuestionSubmitServiceImplCalendarTest {
 
     @Test
     void calendarListsSubmitDaysAndTotals() {
-        when(questionSubmitMapper.selectUserSubmitDays(ACCEPTED, 7L, 365))
+        when(questionSubmitMapper.selectUserSubmitDays(7L, 365))
                 .thenReturn(List.of(day("2026-11-24", 3L, 1L), day("2026-11-25", 2L, null)));
-        when(questionSubmitMapper.selectUserSubmitTotals(ACCEPTED, 7L)).thenReturn(day(null, 12L, 5L));
+        when(questionSubmitMapper.selectUserSubmitTotals(7L)).thenReturn(day(null, 12L, 5L));
 
         SubmitCalendarVO calendar = questionSubmitService.getMySubmitCalendar(user, 365);
 
@@ -72,7 +70,7 @@ class QuestionSubmitServiceImplCalendarTest {
 
     @Test
     void rangeIsClampedAndMissingTotalsCountAsZero() {
-        when(questionSubmitMapper.selectUserSubmitDays(eq(ACCEPTED), eq(7L), anyInt())).thenReturn(List.of());
+        when(questionSubmitMapper.selectUserSubmitDays(eq(7L), anyInt())).thenReturn(List.of());
 
         SubmitCalendarVO tooLong = questionSubmitService.getMySubmitCalendar(user, 5000);
         SubmitCalendarVO tooShort = questionSubmitService.getMySubmitCalendar(user, 1);
@@ -81,8 +79,8 @@ class QuestionSubmitServiceImplCalendarTest {
         assertEquals(7, tooShort.getRangeDays());
         assertEquals(0, tooLong.getTotalSubmits());
         assertEquals(0, tooLong.getAcceptedSubmits());
-        verify(questionSubmitMapper).selectUserSubmitDays(ACCEPTED, 7L, 366);
-        verify(questionSubmitMapper).selectUserSubmitDays(ACCEPTED, 7L, 7);
+        verify(questionSubmitMapper).selectUserSubmitDays(7L, 366);
+        verify(questionSubmitMapper).selectUserSubmitDays(7L, 7);
     }
 
     @Test
@@ -100,18 +98,18 @@ class QuestionSubmitServiceImplCalendarTest {
     @Test
     void shareStatsLookAtTheLastSevenDays() {
         LocalDate today = LocalDate.now();
-        when(questionSubmitMapper.selectUserSubmitDays(ACCEPTED, 7L, 366)).thenReturn(List.of(
+        when(questionSubmitMapper.selectUserSubmitDays(7L, 366)).thenReturn(List.of(
                 day(today.minusDays(10).toString(), 5L, 0L),
                 day(today.minusDays(3).toString(), 4L, 1L),
                 day(today.minusDays(1).toString(), 1L, 0L),
                 day(today.toString(), 2L, 1L)));
-        when(questionSubmitMapper.selectUserFirstAccepted(ACCEPTED, 7L)).thenReturn(List.of(
+        when(questionSubmitMapper.selectUserFirstAccepted(7L)).thenReturn(List.of(
                 solved(1L, today), solved(2L, today.minusDays(6)), solved(3L, today.minusDays(7))));
         // 题库里 4 道题：简单、中等、困难各一道，还有一道没写难度；第 4 道只做过没通过
         when(questionService.list(any(Wrapper.class))).thenReturn(List.of(
                 question(1L, "[\"easy\"]"), question(2L, "[\"medium\"]"), question(3L, "[\"hard\"]"),
                 question(4L, "[\"数组\"]"), question(5L, "[\"easy\"]")));
-        when(questionSubmitMapper.selectUserQuestionProgress(ACCEPTED, 7L)).thenReturn(List.of(
+        when(questionSubmitMapper.selectUserQuestionProgress(7L)).thenReturn(List.of(
                 progress(1L, 1), progress(2L, 1), progress(4L, 1), progress(5L, 0)));
 
         ShareStats stats = questionSubmitService.getShareStats(user);
