@@ -2,7 +2,6 @@ package com.hjl.oj.service.impl;
 
 import com.hjl.oj.mapper.QuestionSubmitMapper;
 import com.hjl.oj.model.dto.questionsubmit.QuestionProgressRow;
-import com.hjl.oj.model.enums.JudgeResultEnum;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -32,7 +31,7 @@ class QuestionSubmitServiceImplProgressTest {
 
     @Test
     void solvedIdsAreTheQuestionsWithAnAcceptedSubmission() {
-        when(questionSubmitMapper.selectUserQuestionProgress(JudgeResultEnum.ACCEPTED.getSqlFragment(), 7L))
+        when(questionSubmitMapper.selectUserQuestionProgress(7L))
                 .thenReturn(List.of(row(1L, 1, 0), row(2L, 0, 1), row(3L, 1, 1), row(4L, null, 0)));
 
         assertEquals(List.of(1L, 3L), questionSubmitService.listSolvedQuestionIds(7L));

@@ -4,167 +4,145 @@
         "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.hjl.oj.mapper.QuestionSubmitMapper">
 
-    <!-- judgeResultSql / orderSql 由服务端根据枚举白名单生成，禁止拼接客户端输入；只算已通过审核（reviewStatus = 1）的题 -->
+    <!-- 提交表的查询只用判完时写的结果列（accepted / timeMs / memoryKb / verdict）和每人每题状态（user_question_status），
+         不再读 judgeInfo 的 JSON；尽量只读索引（idx_question_result、idx_user_stats，见 V23），不碰带代码的整行。
+         雪花 id 和提交时间同序：「最近的」按 id 取。 -->
+
+    <sql id="groupFilters">
+        <if test="language != null and language != ''">AND language = #{language}</if>
+        <if test="userId != null">AND userId = #{userId}</if>
+        <if test="userIds != null and !userIds.isEmpty()">
+            AND userId IN
+            <foreach collection="userIds" item="submitterId" open="(" separator="," close=")">#{submitterId}</foreach>
+        </if>
+        AND questionId IN (SELECT id FROM question WHERE isDelete = 0 AND reviewStatus = 1)
+    </sql>
+
+    <!-- 按题目看的第一段：每道题（筛选范围内）最近一次提交的 id 和最好的用时、内存，排序分页。
+         只读 idx_question_result（按用户筛选时读 idx_user_stats 再回表），整行由服务层按 id 再取。
+         judgeResultSql / orderSql 由服务端根据枚举白名单生成，禁止拼接客户端输入；只算已通过审核（reviewStatus = 1）的题 -->
     <select id="selectQuestionGroupPage" resultType="com.hjl.oj.model.dto.questionsubmit.QuestionSubmitGroupRow">
-        SELECT t.questionId,
-               q.title       AS questionTitle,
-               q.tags        AS questionTags,
-               t.id          AS latestSubmissionId,
-               t.language    AS latestLanguage,
-               t.code        AS latestCode,
-               t.status      AS latestStatus,
-               t.judgeInfo   AS latestJudgeInfo,
-               t.createTime  AS latestSubmitTime,
-               t.bestTime,
-               t.bestMemory
-        FROM (
-                 SELECT questionId,
-                        id,
-                        language,
-                        code,
-                        status,
-                        judgeInfo,
-                        createTime,
-                        ROW_NUMBER() OVER (PARTITION BY questionId ORDER BY createTime DESC, id DESC) AS rn,
-                        MIN(CAST(JSON_EXTRACT(judgeInfo, '$.time') AS SIGNED))
-                            OVER (PARTITION BY questionId) AS bestTime,
-                        MIN(CAST(JSON_EXTRACT(judgeInfo, '$.memory') AS SIGNED))
-                            OVER (PARTITION BY questionId) AS bestMemory
-                 FROM question_submit
-                 WHERE isDelete = 0${judgeResultSql}
-                 <if test="language != null and language != ''">AND language = #{language}</if>
-                 <if test="userId != null">AND userId = #{userId}</if>
-                 <if test="userIds != null and !userIds.isEmpty()">
-                     AND userId IN
-                     <foreach collection="userIds" item="submitterId" open="(" separator="," close=")">#{submitterId}</foreach>
-                 </if>
-             ) t
-                 JOIN question q ON q.id = t.questionId AND q.isDelete = 0 AND q.reviewStatus = 1
-        WHERE t.rn = 1
+        SELECT questionId,
+               MAX(id)       AS latestSubmissionId,
+               MIN(timeMs)   AS bestTime,
+               MIN(memoryKb) AS bestMemory
+        FROM question_submit
+        WHERE isDelete = 0${judgeResultSql}
+          <include refid="groupFilters"/>
+        GROUP BY questionId
         ${orderSql}
     </select>
 
     <select id="countQuestionGroup" resultType="java.lang.Long">
-        SELECT COUNT(DISTINCT s.questionId)
-        FROM question_submit s
-                 JOIN question q ON q.id = s.questionId AND q.isDelete = 0 AND q.reviewStatus = 1
-        WHERE s.isDelete = 0${judgeResultSql}
-        <if test="language != null and language != ''">AND s.language = #{language}</if>
-        <if test="userId != null">AND s.userId = #{userId}</if>
-        <if test="userIds != null and !userIds.isEmpty()">
-            AND s.userId IN
-            <foreach collection="userIds" item="submitterId" open="(" separator="," close=")">#{submitterId}</foreach>
-        </if>
+        SELECT COUNT(DISTINCT questionId)
+        FROM question_submit
+        WHERE isDelete = 0${judgeResultSql}
+          <include refid="groupFilters"/>
     </select>
 
-    <!-- acceptedSql 为 JudgeResultEnum.ACCEPTED 的服务端常量片段：只与通过（Accepted）的提交对比 -->
+    <!-- 击败率：同题同语言通过的提交里，用时、内存有值的个数和不比这次少的个数；idx_question_result 上的一段范围，只读索引 -->
     <select id="selectQuestionLanguageRankStats" resultType="com.hjl.oj.model.dto.questionsubmit.QuestionSubmitRankStatsRow">
-        SELECT COUNT(CAST(JSON_EXTRACT(judgeInfo, '$.time') AS SIGNED))      AS timeTotal,
-               SUM(CAST(JSON_EXTRACT(judgeInfo, '$.time') AS SIGNED) >= #{time})    AS timeBeaten,
-               COUNT(CAST(JSON_EXTRACT(judgeInfo, '$.memory') AS SIGNED))    AS memoryTotal,
-               SUM(CAST(JSON_EXTRACT(judgeInfo, '$.memory') AS SIGNED) >= #{memory}) AS memoryBeaten
+        SELECT COUNT(timeMs)               AS timeTotal,
+               SUM(timeMs &gt;= #{time})     AS timeBeaten,
+               COUNT(memoryKb)             AS memoryTotal,
+               SUM(memoryKb &gt;= #{memory}) AS memoryBeaten
         FROM question_submit
-        WHERE ${acceptedSql}
-          AND questionId = #{questionId}
+        WHERE questionId = #{questionId}
           AND language = #{language}
+          AND accepted = 1
           AND isDelete = 0
     </select>
-    <!-- acceptedSql 为 JudgeResultEnum.ACCEPTED 的服务端常量片段 -->
+
+    <!-- 用户在每道题上的状态：判完的从每人每题状态来，还在排队、判题中的从提交表来（全站排着的没几条，走 idx_status_id）；
+         只算没删的题 -->
     <select id="selectUserQuestionProgress" resultType="com.hjl.oj.model.dto.questionsubmit.QuestionProgressRow">
-        SELECT questionId,
-               MAX(CASE WHEN ${acceptedSql} THEN 1 ELSE 0 END) AS accepted,
-               MAX(CASE WHEN status IN (0, 1) THEN 1 ELSE 0 END) AS pending
-        FROM question_submit
-        WHERE isDelete = 0
-          AND userId = #{userId}
-          AND questionId IN (SELECT id FROM question WHERE isDelete = 0)
+        SELECT questionId, MAX(accepted) AS accepted, MAX(pending) AS pending
+        FROM (
+            SELECT questionId, accepted, 0 AS pending
+            FROM user_question_status
+            WHERE userId = #{userId}
+            UNION ALL
+            SELECT DISTINCT questionId, 0, 1
+            FROM question_submit
+            WHERE status IN (0, 1)
+              AND userId = #{userId}
+              AND isDelete = 0
+        ) t
+        WHERE questionId IN (SELECT id FROM question WHERE isDelete = 0)
         GROUP BY questionId
     </select>
 
-    <!-- 用户最近 days 天（含今天）每天的提交次数；日期按数据库时间算，和 createTime 一致 -->
+    <!-- 用户最近 days 天（含今天）每天的提交次数；日期按数据库时间算，和 createTime 一致。只读 idx_user_stats -->
     <select id="selectUserSubmitDays" resultType="com.hjl.oj.model.dto.questionsubmit.SubmitDayRow">
         SELECT DATE_FORMAT(createTime, '%Y-%m-%d') AS day,
                COUNT(*) AS submitCount,
-               SUM(CASE WHEN ${acceptedSql} THEN 1 ELSE 0 END) AS acceptedCount
+               SUM(CASE WHEN accepted = 1 THEN 1 ELSE 0 END) AS acceptedCount
         FROM question_submit
-        WHERE isDelete = 0
-          AND userId = #{userId}
+        WHERE userId = #{userId}
+          AND isDelete = 0
           AND createTime &gt;= DATE_SUB(CURDATE(), INTERVAL #{days} - 1 DAY)
         GROUP BY DATE_FORMAT(createTime, '%Y-%m-%d')
         ORDER BY day
     </select>
 
-    <!-- 用户全部的提交次数和通过次数 -->
+    <!-- 用户全部的提交次数和通过次数。只读 idx_user_stats -->
     <select id="selectUserSubmitTotals" resultType="com.hjl.oj.model.dto.questionsubmit.SubmitDayRow">
         SELECT COUNT(*) AS submitCount,
-               COALESCE(SUM(CASE WHEN ${acceptedSql} THEN 1 ELSE 0 END), 0) AS acceptedCount
+               COALESCE(SUM(CASE WHEN accepted = 1 THEN 1 ELSE 0 END), 0) AS acceptedCount
         FROM question_submit
-        WHERE isDelete = 0
-          AND userId = #{userId}
+        WHERE userId = #{userId}
+          AND isDelete = 0
     </select>
 
-    <!-- 用户按语言的提交统计；和全部提交次数一致，已删除的题也算 -->
+    <!-- 用户按语言的提交统计；和全部提交次数一致，已删除的题也算。只读 idx_user_stats -->
     <select id="selectUserLanguageStats" resultType="com.hjl.oj.model.dto.questionsubmit.LanguageStatRow">
         SELECT language,
                COUNT(*) AS submitCount,
-               COALESCE(SUM(CASE WHEN ${acceptedSql} THEN 1 ELSE 0 END), 0) AS acceptedCount,
-               COUNT(DISTINCT CASE WHEN ${acceptedSql} THEN questionId END) AS solvedCount
+               COALESCE(SUM(CASE WHEN accepted = 1 THEN 1 ELSE 0 END), 0) AS acceptedCount,
+               COUNT(DISTINCT CASE WHEN accepted = 1 THEN questionId END) AS solvedCount
         FROM question_submit
-        WHERE isDelete = 0
-          AND userId = #{userId}
+        WHERE userId = #{userId}
+          AND isDelete = 0
         GROUP BY language
         ORDER BY submitCount DESC, language
     </select>
 
-    <!-- 每道题第一次通过的那次提交：先给用户在每道题上的提交按时间编号（第几次），
-         再在通过的提交里取编号最小的一条；编号就是「第几次才通过」 -->
+    <!-- 每道题第一次通过的那次提交：每人每题状态里记着是哪次、什么时候、第几次，语言按 id 取那次提交（只取通过了的题） -->
     <select id="selectUserFirstAccepted" resultType="com.hjl.oj.model.dto.questionsubmit.FirstAcceptedRow">
-        SELECT questionId, createTime AS solvedTime, language, attemptNo AS attempts
-        FROM (
-            SELECT questionId, createTime, language, attemptNo,
-                   ROW_NUMBER() OVER (PARTITION BY questionId ORDER BY attemptNo) AS acceptedRank
-            FROM (
-                SELECT questionId, createTime, language, status, judgeInfo,
-                       ROW_NUMBER() OVER (PARTITION BY questionId ORDER BY createTime, id) AS attemptNo
-                FROM question_submit
-                WHERE isDelete = 0
-                  AND userId = #{userId}
-                  AND questionId IN (SELECT id FROM question WHERE isDelete = 0)
-            ) numbered
-            WHERE ${acceptedSql}
-        ) accepted
-        WHERE acceptedRank = 1
-        ORDER BY solvedTime DESC, questionId DESC
+        SELECT s.questionId, s.firstAcceptedTime AS solvedTime, q.language, s.attemptsToAccept AS attempts
+        FROM user_question_status s
+                 JOIN question_submit q ON q.id = s.firstAcceptedId
+        WHERE s.userId = #{userId}
+          AND s.accepted = 1
+          AND s.questionId IN (SELECT id FROM question WHERE isDelete = 0)
+        ORDER BY s.firstAcceptedTime DESC, s.questionId DESC
     </select>
 
-    <!-- 一天里各个小时的提交次数（看用户习惯什么时候做题） -->
+    <!-- 一天里各个小时的提交次数（看用户习惯什么时候做题）。只读 idx_user_stats -->
     <select id="selectUserHourCounts" resultType="com.hjl.oj.model.dto.questionsubmit.HourCountRow">
         SELECT HOUR(createTime) AS hour, COUNT(*) AS submitCount
         FROM question_submit
-        WHERE isDelete = 0
-          AND userId = #{userId}
+        WHERE userId = #{userId}
+          AND isDelete = 0
           AND createTime &gt;= DATE_SUB(CURDATE(), INTERVAL #{days} - 1 DAY)
         GROUP BY HOUR(createTime)
     </select>
 
-    <!-- 判完的提交按「状态 + 判题消息第一行」分组；第一行就是结果（中英文写法都有），再由 VerdictClassifier 归类 -->
+    <!-- 判完的提交按结果分类（verdict，判完时由 SubmitResult 写好）的次数；排队、判题中的 verdict 是 null。只读 idx_user_stats -->
     <select id="selectUserVerdictCounts" resultType="com.hjl.oj.model.dto.questionsubmit.VerdictCountRow">
-        SELECT status,
-               SUBSTRING_INDEX(TRIM(JSON_UNQUOTE(JSON_EXTRACT(judgeInfo, '$.message'))), '\n', 1) AS message,
-               COUNT(*) AS submitCount
+        SELECT verdict, COUNT(*) AS submitCount
         FROM question_submit
-        WHERE isDelete = 0
-          AND userId = #{userId}
-          AND status IN (2, 3)
-        GROUP BY status, message
+        WHERE userId = #{userId}
+          AND isDelete = 0
+          AND verdict IS NOT NULL
+        GROUP BY verdict
     </select>
 
     <!-- 这些人各通过了几道题库里的题（已通过审核、没删的）；一道题都没通过的人不返回 -->
     <select id="selectSolvedCounts" resultType="com.hjl.oj.model.dto.questionsubmit.UserSolvedCountRow">
-        SELECT userId, COUNT(DISTINCT questionId) AS solved
-        FROM question_submit
-        WHERE isDelete = 0
-          AND ${acceptedSql}
+        SELECT userId, COUNT(*) AS solved
+        FROM user_question_status
+        WHERE accepted = 1
           AND userId IN
         <foreach collection="userIds" item="userId" open="(" separator="," close=")">#{userId}</foreach>
           AND questionId IN (SELECT id FROM question WHERE isDelete = 0 AND reviewStatus = 1)

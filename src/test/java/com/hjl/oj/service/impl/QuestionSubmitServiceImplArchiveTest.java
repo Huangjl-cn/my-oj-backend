@@ -1,5 +1,6 @@
 package com.hjl.oj.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.exception.BusinessException;
@@ -22,6 +23,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -39,6 +41,7 @@ class QuestionSubmitServiceImplArchiveTest {
     private QuestionSubmitServiceImpl questionSubmitService;
 
     @Test
+    @SuppressWarnings("unchecked")
     void assembleArchiveKeepsCodeAndFillsSummaries() {
         QuestionSubmit succeed = submit(11L, 100L, 200L, 2, "{\"message\":\"Accepted\",\"time\":62,\"memory\":7578}");
         succeed.setCode("class Main {}");
@@ -53,7 +56,7 @@ class QuestionSubmitServiceImplArchiveTest {
         submitUser.setId(200L);
         submitUser.setUserName("nelson");
         submitUser.setUserAvatar("avatar_01");
-        when(questionService.listByIds(anyCollection())).thenReturn(List.of(question));
+        when(questionService.list(any(Wrapper.class))).thenReturn(List.of(question));
         when(userService.listByIds(anyCollection())).thenReturn(List.of(submitUser));
 
         Page<QuestionSubmitVO> voPage = questionSubmitService.assembleArchiveVOPage(entityPage);

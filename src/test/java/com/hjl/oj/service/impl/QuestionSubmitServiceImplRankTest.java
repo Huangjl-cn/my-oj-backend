@@ -5,7 +5,6 @@ import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.mapper.QuestionSubmitMapper;
 import com.hjl.oj.model.dto.questionsubmit.QuestionSubmitRankStatsRow;
 import com.hjl.oj.model.entity.QuestionSubmit;
-import com.hjl.oj.model.enums.JudgeResultEnum;
 import com.hjl.oj.model.vo.QuestionSubmitRankVO;
 import com.hjl.oj.service.QuestionService;
 import com.hjl.oj.service.UserService;
@@ -63,7 +62,7 @@ class QuestionSubmitServiceImplRankTest {
         statsRow.setMemoryBeaten(2L);
         when(questionSubmitMapper.selectById(11L)).thenReturn(submit);
         when(questionSubmitMapper.selectQuestionLanguageRankStats(
-                eq(JudgeResultEnum.ACCEPTED.getSqlFragment()), eq(100L), eq("java"), eq(100L), eq(8000L)))
+                eq(100L), eq("java"), eq(100L), eq(8000L)))
                 .thenReturn(statsRow);
 
         QuestionSubmitRankVO rankVO = questionSubmitService.getQuestionSubmitRank(11L);
@@ -94,7 +93,7 @@ class QuestionSubmitServiceImplRankTest {
         statsRow.setMemoryBeaten(1L);
         when(questionSubmitMapper.selectById(13L)).thenReturn(submit);
         when(questionSubmitMapper.selectQuestionLanguageRankStats(
-                eq(JudgeResultEnum.ACCEPTED.getSqlFragment()), eq(100L), eq("java"), eq(100L), eq(8000L)))
+                eq(100L), eq("java"), eq(100L), eq(8000L)))
                 .thenReturn(statsRow);
 
         QuestionSubmitRankVO rankVO = questionSubmitService.getQuestionSubmitRank(13L);
@@ -123,7 +122,7 @@ class QuestionSubmitServiceImplRankTest {
         assertNull(rankVO.getTimeBeaten());
         assertNull(rankVO.getMemoryTotal());
         assertNull(rankVO.getMemoryBeaten());
-        verify(questionSubmitMapper, never()).selectQuestionLanguageRankStats(any(), anyLong(), any(), any(), any());
+        verify(questionSubmitMapper, never()).selectQuestionLanguageRankStats(anyLong(), any(), any(), any());
     }
 
     @Test

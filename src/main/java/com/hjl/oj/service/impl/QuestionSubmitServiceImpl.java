@@ -11,7 +11,6 @@ import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.hjl.oj.account.AttemptCounter;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.companion.context.Verdict;
-import com.hjl.oj.companion.context.VerdictClassifier;
 import com.hjl.oj.constant.CommonConstant;
 import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.exception.ThrowUtils;
@@ -74,6 +73,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -471,11 +471,28 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
         }
         // 公开的提交只列已通过的题（待审核、没通过的题是作者自己在试）
         queryWrapper.notInSql("questionId", NOT_APPROVED_QUESTION_IDS);
-        // 整体追加 ORDER BY：排序表达式含函数与引号，方向仅来自白名单
+        // 先只查这一页的 id：计数和排序只读索引（idx_question_result / idx_user_stats），不碰带代码的整行；再按 id 取整行。
+        // 整体追加 ORDER BY：方向仅来自白名单
+        queryWrapper.select("id");
         queryWrapper.last(buildArchiveOrderBy(actualSortField, sortOrder));
         Page<QuestionSubmit> questionSubmitPage = this.page(
                 new Page<>(archiveQueryRequest.getCurrent(), archiveQueryRequest.getPageSize()), queryWrapper);
+        questionSubmitPage.setRecords(listInOrder(questionSubmitPage.getRecords().stream()
+                .map(QuestionSubmit::getId)
+                .toList()));
         return assembleArchiveVOPage(questionSubmitPage);
+    }
+
+    /**
+     * 按给定的 id 顺序取整行（取不到的跳过）
+     */
+    private List<QuestionSubmit> listInOrder(List<Long> ids) {
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, QuestionSubmit> byId = this.listByIds(ids).stream()
+                .collect(Collectors.toMap(QuestionSubmit::getId, Function.identity()));
+        return ids.stream().map(byId::get).filter(Objects::nonNull).toList();
     }
 
     /**
@@ -492,8 +509,7 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
         Set<Long> questionIds = questionSubmitList.stream()
                 .map(QuestionSubmit::getQuestionId)
                 .collect(Collectors.toSet());
-        Map<Long, Question> questionMap = questionService.listByIds(questionIds).stream()
-                .collect(Collectors.toMap(Question::getId, Function.identity()));
+        Map<Long, Question> questionMap = questionTitles(questionIds);
         Set<Long> userIds = questionSubmitList.stream()
                 .map(QuestionSubmit::getUserId)
                 .collect(Collectors.toSet());
@@ -550,12 +566,58 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
         Long total = this.baseMapper.countQuestionGroup(judgeResultSql, groupQueryRequest.getLanguage(),
                 groupQueryRequest.getUserId(), submitterIds);
         rowPage.setTotal(total == null ? 0L : total);
+        fillGroupRows(rowPage.getRecords());
         List<QuestionSubmitGroupVO> groupVOList = rowPage.getRecords().stream()
                 .map(this::getQuestionSubmitGroupVO)
                 .collect(Collectors.toList());
         Page<QuestionSubmitGroupVO> groupVOPage = new Page<>(rowPage.getCurrent(), rowPage.getSize(), rowPage.getTotal());
         groupVOPage.setRecords(groupVOList);
         return groupVOPage;
+    }
+
+    /**
+     * 按题目看的第二段：第一段只给了每道题最近一次提交的 id 和最好成绩，这里按 id 取这一页的提交（最多 20 条）和题目
+     */
+    private void fillGroupRows(List<QuestionSubmitGroupRow> rows) {
+        if (rows.isEmpty()) {
+            return;
+        }
+        Map<Long, QuestionSubmit> latest = listInOrder(rows.stream()
+                .map(QuestionSubmitGroupRow::getLatestSubmissionId)
+                .toList()).stream()
+                .collect(Collectors.toMap(QuestionSubmit::getId, Function.identity()));
+        Map<Long, Question> questions = questionTitles(rows.stream()
+                .map(QuestionSubmitGroupRow::getQuestionId)
+                .collect(Collectors.toSet()));
+        for (QuestionSubmitGroupRow row : rows) {
+            Question question = questions.get(row.getQuestionId());
+            if (question != null) {
+                row.setQuestionTitle(question.getTitle());
+                row.setQuestionTags(question.getTags());
+            }
+            QuestionSubmit submission = latest.get(row.getLatestSubmissionId());
+            if (submission != null) {
+                row.setLatestLanguage(submission.getLanguage());
+                row.setLatestCode(submission.getCode());
+                row.setLatestStatus(submission.getStatus());
+                row.setLatestJudgeInfo(submission.getJudgeInfo());
+                row.setLatestSubmitTime(submission.getCreateTime());
+            }
+        }
+    }
+
+    /**
+     * 题目的 id、标题、标签（不读题面、题解这些大字段）
+     */
+    private Map<Long, Question> questionTitles(Collection<Long> questionIds) {
+        if (questionIds.isEmpty()) {
+            return Map.of();
+        }
+        return questionService.list(new QueryWrapper<Question>()
+                        .select("id", "title", "tags")
+                        .in("id", questionIds))
+                .stream()
+                .collect(Collectors.toMap(Question::getId, Function.identity(), (first, second) -> first));
     }
 
     /**
@@ -602,40 +664,40 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
     }
 
     /**
-     * 构建归档列表排序：缺失指标排在有值之后，同值按提交时间倒序稳定排序
+     * 构建归档列表排序：缺失指标排在有值之后，同值按提交时间倒序稳定排序。
+     * 按提交时间排就是按 id 排（雪花 id 和提交时间同序），id 是每个索引的最后一列，排序只读索引
      */
-    private String buildArchiveOrderBy(String sortField, String sortOrder) {
+    static String buildArchiveOrderBy(String sortField, String sortOrder) {
         String dir = CommonConstant.SORT_ORDER_ASC.equals(sortOrder) ? "ASC" : "DESC";
         if (SORT_FIELD_JUDGE_TIME.equals(sortField)) {
-            return buildMetricOrderBy("CAST(JSON_EXTRACT(judgeInfo, '$.time') AS SIGNED)", dir);
+            return buildMetricOrderBy("timeMs", dir);
         }
         if (SORT_FIELD_JUDGE_MEMORY.equals(sortField)) {
-            return buildMetricOrderBy("CAST(JSON_EXTRACT(judgeInfo, '$.memory') AS SIGNED)", dir);
+            return buildMetricOrderBy("memoryKb", dir);
         }
-        return "ORDER BY createTime " + dir + ", id DESC";
+        return "ORDER BY id " + dir;
     }
 
-    private String buildMetricOrderBy(String metricExpr, String dir) {
-        return "ORDER BY (" + metricExpr + " IS NULL) ASC, " + metricExpr + " " + dir + ", createTime DESC, id DESC";
+    private static String buildMetricOrderBy(String metricColumn, String dir) {
+        return "ORDER BY (" + metricColumn + " IS NULL) ASC, " + metricColumn + " " + dir + ", id DESC";
     }
 
     /**
-     * 构建按题目聚合排序：缺失指标排在有值之后，同值按最近提交时间倒序稳定排序
+     * 构建按题目聚合排序：缺失指标排在有值之后，同值按最近提交时间倒序稳定排序（最近一次提交的 id 就是它的时间顺序）
      */
-    private String buildGroupOrderBy(String sortField, String sortOrder) {
+    static String buildGroupOrderBy(String sortField, String sortOrder) {
         String dir = CommonConstant.SORT_ORDER_ASC.equals(sortOrder) ? "ASC" : "DESC";
         if (SORT_FIELD_BEST_TIME.equals(sortField)) {
-            return buildGroupMetricOrderBy("t.bestTime", dir);
+            return buildGroupMetricOrderBy("bestTime", dir);
         }
         if (SORT_FIELD_BEST_MEMORY.equals(sortField)) {
-            return buildGroupMetricOrderBy("t.bestMemory", dir);
+            return buildGroupMetricOrderBy("bestMemory", dir);
         }
-        return "ORDER BY t.createTime " + dir + ", t.id DESC";
+        return "ORDER BY latestSubmissionId " + dir;
     }
 
-    private String buildGroupMetricOrderBy(String metricColumn, String dir) {
-        return "ORDER BY (" + metricColumn + " IS NULL) ASC, " + metricColumn + " " + dir
-                + ", t.createTime DESC, t.id DESC";
+    private static String buildGroupMetricOrderBy(String metricColumn, String dir) {
+        return "ORDER BY (" + metricColumn + " IS NULL) ASC, " + metricColumn + " " + dir + ", latestSubmissionId DESC";
     }
 
     /**
@@ -679,21 +741,19 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
                 .select("id", "tags")
                 .eq("isDelete", false)
                 .eq(QuestionServiceImpl.REVIEW_STATUS, QuestionReviewStatusEnum.APPROVED.getValue()));
-        List<QuestionProgressRow> rows = this.baseMapper.selectUserQuestionProgress(
-                JudgeResultEnum.ACCEPTED.getSqlFragment(), loginUser.getId());
+        List<QuestionProgressRow> rows = this.baseMapper.selectUserQuestionProgress(loginUser.getId());
         return QuestionStats.buildProgress(questions, rows);
     }
 
     @Override
     public SubmitCalendarVO getMySubmitCalendar(User loginUser, int days) {
         int range = Math.max(MIN_CALENDAR_DAYS, Math.min(MAX_CALENDAR_DAYS, days));
-        String acceptedSql = JudgeResultEnum.ACCEPTED.getSqlFragment();
-        List<SubmitDayVO> dayList = this.baseMapper.selectUserSubmitDays(acceptedSql, loginUser.getId(), range)
+        List<SubmitDayVO> dayList = this.baseMapper.selectUserSubmitDays(loginUser.getId(), range)
                 .stream()
                 .filter(row -> row.getDay() != null)
                 .map(row -> new SubmitDayVO(row.getDay(), toInt(row.getSubmitCount()), toInt(row.getAcceptedCount())))
                 .toList();
-        SubmitDayRow totals = this.baseMapper.selectUserSubmitTotals(acceptedSql, loginUser.getId());
+        SubmitDayRow totals = this.baseMapper.selectUserSubmitTotals(loginUser.getId());
         SubmitCalendarVO vo = new SubmitCalendarVO();
         vo.setDays(dayList);
         vo.setRangeDays(range);
@@ -705,7 +765,6 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
     @Override
     public LearningStatsVO getMyLearningStats(User loginUser) {
         long userId = loginUser.getId();
-        String acceptedSql = JudgeResultEnum.ACCEPTED.getSqlFragment();
         // 题库里的题只取 id、标题和标签，一次取全，标签统计和最近通过的题都用它，不逐题查
         List<Question> questions = questionService.list(new QueryWrapper<Question>()
                 .select("id", "title", "tags")
@@ -713,12 +772,12 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
                 .eq(QuestionServiceImpl.REVIEW_STATUS, QuestionReviewStatusEnum.APPROVED.getValue()));
         Map<Long, Question> questionById = questions.stream()
                 .collect(Collectors.toMap(Question::getId, Function.identity(), (first, second) -> first));
-        List<FirstAcceptedRow> firstAccepted = this.baseMapper.selectUserFirstAccepted(acceptedSql, userId);
+        List<FirstAcceptedRow> firstAccepted = this.baseMapper.selectUserFirstAccepted(userId);
 
         LearningStatsVO vo = new LearningStatsVO();
         vo.setTags(QuestionStats.buildTagProgress(questions,
-                this.baseMapper.selectUserQuestionProgress(acceptedSql, userId)));
-        vo.setLanguages(this.baseMapper.selectUserLanguageStats(acceptedSql, userId).stream()
+                this.baseMapper.selectUserQuestionProgress(userId)));
+        vo.setLanguages(this.baseMapper.selectUserLanguageStats(userId).stream()
                 .map(row -> new LanguageStatVO(row.getLanguage(), languageName(row.getLanguage()),
                         toInt(row.getSubmitCount()), toInt(row.getAcceptedCount()), toInt(row.getSolvedCount())))
                 .toList());
@@ -762,13 +821,13 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
     }
 
     /**
-     * 按判题结果归类（判题消息中英文写法都认），系统错误、认不出的算「其他」；次数从多到少
+     * 按判题结果归类（verdict 列，判完时按判题消息中英文写法都认地分好），系统错误、认不出的算「其他」；次数从多到少
      */
     static List<VerdictCountVO> verdictCounts(List<VerdictCountRow> rows) {
         Map<String, int[]> counts = new LinkedHashMap<>();
         Map<String, String> texts = new HashMap<>();
         for (VerdictCountRow row : rows) {
-            Verdict verdict = VerdictClassifier.classify(row.getStatus(), row.getMessage());
+            Verdict verdict = verdictOf(row.getVerdict());
             String key = verdict.key();
             texts.putIfAbsent(key, "other".equals(key) ? "其他" : verdict.getText());
             counts.computeIfAbsent(key, ignored -> new int[1])[0] += toInt(row.getSubmitCount());
@@ -778,6 +837,14 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
                 .map(entry -> new VerdictCountVO(entry.getKey(), texts.get(entry.getKey()), entry.getValue()[0]))
                 .sorted(Comparator.comparing(VerdictCountVO::getCount).reversed())
                 .toList();
+    }
+
+    private static Verdict verdictOf(String name) {
+        try {
+            return name == null ? Verdict.UNKNOWN : Verdict.valueOf(name);
+        } catch (IllegalArgumentException e) {
+            return Verdict.UNKNOWN;
+        }
     }
 
     /**
@@ -794,7 +861,7 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
 
     @Override
     public List<Long> listSolvedQuestionIds(long userId) {
-        return this.baseMapper.selectUserQuestionProgress(JudgeResultEnum.ACCEPTED.getSqlFragment(), userId)
+        return this.baseMapper.selectUserQuestionProgress(userId)
                 .stream()
                 .filter(row -> row.getAccepted() != null && row.getAccepted() > 0)
                 .map(QuestionProgressRow::getQuestionId)
@@ -804,9 +871,8 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
     @Override
     public ShareStats getShareStats(User loginUser) {
         long userId = loginUser.getId();
-        String acceptedSql = JudgeResultEnum.ACCEPTED.getSqlFragment();
         Map<String, Integer> submitsByDay = new HashMap<>();
-        this.baseMapper.selectUserSubmitDays(acceptedSql, userId, MAX_CALENDAR_DAYS).stream()
+        this.baseMapper.selectUserSubmitDays(userId, MAX_CALENDAR_DAYS).stream()
                 .filter(row -> row.getDay() != null)
                 .forEach(row -> submitsByDay.merge(row.getDay(), toInt(row.getSubmitCount()), Integer::sum));
         LocalDate today = LocalDate.now();
@@ -816,7 +882,7 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
         }
         Date weekStart = Date.from(today.minusDays(SHARE_WEEK_DAYS - 1L).atStartOfDay(ZoneId.systemDefault())
                 .toInstant());
-        int weekSolved = (int) this.baseMapper.selectUserFirstAccepted(acceptedSql, userId).stream()
+        int weekSolved = (int) this.baseMapper.selectUserFirstAccepted(userId).stream()
                 .filter(row -> row.getSolvedTime() != null && !row.getSolvedTime().before(weekStart))
                 .count();
         List<Integer> calendarDays = new ArrayList<>();
@@ -829,7 +895,7 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
                 .eq("isDelete", false)
                 .eq(QuestionServiceImpl.REVIEW_STATUS, QuestionReviewStatusEnum.APPROVED.getValue()));
         DifficultyCountVO solved = QuestionStats.buildProgress(questions,
-                this.baseMapper.selectUserQuestionProgress(acceptedSql, userId)).getSolved();
+                this.baseMapper.selectUserQuestionProgress(userId)).getSolved();
         return new ShareStats(solved.getAll(), currentStreak(submitsByDay.keySet(), today), weekSolved,
                 weekDays.stream().mapToInt(Integer::intValue).sum(), weekDays, solved, today.toString(),
                 calendarDays);
@@ -837,14 +903,13 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
 
     @Override
     public SolvedRecordVO getSolvedRecord(long userId) {
-        String acceptedSql = JudgeResultEnum.ACCEPTED.getSqlFragment();
         List<Question> questions = questionService.list(new QueryWrapper<Question>()
                 .select("id", "title", "tags")
                 .eq("isDelete", false)
                 .eq(QuestionServiceImpl.REVIEW_STATUS, QuestionReviewStatusEnum.APPROVED.getValue()));
         Map<Long, Question> questionById = questions.stream()
                 .collect(Collectors.toMap(Question::getId, Function.identity(), (first, second) -> first));
-        List<QuestionProgressRow> progressRows = this.baseMapper.selectUserQuestionProgress(acceptedSql, userId);
+        List<QuestionProgressRow> progressRows = this.baseMapper.selectUserQuestionProgress(userId);
         SolvedRecordVO vo = new SolvedRecordVO();
         // 按难度只要总数和通过数，不带每道题的状态（做过没过的也在里面）
         QuestionProgressVO progress = QuestionStats.buildProgress(questions, progressRows);
@@ -856,14 +921,14 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
                 .limit(HOME_TAG_LIMIT)
                 .map(tag -> new TagProgressVO(tag.getTag(), tag.getTotal(), tag.getSolved(), null))
                 .toList());
-        vo.setLanguages(this.baseMapper.selectUserLanguageStats(acceptedSql, userId).stream()
+        vo.setLanguages(this.baseMapper.selectUserLanguageStats(userId).stream()
                 .filter(row -> toInt(row.getSolvedCount()) > 0)
                 .sorted(Comparator.comparing((LanguageStatRow row) -> toInt(row.getSolvedCount())).reversed())
                 .limit(HOME_LANGUAGE_LIMIT)
                 .map(row -> new LanguageStatVO(row.getLanguage(), languageName(row.getLanguage()), null, null,
                         toInt(row.getSolvedCount())))
                 .toList());
-        vo.setRecentSolved(this.baseMapper.selectUserFirstAccepted(acceptedSql, userId).stream()
+        vo.setRecentSolved(this.baseMapper.selectUserFirstAccepted(userId).stream()
                 .filter(row -> questionById.containsKey(row.getQuestionId()))
                 .limit(HOME_RECENT_LIMIT)
                 .map(row -> {
@@ -873,7 +938,7 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
                             languageName(row.getLanguage()), null);
                 })
                 .toList());
-        List<SubmitDayVO> days = this.baseMapper.selectUserSubmitDays(acceptedSql, userId, HOME_CALENDAR_DAYS).stream()
+        List<SubmitDayVO> days = this.baseMapper.selectUserSubmitDays(userId, HOME_CALENDAR_DAYS).stream()
                 .filter(row -> row.getDay() != null)
                 .map(row -> new SubmitDayVO(row.getDay(), toInt(row.getSubmitCount()), toInt(row.getAcceptedCount())))
                 .toList();
@@ -912,8 +977,7 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
             return statuses;
         }
         Set<Long> wanted = new HashSet<>(questionIds);
-        for (QuestionProgressRow row : this.baseMapper.selectUserQuestionProgress(
-                JudgeResultEnum.ACCEPTED.getSqlFragment(), userId)) {
+        for (QuestionProgressRow row : this.baseMapper.selectUserQuestionProgress(userId)) {
             if (wanted.contains(row.getQuestionId())) {
                 statuses.put(row.getQuestionId(), QuestionStats.statusOf(row));
             }
@@ -928,7 +992,7 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
             return counts;
         }
         userIds.forEach(id -> counts.put(id, 0L));
-        this.baseMapper.selectSolvedCounts(JudgeResultEnum.ACCEPTED.getSqlFragment(), new HashSet<>(userIds))
+        this.baseMapper.selectSolvedCounts(new HashSet<>(userIds))
                 .forEach(row -> counts.put(row.getUserId(), row.getSolved() == null ? 0L : row.getSolved()));
         return counts;
     }
@@ -959,8 +1023,7 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
             return rankVO;
         }
         QuestionSubmitRankStatsRow statsRow = this.baseMapper.selectQuestionLanguageRankStats(
-                JudgeResultEnum.ACCEPTED.getSqlFragment(), questionSubmit.getQuestionId(),
-                questionSubmit.getLanguage(), time, memory);
+                questionSubmit.getQuestionId(), questionSubmit.getLanguage(), time, memory);
         if (statsRow == null) {
             return rankVO;
         }

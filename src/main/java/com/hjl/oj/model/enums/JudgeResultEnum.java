@@ -7,16 +7,14 @@ import org.apache.commons.lang3.ObjectUtils;
  * 判题结果筛选枚举（提交归档页）
  * <p>accepted 仅表示 status=2 且 judgeInfo.message 精确为 "Accepted"；
  * status=2 只代表判题流程完成，其余完成态均归入 failed。
- * sqlFragment 为服务端常量片段（camelCase 列名），供 QueryWrapper.apply 与聚合 SQL 拼接，禁止拼接客户端输入。
+ * <p>sqlFragment 为服务端常量片段（camelCase 列名），供 QueryWrapper.apply 与聚合 SQL 拼接，禁止拼接客户端输入。
+ * 通过 / 没通过用判完时写的 accepted 列（{@code SubmitResult}，口径同 {@link #from}），走索引；排队、判题中的 accepted 是 null。
  */
 @Getter
 public enum JudgeResultEnum {
 
-    ACCEPTED("accepted",
-            "(status = 2 AND JSON_UNQUOTE(JSON_EXTRACT(judgeInfo, '$.message')) = 'Accepted')"),
-    FAILED("failed",
-            "(status = 3 OR (status = 2 AND (JSON_UNQUOTE(JSON_EXTRACT(judgeInfo, '$.message')) IS NULL "
-                    + "OR JSON_UNQUOTE(JSON_EXTRACT(judgeInfo, '$.message')) <> 'Accepted')))"),
+    ACCEPTED("accepted", "accepted = 1"),
+    FAILED("failed", "accepted = 0"),
     PENDING("pending", "status IN (0, 1)"),
     ALL("all", "");
 
