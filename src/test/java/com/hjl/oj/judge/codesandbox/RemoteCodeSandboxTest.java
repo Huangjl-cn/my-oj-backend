@@ -183,6 +183,42 @@ class RemoteCodeSandboxTest {
     }
 
     @Test
+    void isAvailableAsksTheHealthEndpoint() throws Exception {
+        AtomicInteger healthStatus = new AtomicInteger(200);
+        AtomicInteger healthCalls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        ExecutorService serverExecutor = Executors.newVirtualThreadPerTaskExecutor();
+        server.setExecutor(serverExecutor);
+        server.createContext("/health", exchange -> {
+            healthCalls.incrementAndGet();
+            assertEquals("GET", exchange.getRequestMethod());
+            byte[] response = "ok".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(healthStatus.get(), response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        int port = server.getAddress().getPort();
+        try {
+            RemoteCodeSandbox codeSandbox = new RemoteCodeSandbox();
+            ReflectionTestUtils.setField(codeSandbox, "codesandboxUrl", "http://127.0.0.1:" + port);
+
+            assertTrue(codeSandbox.isAvailable());
+            healthStatus.set(503);
+            assertFalse(codeSandbox.isAvailable());
+            assertEquals(2, healthCalls.get());
+        } finally {
+            server.stop(0);
+            serverExecutor.close();
+        }
+
+        // 停了（端口没人听）：连不上，不抛异常
+        RemoteCodeSandbox stopped = new RemoteCodeSandbox();
+        ReflectionTestUtils.setField(stopped, "codesandboxUrl", "http://127.0.0.1:" + port);
+        assertFalse(stopped.isAvailable());
+    }
+
+    @Test
     void readTimeoutCoversEveryCaseUpToTheStaleJudgeLimit() {
         ExecuteCodeRequest nineteenCases = ExecuteCodeRequest.builder()
                 .cases(Collections.nCopies(19, ExecuteCaseRequest.builder().input("1\n").build()))

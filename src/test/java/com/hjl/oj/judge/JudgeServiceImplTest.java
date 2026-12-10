@@ -4,6 +4,8 @@ import cn.hutool.json.JSONUtil;
 import com.fasterxml.jackson.databind.node.IntNode;
 import com.hjl.oj.judge.codesandbox.CodeSandbox;
 import com.hjl.oj.judge.codesandbox.SandboxUnavailableException;
+import com.hjl.oj.judge.codesandbox.model.ExecuteCodeRequest;
+import com.hjl.oj.judge.codesandbox.model.ExecuteCodeResponse;
 import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
 import com.hjl.oj.judge.strategy.model.JudgeContext;
 import com.hjl.oj.model.dto.question.JudgeCaseConfig;
@@ -28,6 +30,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -209,6 +212,26 @@ class JudgeServiceImplTest {
         JudgeInfo judgeInfo = new JudgeInfo();
         judgeInfo.setMessage(JudgeInfoMessageEnum.ACCEPTED.getValue());
         return judgeInfo;
+    }
+
+    @Test
+    void sandboxAvailableAsksTheSandboxAndTreatsErrorsAsDown() {
+        CodeSandbox up = new CodeSandbox() {
+            @Override
+            public ExecuteCodeResponse executeCode(ExecuteCodeRequest request) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public boolean isAvailable() {
+                return true;
+            }
+        };
+        assertTrue(withSandbox(up).sandboxAvailable());
+
+        JudgeServiceImpl broken = spy(judgeService);
+        doThrow(new IllegalStateException("没有这个 bean")).when(broken).createSandbox();
+        assertFalse(broken.sandboxAvailable());
     }
 
     private static CodeSandbox unavailableSandbox() {

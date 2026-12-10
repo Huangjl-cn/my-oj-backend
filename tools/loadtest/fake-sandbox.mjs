@@ -6,7 +6,8 @@
 // 耗时模型（毫秒，可用环境变量 LT_SANDBOX_SPEED 整体放大缩小）：
 //   每次请求先建容器 CONTAINER_MS，再编译（同时最多 2 个，和真沙箱一样），再逐个用例运行。
 // 控制：
-//   POST /__mode {"fail":"reset"|"503","seconds":30}  接下来若干秒所有请求断开连接或返回 503（模拟沙箱重启、出故障）
+//   POST /__mode {"fail":"reset"|"503","seconds":30}  接下来若干秒所有请求（探活 /health 也一样）断开连接或返回 503
+//   （模拟沙箱重启、出故障：重启时进程不在，探活也不通）
 //   POST /__reset  清零统计；GET /__stats  看统计
 import http from "node:http";
 import { readFileSync } from "node:fs";
@@ -40,7 +41,7 @@ const releaseCompile = () => {
 
 const fresh = () => ({
   requests: 0, ok: 0, failedByMode: 0, active: 0, maxActive: 0, totalMs: 0, maxMs: 0,
-  maxCompileWaiting: 0, unknownInputs: 0, bodyBytesMax: 0,
+  maxCompileWaiting: 0, unknownInputs: 0, bodyBytesMax: 0, health: 0, healthFailed: 0,
 });
 let stats = fresh();
 let failMode = null;
@@ -96,7 +97,15 @@ const execute = async (request) => {
 
 const server = http.createServer(async (req, res) => {
   try {
-    if (req.method === "GET" && req.url === "/health") return send(res, 200, { status: "UP" });
+    if (req.method === "GET" && req.url === "/health") {
+      stats.health++;
+      if (failMode && Date.now() < failUntil) {
+        stats.healthFailed++;
+        if (failMode === "reset") return req.socket.destroy();
+        return send(res, 503, { code: 503, message: "service unavailable (fake)" });
+      }
+      return send(res, 200, { status: "UP" });
+    }
     if (req.method === "GET" && req.url === "/__stats") return send(res, 200, { ...stats, failMode, failUntil, compiling });
     if (req.method === "POST" && req.url === "/__reset") {
       stats = fresh();

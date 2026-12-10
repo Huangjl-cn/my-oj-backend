@@ -114,6 +114,16 @@ public class JudgeServiceImpl implements JudgeService {
         }
     }
 
+    @Override
+    public boolean sandboxAvailable() {
+        try {
+            return createSandbox().isAvailable();
+        } catch (RuntimeException e) {
+            log.warn("沙箱探活出错：{}", e.getMessage());
+            return false;
+        }
+    }
+
     private void runJudgePipeline(long questionSubmitId, QuestionSubmit questionSubmit) {
         Question question = questionService.getById(questionSubmit.getQuestionId());
         if (question == null) {

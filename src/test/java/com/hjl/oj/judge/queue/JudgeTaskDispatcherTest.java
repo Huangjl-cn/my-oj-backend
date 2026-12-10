@@ -18,7 +18,10 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeSet;
 import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.TimeUnit;
 
@@ -167,6 +170,84 @@ class JudgeTaskDispatcherTest {
     }
 
     @Test
+    void afterAFailureWaitsForHealthBeforeSpendingAnySubmissionsAttempt() {
+        // 以前暂停过后直接拿排在最前面的提交去试：沙箱重启的那几秒里，同一个提交被试三次就判了系统错误
+        FakeQueue queue = new FakeQueue(1L, 2L);
+        queue.stub(questionSubmitService);
+        when(judgeService.judgeClaimed(anyLong())).thenAnswer(invocation -> {
+            long id = invocation.getArgument(0);
+            if (id == 1L && queue.attempts(1L) == 1) {
+                queue.requeue(1L);
+                return JudgeOutcome.REQUEUED;
+            }
+            return JudgeOutcome.COMPLETED;
+        });
+        when(judgeService.sandboxAvailable()).thenReturn(false, false, true);
+        JudgeTaskDispatcher dispatcher = dispatcher(Runnable::run, new SandboxSlots(1));
+
+        // 1 号判的时候沙箱出事：退回排队，暂停
+        dispatcher.dispatchWaitingTasks();
+        assertTrue(dispatcher.isPaused());
+        assertEquals(1, queue.attempts(1L));
+
+        // 沙箱还连不上：不领取，过 2 秒再探，暂停时长不翻倍
+        for (int i = 0; i < 2; i++) {
+            endPause(dispatcher);
+            long before = System.currentTimeMillis();
+            dispatcher.dispatchWaitingTasks();
+            long pausedUntil = (Long) ReflectionTestUtils.getField(dispatcher, "pausedUntil");
+            assertTrue(pausedUntil >= before + JudgeTaskDispatcher.HEALTH_RETRY_MILLIS
+                    && pausedUntil <= System.currentTimeMillis() + JudgeTaskDispatcher.HEALTH_RETRY_MILLIS);
+            assertEquals(JudgeTaskDispatcher.MIN_PAUSE_MILLIS, ReflectionTestUtils.getField(dispatcher, "pauseMillis"));
+        }
+        assertEquals(1, queue.attempts(1L));
+        assertEquals(0, queue.attempts(2L));
+
+        // 连上了：先派 1 号试试，判完恢复正常，接着派 2 号
+        endPause(dispatcher);
+        dispatcher.dispatchWaitingTasks();
+        assertEquals(2, queue.attempts(1L));
+        assertEquals(1, queue.attempts(2L));
+        assertFalse(dispatcher.isProbing());
+        verify(judgeService, times(3)).sandboxAvailable();
+    }
+
+    @Test
+    void probeThatFailsAfterHealthPassesStillBacksOff() {
+        // 沙箱活着、但判一个错一个（例如 Docker 出了问题）：照样一次只派一个、暂停翻倍，用掉提交的机会
+        FakeQueue queue = new FakeQueue(1L);
+        queue.stub(questionSubmitService);
+        when(judgeService.judgeClaimed(anyLong())).thenAnswer(invocation -> {
+            queue.requeue(invocation.getArgument(0));
+            return JudgeOutcome.REQUEUED;
+        });
+        when(judgeService.sandboxAvailable()).thenReturn(true);
+        JudgeTaskDispatcher dispatcher = dispatcher(Runnable::run, new SandboxSlots(2));
+
+        dispatcher.dispatchWaitingTasks();
+        endPause(dispatcher);
+        dispatcher.dispatchWaitingTasks();
+
+        assertEquals(2, queue.attempts(1L));
+        assertEquals(4_000L, ReflectionTestUtils.getField(dispatcher, "pauseMillis"));
+        assertTrue(dispatcher.isProbing());
+    }
+
+    @Test
+    void doesNotProbeHealthWhenNothingIsWaiting() {
+        when(questionSubmitService.getNextWaitingSubmission()).thenReturn(null);
+        JudgeTaskDispatcher dispatcher = dispatcher(Runnable::run, new SandboxSlots(1));
+        dispatcher.onOutcome(JudgeOutcome.REQUEUED);
+        endPause(dispatcher);
+
+        dispatcher.dispatchWaitingTasks();
+
+        verify(judgeService, never()).sandboxAvailable();
+        verify(questionSubmitService, never()).claimWaitingSubmission(anyLong());
+        assertTrue(dispatcher.isProbing());
+    }
+
+    @Test
     void pauseDoublesWhileSandboxKeepsFailingAndIsCapped() {
         JudgeTaskDispatcher dispatcher = dispatcher(Runnable::run, new SandboxSlots(2));
         List<Long> pauses = new ArrayList<>();
@@ -271,6 +352,41 @@ class JudgeTaskDispatcherTest {
         QuestionSubmit submit = new QuestionSubmit();
         submit.setId(id);
         return submit;
+    }
+
+    /**
+     * 假的提交表：WAITING 的按 id 排，领取时拿走（派发次数加一），退回排队时放回去
+     */
+    private static final class FakeQueue {
+
+        private final TreeSet<Long> waiting = new TreeSet<>();
+
+        private final Map<Long, Integer> attempts = new HashMap<>();
+
+        FakeQueue(Long... ids) {
+            waiting.addAll(List.of(ids));
+        }
+
+        void stub(QuestionSubmitService service) {
+            when(service.getNextWaitingSubmission())
+                    .thenAnswer(invocation -> waiting.isEmpty() ? null : submit(waiting.first()));
+            when(service.claimWaitingSubmission(anyLong())).thenAnswer(invocation -> {
+                long id = invocation.getArgument(0);
+                if (!waiting.remove(id)) {
+                    return false;
+                }
+                attempts.merge(id, 1, Integer::sum);
+                return true;
+            });
+        }
+
+        void requeue(long id) {
+            waiting.add(id);
+        }
+
+        int attempts(long id) {
+            return attempts.getOrDefault(id, 0);
+        }
     }
 
     /**

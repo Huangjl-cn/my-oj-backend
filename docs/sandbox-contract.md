@@ -12,7 +12,7 @@
 | 请求体 | JSON，UTF-8 |
 | 鉴权 | 四个签名请求头，见 [沙箱调用鉴权](./sandbox-auth/README.md) |
 | 超时 | 连接超时是 `codesandbox.timeout`（毫秒）；读取超时是它再加上用例数 ×（单用例墙钟上限 + 1 秒），见下面的「资源限制」 |
-| 探活 | `GET /health`，不需要鉴权 |
+| 探活 | `GET /health`，不需要鉴权；进程能接请求就返回 200。判题因为沙箱出错暂停以后，后端用它看沙箱回来了没有（2 秒没回当作连不上，不通就每 2 秒再探），通了才接着派提交 |
 
 后端实现：`judge/codesandbox/impl/RemoteCodeSandbox`；沙箱实现：`controller/MainController` → `sandbox/dispatch/DockerCodeSandboxDispatcher`。
 

@@ -18,4 +18,9 @@ public interface JudgeService {
      * @param questionSubmitId 题目提交 id
      */
     JudgeOutcome judgeClaimed(long questionSubmitId);
+
+    /**
+     * 沙箱现在连不连得上（探活，不判题）。不抛异常，出错当作连不上
+     */
+    boolean sandboxAvailable();
 }

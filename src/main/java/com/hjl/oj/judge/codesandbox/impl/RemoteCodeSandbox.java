@@ -36,6 +36,13 @@ public class RemoteCodeSandbox implements CodeSandbox {
     private static final String EXECUTE_CODE_PATH = "/executeCode";
 
     /**
+     * 探活接口（不需要鉴权，沙箱进程起来了就返回 200）和它的超时：沙箱和后端在同一台机器上，2 秒还没回就当作连不上
+     */
+    private static final String HEALTH_PATH = "/health";
+
+    static final int HEALTH_TIMEOUT_MILLIS = 2_000;
+
+    /**
      * 请求没带时间上限时沙箱用的每个用例 CPU 时间上限，和沙箱能设的最大值（沙箱 DockerExecutionEngine 的常量）
      */
     private static final long SANDBOX_DEFAULT_TIME_LIMIT_MILLIS = 8_000L;
@@ -93,6 +100,18 @@ public class RemoteCodeSandbox implements CodeSandbox {
             throw new SandboxUnavailableException("沙箱连不上或超时：" + e.getMessage(), e);
         }
         return parseResponse(status, responseStr);
+    }
+
+    @Override
+    public boolean isAvailable() {
+        try (HttpResponse response = HttpUtil.createGet(codesandboxUrl + HEALTH_PATH)
+                .setConnectionTimeout(HEALTH_TIMEOUT_MILLIS)
+                .setReadTimeout(HEALTH_TIMEOUT_MILLIS)
+                .execute()) {
+            return response.getStatus() == 200;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /**

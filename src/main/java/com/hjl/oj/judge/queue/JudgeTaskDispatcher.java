@@ -35,9 +35,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   立刻派；另外每 judge.queue.poll-interval-ms 查一次兜底（多实例、通知丢了、进程重启后遗留的 WAITING）。</li>
  *   <li><b>怎么派</b>：在调度线程里领取（WAITING → RUNNING，派发次数加一，一条条件 SQL），再交给判题线程，
  *   同一条不会派两次；名额由 {@link SandboxSlots} 控制，和标程运行共用。</li>
- *   <li><b>沙箱出问题</b>：判题线程把提交退回排队（{@link JudgeOutcome#REQUEUED}），这里暂停派发 2 秒，
- *   之后先只派一个试试，还不行就暂停 4、8……最多 60 秒；派了 judge.queue.max-attempts 次还没结果的判系统错误。
- *   沙箱重启、短暂出错时排队的提交只是等一会儿，不会被判坏。</li>
+ *   <li><b>沙箱出问题</b>：判题线程把提交退回排队（{@link JudgeOutcome#REQUEUED}），这里暂停派发 2 秒。
+ *   暂停过后先探活（沙箱的 /health），连不上就每 2 秒再探，不领取提交；连上了先只派一个试试，
+ *   还不行就暂停 4、8……最多 60 秒；派了 judge.queue.max-attempts 次还没结果的判系统错误。
+ *   沙箱重启时排队的提交只是等一会儿，不会被判坏：只有出事那一刻正在判的提交用掉一次机会，
+ *   不会拿排在最前面的提交一次次去试、把它的机会耗光。</li>
  *   <li><b>判题卡死</b>：{@link #recoverStaleRunningSubmissions()} 把 RUNNING 太久的提交（进程中断遗留，
  *   或者判它会把后端弄挂）重新排队；派满次数的判系统错误，不再无限重判。</li>
  * </ul>
@@ -51,6 +53,11 @@ public class JudgeTaskDispatcher {
     static final long MIN_PAUSE_MILLIS = 2_000L;
 
     static final long MAX_PAUSE_MILLIS = 60_000L;
+
+    /**
+     * 探活不通时隔多久再探：探活不占提交的派发机会，可以探得勤一些，沙箱一回来就接着判
+     */
+    static final long HEALTH_RETRY_MILLIS = 2_000L;
 
     /**
      * 一次领取时最多看几条：最老的那条被别的实例抢走了就看下一条
@@ -110,6 +117,11 @@ public class JudgeTaskDispatcher {
     private volatile long pausedUntil;
 
     private volatile boolean probing;
+
+    /**
+     * 上一次探活没通过（只在调度线程里读写，用来只在变化时记日志）
+     */
+    private boolean sandboxDown;
 
     @PostConstruct
     public void init() {
@@ -187,6 +199,9 @@ public class JudgeTaskDispatcher {
      * 单一的派发入口保证排队公平：排队状态接口展示的位数与实际派发顺序一致。
      */
     public void dispatchWaitingTasks() {
+        if (probing && canDispatch() && !sandboxBack()) {
+            return;
+        }
         while (canDispatch() && slots.tryAcquire()) {
             Long questionSubmitId;
             try {
@@ -218,6 +233,33 @@ public class JudgeTaskDispatcher {
             return false;
         }
         return !probing || inFlight.get() == 0;
+    }
+
+    /**
+     * 暂停过后、派一个试试之前先探活：沙箱还连不上（重启中、进程没了）就再等一会儿，不领取提交。
+     * 没有排队的提交时不探。
+     */
+    private boolean sandboxBack() {
+        if (questionSubmitService.getNextWaitingSubmission() == null) {
+            return false;
+        }
+        if (judgeService.sandboxAvailable()) {
+            if (sandboxDown) {
+                sandboxDown = false;
+                log.info("沙箱能连上了，先派一个试试");
+            }
+            return true;
+        }
+        if (!sandboxDown) {
+            sandboxDown = true;
+            log.warn("沙箱连不上，每 {} 秒探一次，排队的提交先等着", HEALTH_RETRY_MILLIS / 1000);
+        }
+        pauseUntil(System.currentTimeMillis() + HEALTH_RETRY_MILLIS);
+        return false;
+    }
+
+    private synchronized void pauseUntil(long until) {
+        pausedUntil = Math.max(pausedUntil, until);
     }
 
     private Long claimNext() {
@@ -257,7 +299,7 @@ public class JudgeTaskDispatcher {
                 pauseMillis = pauseMillis == 0 ? MIN_PAUSE_MILLIS : Math.min(pauseMillis * 2, MAX_PAUSE_MILLIS);
                 pausedUntil = now + pauseMillis;
                 probing = true;
-                log.warn("沙箱没给出结果，暂停派发 {} 秒，之后先派一个试试", pauseMillis / 1000);
+                log.warn("沙箱没给出结果，暂停派发 {} 秒，之后先探活、再派一个试试", pauseMillis / 1000);
             }
             case COMPLETED -> {
                 if (probing || pauseMillis > 0) {

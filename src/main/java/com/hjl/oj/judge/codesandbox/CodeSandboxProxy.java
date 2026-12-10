@@ -27,4 +27,9 @@ public class CodeSandboxProxy implements CodeSandbox {
         log.debug("代码沙箱响应信息：{}", executeCodeResponse);
         return executeCodeResponse;
     }
+
+    @Override
+    public boolean isAvailable() {
+        return codeSandbox.isAvailable();
+    }
 }
