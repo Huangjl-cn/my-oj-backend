@@ -52,6 +52,8 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 
 ### 提交归档与统计（`QuestionSubmitServiceImpl` + `QuestionSubmitMapper.xml`）
 
+为什么这样建表、建索引，改造前后量了多少，见 `docs/database-performance.md`。
+
 1. **全部提交视图** `list/page`：请求用独立的 `QuestionSubmitArchiveQueryRequest`（不继承 PageRequest，sortOrder 默认 descend；`my/list/page` 使用的 `QuestionSubmitQueryRequest` 保持不动）。`judgeResult` / `sortField` / `sortOrder` 走白名单校验（非法抛 PARAMS_ERROR）；判题结果语义的唯一来源是 `JudgeResultEnum`（含 SQL 片段常量：通过 `accepted = 1`、没通过 `accepted = 0`、判题中 `status IN (0, 1)`；和 `from(status, message)` 派生）。**分两段**：先只查这一页的 id（`select("id")`，计数和排序只读索引），再按 id 取整行（`listInOrder`）。排序通过 `wrapper.last("ORDER BY ...")` 整体拼接：按提交时间排就是按 id 排（雪花 id 和提交时间同序），按用时 / 内存排用 `timeMs` / `memoryKb`，缺失指标排在最后，同值按 id 倒序。响应平铺 questionTitle / questionTags / userName / userAvatar 和派生的 judgeResult，题目（只取 id、标题、标签）和用户摘要批量预取（不要改回 N+1）。
 2. **按题聚合视图** `group/page`：**分两段**。XML 里的 `selectQuestionGroupPage` 按题 `GROUP BY`，只出最近一次提交的 id（`MAX(id)`）和 `MIN(timeMs)` / `MIN(memoryKb)`，排序分页（只读 `idx_question_result`）；服务层再按 id 取这一页的提交和题目（`fillGroupRows`）。不要改回窗口函数带着代码、判题信息排整张表。total 是题目数（`setSearchCount(false)` + 显式 `countQuestionGroup`）；bestTime / bestMemory 分别独立取最小值（可能来自不同提交），统计范围随 `judgeResult` 等筛选变化，没有有效指标的行自动排除，null 排在最后。
 3. **指标击败率** `rank`：对比人群是同题、同语言、仅 Accepted（`accepted = 1`，`idx_question_result` 上的一段范围，只读索引）、含本人；"超过"按指标 `>=` 本次提交计（持平计入，首次通过为 1/1 = 100%）。只返回 Total / Beaten 计数，比例由前端计算。
