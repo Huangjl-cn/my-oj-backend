@@ -68,6 +68,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.io.Serializable;
+import java.util.Date;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -158,6 +159,7 @@ class CompanionServiceImplTest {
         when(assistantFactory.conversationMemory(any())).thenReturn(mock(ChatMemory.class));
         when(messageService.reactionsSince(anyLong(), any(), anyInt())).thenReturn(List.of());
         when(aiSettingService.getHintMode(USER_ID)).thenReturn(HintModeEnum.GUIDED);
+        when(aiSettingService.isSubmitReactionEnabled(USER_ID)).thenReturn(true);
         when(aiSettingService.getThinkingEffort(USER_ID)).thenReturn(ThinkingEffort.LOW);
         when(aiSettingService.getContextWindow(USER_ID)).thenReturn(1_000_000);
         when(aiSettingService.requireCredential(USER_ID)).thenReturn(new AiCredential(null, "deepseek-flash"));
@@ -221,6 +223,51 @@ class CompanionServiceImplTest {
         assertEquals(77L, vo.getMessageId());
         assertEquals("上次说过的话", vo.getMessage());
         verify(assistantFactory, never()).reactionAssistant(any(), any());
+    }
+
+    @Test
+    void reactSaysNothingWhenTheUserTurnedItOff() {
+        when(questionSubmitService.getById(5L)).thenReturn(submission(5L, USER_ID, "Wrong Answer\n输入：[1]"));
+        when(aiSettingService.isSubmitReactionEnabled(USER_ID)).thenReturn(false);
+
+        assertNull(service.react(user, reactRequest(5L)));
+
+        verify(assistantFactory, never()).reactionAssistant(any(), any());
+        verify(messageService, never()).saveMessage(any(), any());
+        // 别人的提交照样不认
+        when(questionSubmitService.getById(6L)).thenReturn(submission(6L, 99L, "Accepted"));
+        assertThrows(BusinessException.class, () -> service.react(user, reactRequest(6L)));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void chatStillHearsAboutJudgedSubmissionsWhenReactionsAreOff() {
+        when(aiSettingService.isSubmitReactionEnabled(USER_ID)).thenReturn(false);
+        QuestionSubmit wrong = submission(6L, USER_ID, "Wrong Answer\n用例: 2");
+        wrong.setCreateTime(new Date(1_700_000_000_000L));
+        QuestionSubmit accepted = submission(7L, USER_ID, "Accepted");
+        accepted.setCreateTime(new Date(1_700_000_060_000L));
+        // 查出来是新的在前
+        when(questionSubmitService.list(any(Wrapper.class))).thenReturn(List.of(accepted, wrong));
+        // 关之前点评过的那次，带上当时说的话
+        CompanionMessage said = new CompanionMessage();
+        said.setSubmissionId(6L);
+        said.setContent("差一点点");
+        when(messageService.reactionsSince(anyLong(), any(), anyInt())).thenReturn(List.of(said));
+        CompanionChatAssistant chatAssistant = mock(CompanionChatAssistant.class);
+        when(chatAssistant.chat(anyString(), anyString())).thenAnswer(invocation -> new CompletingTokenStream());
+        when(assistantFactory.chatAssistant(any(), any(), any(), any())).thenReturn(chatAssistant);
+        when(prompts.chatMessage(any(), any(), anyString(), any(), anyString())).thenReturn("prompt");
+
+        service.chat(user, chatRequest());
+
+        ArgumentCaptor<String> events = ArgumentCaptor.forClass(String.class);
+        verify(prompts).chatMessage(any(), any(), events.capture(), any(), eq("帮我看看"));
+        String text = events.getValue();
+        assertTrue(text.startsWith("【最近的提交与你的反应】"), text);
+        assertTrue(text.contains("提交结果：答案错误；你当时说：差一点点"), text);
+        assertTrue(text.indexOf("答案错误") < text.indexOf("提交结果：通过"), "按时间先后：" + text);
+        assertFalse(text.substring(text.indexOf("提交结果：通过")).contains("你当时说"), text);
     }
 
     @Test

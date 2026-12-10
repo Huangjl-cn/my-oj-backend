@@ -58,6 +58,11 @@ public class UserAiSetting implements Serializable {
      */
     private String thinkingEffort;
 
+    /**
+     * 提交后点评：1 开（默认）/ 0 关
+     */
+    private Integer submitReaction;
+
     private Date createTime;
 
     private Date updateTime;

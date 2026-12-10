@@ -124,6 +124,32 @@ class AiSettingServiceImplTest {
     }
 
     @Test
+    void submitReactionIsOnUntilTurnedOff() {
+        doReturn(null).when(service).getOne(any(Wrapper.class));
+        assertTrue(service.getSettingVO(user).getSubmitReaction());
+        assertTrue(service.isSubmitReactionEnabled(USER_ID));
+
+        UserAiSetting existing = new UserAiSetting();
+        existing.setId(3L);
+        existing.setSubmitReaction(1);
+        doReturn(existing).when(service).getOne(any(Wrapper.class));
+        doReturn(true).when(service).updateById(any(UserAiSetting.class));
+        AiSettingSaveRequest request = new AiSettingSaveRequest();
+        request.setSubmitReaction(false);
+
+        service.saveSetting(user, request);
+
+        ArgumentCaptor<UserAiSetting> saved = ArgumentCaptor.forClass(UserAiSetting.class);
+        verify(service).updateById(saved.capture());
+        assertEquals(0, saved.getValue().getSubmitReaction());
+        assertNull(saved.getValue().getHintMode(), "别的设置不动");
+        assertNull(saved.getValue().getEncryptedKey(), "别的设置不动");
+        existing.setSubmitReaction(0);
+        assertFalse(service.getSettingVO(user).getSubmitReaction());
+        assertFalse(service.isSubmitReactionEnabled(USER_ID));
+    }
+
+    @Test
     void liveModeRequiresSavedKey() {
         doReturn(null).when(service).getOne(any(Wrapper.class));
 

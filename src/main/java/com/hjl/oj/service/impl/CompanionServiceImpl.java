@@ -60,6 +60,7 @@ import com.hjl.oj.model.enums.CompanionMoodEnum;
 import com.hjl.oj.model.enums.CompanionRoleEnum;
 import com.hjl.oj.model.enums.HintModeEnum;
 import com.hjl.oj.model.enums.HintTrackEnum;
+import com.hjl.oj.model.enums.QuestionSubmitStatusEnum;
 import com.hjl.oj.model.vo.CompanionCompactionVO;
 import com.hjl.oj.model.vo.CompanionConversationVO;
 import com.hjl.oj.model.vo.CompanionHintStateVO;
@@ -96,6 +97,8 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -313,6 +316,10 @@ public class CompanionServiceImpl implements CompanionService {
         QuestionSubmit submission = questionSubmitService.getById(request.getSubmissionId());
         if (submission == null || !Long.valueOf(userId).equals(submission.getUserId())) {
             throw new BusinessException(ErrorCode.NOT_FOUND_ERROR);
+        }
+        // 关了提交后点评：什么都不说，也不留记录（页面关了开关就不会来调，没刷新的旧页面调到这里也只是没有回应）
+        if (!aiSettingService.isSubmitReactionEnabled(userId)) {
+            return null;
         }
         Verdict verdict = VerdictClassifier.classify(submission);
         if (!verdict.terminal()) {
@@ -946,6 +953,9 @@ public class CompanionServiceImpl implements CompanionService {
         CompanionConversation conversation = target.conversation();
         List<CompanionMessage> reactions = companionMessageService.reactionsSince(conversation.getId(),
                 conversation.getMemoryUpdateTime(), RECENT_EVENT_LIMIT);
+        if (!aiSettingService.isSubmitReactionEnabled(target.userId())) {
+            return judgedSubmissionEvents(target, reactions);
+        }
         if (reactions.isEmpty()) {
             return "";
         }
@@ -963,6 +973,44 @@ public class CompanionServiceImpl implements CompanionService {
             String time = reaction.getCreateTime() == null ? "" : EVENT_TIME_FORMAT.format(reaction.getCreateTime().toInstant()) + " ";
             text.append("- ").append(time).append("提交结果：").append(verdict)
                     .append("；你当时说：").append(reaction.getContent()).append("\n");
+        }
+        return text.toString().strip();
+    }
+
+    /**
+     * 关了提交后点评时没有点评记录：把上次写入记忆之后（新对话从建对话起）判完的提交告诉陪练，只有结果；
+     * 关之前点评过的带上当时说的话。只在用户主动发消息时才随消息发给模型
+     */
+    private String judgedSubmissionEvents(Target target, List<CompanionMessage> reactions) {
+        CompanionConversation conversation = target.conversation();
+        Date since = conversation.getMemoryUpdateTime() != null ? conversation.getMemoryUpdateTime()
+                : conversation.getCreateTime();
+        List<QuestionSubmit> submissions = new ArrayList<>(questionSubmitService.list(new QueryWrapper<QuestionSubmit>()
+                .select("id", "status", "judgeInfo", "createTime")
+                .eq("userId", target.userId())
+                .eq("questionId", target.questionId())
+                .in("status", QuestionSubmitStatusEnum.SUCCEED.getValue(), QuestionSubmitStatusEnum.FAILED.getValue())
+                .gt(since != null, "createTime", since)
+                .orderByDesc("id")
+                .last("limit " + RECENT_EVENT_LIMIT)));
+        if (submissions.isEmpty()) {
+            return "";
+        }
+        Collections.reverse(submissions);
+        Map<Long, String> said = reactions.stream()
+                .filter(reaction -> reaction.getSubmissionId() != null && reaction.getContent() != null)
+                .collect(Collectors.toMap(CompanionMessage::getSubmissionId, CompanionMessage::getContent,
+                        (first, second) -> second));
+        StringBuilder text = new StringBuilder("【").append(MemoryTranscript.RECENT_EVENTS).append("】\n");
+        for (QuestionSubmit submission : submissions) {
+            String time = submission.getCreateTime() == null ? ""
+                    : EVENT_TIME_FORMAT.format(submission.getCreateTime().toInstant()) + " ";
+            text.append("- ").append(time).append("提交结果：").append(VerdictClassifier.classify(submission).getText());
+            String content = said.get(submission.getId());
+            if (content != null) {
+                text.append("；你当时说：").append(content);
+            }
+            text.append("\n");
         }
         return text.toString().strip();
     }
