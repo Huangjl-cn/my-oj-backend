@@ -48,6 +48,16 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
+        <!-- 登录会话存在 Redis（Spring Session），发版重建后端容器不掉线。Lettuce 单连接、不配连接池。
+             开发和测试默认不连 Redis（application-dev.yml 里排除了 Redis 的自动配置，会话照旧在进程里） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.session</groupId>
+            <artifactId>spring-session-data-redis</artifactId>
+        </dependency>
         <!-- mybatis-plus -->
         <dependency>
             <groupId>com.baomidou</groupId>
@@ -179,7 +189,7 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
-                    <!-- mvn spring-boot:run 默认激活 dev；可用 -Dspring-boot.run.profiles=xxx 覆盖。
+                    <!-- mvn spring-boot:run 默认激活 dev；可用 -Dspring-boot.run.profiles=xxx 覆盖（连本机 Redis：dev,redis）。
                          application.yml 不设默认 profile，java -jar 时必须显式指定环境 -->
                     <profiles>
                         <profile>dev</profile>

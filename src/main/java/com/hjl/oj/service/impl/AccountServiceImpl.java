@@ -7,6 +7,7 @@ import com.hjl.oj.account.AttemptCounter;
 import com.hjl.oj.account.ClientIp;
 import com.hjl.oj.account.EmailCodes;
 import com.hjl.oj.account.Emails;
+import com.hjl.oj.account.LoginSessions;
 import com.hjl.oj.account.PasswordHasher;
 import com.hjl.oj.account.PreviousLogin;
 import com.hjl.oj.account.ProofOfWork;
@@ -30,7 +31,6 @@ import com.hjl.oj.service.AccountService;
 import com.hjl.oj.service.UserService;
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpSession;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.dao.DuplicateKeyException;
@@ -42,8 +42,6 @@ import java.util.Date;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
-import static com.hjl.oj.constant.UserConstant.PREVIOUS_LOGIN;
-import static com.hjl.oj.constant.UserConstant.USER_LOGIN_STATE;
 
 /**
  * 账号安全。频率和失败次数记在内存里（{@link AttemptCounter}），验证码见 {@link EmailCodes}，
@@ -207,11 +205,8 @@ public class AccountServiceImpl implements AccountService {
         user.setLastLoginTime(now);
         user.setLastLoginIp(ip);
 
-        // 换一个会话 id，登录前别人塞给你的会话 id 就没用了
-        HttpSession session = httpRequest.getSession();
-        httpRequest.changeSessionId();
-        session.setAttribute(USER_LOGIN_STATE, user);
-        session.setAttribute(PREVIOUS_LOGIN, previous);
+        // 换一个会话 id（登录前别人塞给你的会话 id 就没用了），会话里只存用户 id、密码指纹和上次登录
+        LoginSessions.signIn(httpRequest, user, previous);
         LoginUserVO vo = userService.getLoginUserVO(user);
         vo.setLastLoginTime(previous.time());
         vo.setLastLoginIp(previous.ip());

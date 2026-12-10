@@ -49,3 +49,13 @@ ai:
 image:
   storage: local
   serve-raw: true
+---
+# 默认不连 Redis：排除 Redis 的自动配置，没有 Redis 连接也就不启用 Spring Session，会话照旧在进程里
+# （clone 后只要 MySQL 就能跑；测试叠加在 dev 上，同样不连）。要连本机 Redis（localhost:6379，
+# docker-compose.dev.yml 里有）时加上 redis profile：mvn spring-boot:run -Dspring-boot.run.profiles=dev,redis
+spring:
+  config:
+    activate:
+      on-profile: "!redis"
+  autoconfigure:
+    exclude: org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration

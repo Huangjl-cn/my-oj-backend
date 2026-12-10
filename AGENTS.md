@@ -4,14 +4,14 @@
 
 ## 项目概述
 
-在线判题系统（Online Judge）后端。技术栈：**Spring Boot 3.5 + Java 21 + MyBatis-Plus 3.5**（spring-boot3 starter + mybatis-plus-jsqlparser 分页插件，每页最多 100 条兜底，见 `MyBatisPlusConfig`）+ Hutool + Knife4j（OpenAPI 3 + Jakarta）。没有 Spring Security，鉴权用自定义 session + AOP 切面；不依赖 Redis。
+在线判题系统（Online Judge）后端。技术栈：**Spring Boot 3.5 + Java 21 + MyBatis-Plus 3.5**（spring-boot3 starter + mybatis-plus-jsqlparser 分页插件，每页最多 100 条兜底，见 `MyBatisPlusConfig`）+ Hutool + Knife4j（OpenAPI 3 + Jakarta）。没有 Spring Security，鉴权用自定义 session + AOP 切面；线上的登录会话存在 Redis（Spring Session），开发和测试默认不连 Redis。
 
 用户代码在独立的代码沙箱 [my-oj-sandbox](https://github.com/Huangjl-cn/my-oj-sandbox) 中执行，接口约定见 `docs/sandbox-contract.md`。**不要在本后端里运行用户提交的代码。**
 
 ## 常用命令
 
 ```bash
-docker compose -f deploy/docker-compose.dev.yml up -d   # 开发库：MySQL 8.4，root / oj_dev，首次启动只建空库 oj_db（表由 Flyway 建）
+docker compose -f deploy/docker-compose.dev.yml up -d   # 开发库：MySQL 8.4，root / oj_dev，首次启动只建空库 oj_db（表由 Flyway 建）；另有一个 Redis，只在 redis profile 下连
 mvn spring-boot:run          # 本地运行：pom 自动激活 dev profile，127.0.0.1:8102，context-path /api
 mvn test                     # 全部测试，不依赖数据库和沙箱
 mvn test -Dtest=类名          # 单个测试类
@@ -197,11 +197,12 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 - **IP**（`ClientIp`）：取 nginx 的 `X-Real-IP`（nginx 会覆盖浏览器带的同名头；后端端口只在本机，外面伪造不了），没有就用连接地址。
 - **找回密码**：账号或邮箱 → 验证码发到绑定的邮箱（返回打码的邮箱）；没绑邮箱的账号提示找管理员；填的邮箱没有账号时照样说发了、但不发。设新密码后清掉这个账号的失败次数。
 - **绑定 / 更换邮箱**：验证码发到新邮箱（`purpose=bind`，要登录），再输现在的密码。
-- **会话**：登录时 `changeSessionId`，会话里存用户和这次之前那一次登录（`PREVIOUS_LOGIN`，`/user/get/login` 的 `lastLoginTime` / `lastLoginIp`），登录不改 `updateTime`。`getLoginUser` 每次从库里重新取用户，**和会话里存的密码哈希不一样就当作没登录**：自己改密码（改的那个会话随即更新）、找回、管理员重置后，别处的会话都失效；同时 `RealtimeHub.disconnect` 断开他的推送连接。
+- **会话**（`LoginSessions`）：登录时 `changeSessionId`，会话里只存用户 id、密码指纹（密码哈希的 SHA-256）和这次之前那一次登录的时间、IP（`/user/get/login` 的 `lastLoginTime` / `lastLoginIp`），都是 Java 自带的类型：会话要序列化，不存 User（加字段后旧会话读不出来，密码哈希和旧角色也不该在里面）。登录不改 `updateTime`。`getLoginUser` 每次从库里取用户，角色、封号立刻生效；**会话里的密码指纹和库里的对不上就当作没登录**：自己改密码（改的那个会话随即更新）、找回、管理员重置后，别处的会话都失效；同时 `RealtimeHub.disconnect` 断开他的推送连接。
 
 ### 鉴权
 
-- 登录态存在 session：`UserService.getLoginUser(request)` 读 session 属性 `user_login`（`UserConstant.USER_LOGIN_STATE`），只用 `getSession(false)` 读：没登录的请求不新建会话（不带 Cookie 的爬虫每个请求都建一个会话的话，一天几十万个）；登出时整个会话作废（`invalidate`）；密码在别处改过的会话当作没登录（见「账号」）。会话 Cookie 的路径是 `/`（`server.servlet.session.cookie.path`），不是默认的 `/api`：取 `/img/check/` 下的图片时浏览器也要带上它。
+- **会话存在哪**：线上在 Redis（Spring Session 的 `RedisSessionRepository`，key 是 `oj:session:sessions:<会话 id>`，Cookie 名 `SESSION`），发版重建后端容器不掉线；过期时间和 Cookie 的设置沿用 `server.servlet.session.*`（见 `RedisSessionStoreTest`）。会话里只放 Java 自带的类型（`LoginSessions`），存进 Redis 时用 JDK 序列化。Redis 连不上时登录的请求失败、健康检查是 DOWN，没登录的浏览不受影响。开发和测试没有 `redis` profile 时，`application-dev.yml` 排除了 `RedisAutoConfiguration`，没有 Redis 连接也就不启用 Spring Session，会话在进程里（见 `SessionStoreTest`）。
+- 登录态存在 session：`UserService.getLoginUser(request)` 读会话里的用户 id 和密码指纹（`LoginSessions`），只用 `getSession(false)` 读：没登录的请求不新建会话（不带 Cookie 的爬虫每个请求都建一个会话的话，一天几十万个）；登出时整个会话作废（`invalidate`）；密码在别处改过的会话当作没登录（见「账号」）。会话 Cookie 的路径是 `/`（`server.servlet.session.cookie.path`），不是默认的 `/api`：取 `/img/check/` 下的图片时浏览器也要带上它。
 - 接口权限：`@AuthCheck(mustRole = "admin")` 注解 + `AuthInterceptor` 切面校验。
 - 提交代码公开（产品决策"公开代码促进学习"）：`list/page`、`group/page`、`rank`、`get` 登录即可访问，提交的 `code` 对所有登录用户可见；`userAccount` 脱敏不返回（与 UserVO 一致）。
 
@@ -219,12 +220,12 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 
 公共项在 `application.yml`，环境差异在 profile 文件中覆盖。**`application.yml` 不设默认 profile**：`mvn spring-boot:run` 由 pom 自动激活 dev，IDE 运行需加 `-Dspring.profiles.active=dev`，Docker 镜像固定 `SPRING_PROFILES_ACTIVE=prod`。不指定 profile 时应用因缺少数据库配置而启动失败，不会退回开发配置。
 
-- `application-dev.yml`：写全开发默认值，clone 即可运行。监听 127.0.0.1:8102（`SERVER_ADDRESS` 可覆盖）；MySQL `localhost:3306/oj_db`，root / oj_dev（`MYSQL_URL` / `MYSQL_USERNAME` / `MYSQL_PASSWORD` 可覆盖）；SQL 日志和 Knife4j 打开；沙箱默认 `example`，联调真实沙箱设 `CODESANDBOX_TYPE=remote` 和 `CODESANDBOX_URL`（默认 `http://localhost:8100`）。内置**开发专用**签名密钥对（key-id `sandbox-key-dev-2026`，与沙箱 dev 公钥配对；私钥已公开，生产沙箱不信任）。本机差异用环境变量或项目根目录的 `config/application-dev.yml`（已 gitignore）覆盖，不要改仓库里的文件。
-- `application-prod.yml`：生产配置的唯一来源。端口 8101，数据库 `my-oj-db:3306/oj_db`，账号 `oj_app`；SQL 日志和接口文档关闭，session 24 小时，HikariCP 池 10（等连接最多 5 秒）、SELECT 最多 10 秒，响应压缩开。密码、沙箱地址、签名密钥、OSS 的 AccessKey 和发信账号从环境变量读取（`MYSQL_PASSWORD`、`CODESANDBOX_URL`、`CODESANDBOX_AUTH_KEY_ID`、`CODESANDBOX_AUTH_PRIVATE_KEY`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`MAIL_USERNAME`、`MAIL_PASSWORD`），缺失时启动失败。验证码邮件走阿里云邮件推送的 SMTP（`spring.mail.*`，`account.mail.mode=smtp`）。图片存 OSS（`image.storage=oss`，Bucket `myoj-img`，北京内网地址）。
-- `src/test/resources/application-test.yml`：叠加在 dev 之上，关闭判题调度器（`judge.queue.enabled=false`）和图片清理（`image.cleanup.enabled=false`）。
+- `application-dev.yml`：写全开发默认值，clone 即可运行（只要 MySQL；默认不连 Redis，加 `redis` profile 才连本机 `localhost:6379`：`mvn spring-boot:run -Dspring-boot.run.profiles=dev,redis`）。监听 127.0.0.1:8102（`SERVER_ADDRESS` 可覆盖）；MySQL `localhost:3306/oj_db`，root / oj_dev（`MYSQL_URL` / `MYSQL_USERNAME` / `MYSQL_PASSWORD` 可覆盖）；SQL 日志和 Knife4j 打开；沙箱默认 `example`，联调真实沙箱设 `CODESANDBOX_TYPE=remote` 和 `CODESANDBOX_URL`（默认 `http://localhost:8100`）。内置**开发专用**签名密钥对（key-id `sandbox-key-dev-2026`，与沙箱 dev 公钥配对；私钥已公开，生产沙箱不信任）。本机差异用环境变量或项目根目录的 `config/application-dev.yml`（已 gitignore）覆盖，不要改仓库里的文件。
+- `application-prod.yml`：生产配置的唯一来源。端口 8101，数据库 `my-oj-db:3306/oj_db`，账号 `oj_app`；Redis `my-oj-redis:6379`（密码 `REDIS_PASSWORD`）；SQL 日志和接口文档关闭，session 24 小时，HikariCP 池 10（等连接最多 5 秒）、SELECT 最多 10 秒，响应压缩开。密码、沙箱地址、签名密钥、OSS 的 AccessKey 和发信账号从环境变量读取（`MYSQL_PASSWORD`、`REDIS_PASSWORD`、`CODESANDBOX_URL`、`CODESANDBOX_AUTH_KEY_ID`、`CODESANDBOX_AUTH_PRIVATE_KEY`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`MAIL_USERNAME`、`MAIL_PASSWORD`），缺失时启动失败。验证码邮件走阿里云邮件推送的 SMTP（`spring.mail.*`，`account.mail.mode=smtp`）。图片存 OSS（`image.storage=oss`，Bucket `myoj-img`，北京内网地址）。
+- `src/test/resources/application-test.yml`：叠加在 dev 之上（所以也不连 Redis），关闭判题调度器（`judge.queue.enabled=false`）和图片清理（`image.cleanup.enabled=false`）。
 - AI 配置（`ai.*`，绑定到 `AiProperties`，启动时由 `AiConfig` 校验）：公共部分在 `application.yml`（DeepSeek 地址、可选模型及上下文窗口、超时、陪练参数）；dev 的 `ai.mode` 默认 `mock`（模拟模型，不需要任何 Key，`AI_MODE=live` 切到真实模型），并内置**开发专用**的 Key 加密主密钥；prod 为 `live`，主密钥从 `AI_KEY_ENCRYPTION_KEY` 读取，缺失时启动失败。用户 Key 用 AES-GCM 加密存进 `user_ai_setting`，接口只返回后 4 位。
 
-公共配置中的其他项：`codesandbox.timeout`（毫秒，HTTP 连接超时，也是读取超时里和用例数无关的部分；读取超时按用例数和时间上限加长，不超过 `stale-running-minutes` 减 1 分钟，见 `docs/sandbox-contract.md`）；`codesandbox.url` 不带 `/executeCode` 后缀；`judge.queue.*`（`enabled`、`concurrency`、`poll-interval-ms`、`stale-running-minutes`）。`codesandbox.type` 只有 `remote` 和 `example` 两个取值。
+公共配置中的其他项：Redis 的命令和建连接超时都是 500ms（`spring.data.redis.timeout` / `connect-timeout`），会话 key 的前缀 `spring.session.redis.namespace: oj:session`；`codesandbox.timeout`（毫秒，HTTP 连接超时，也是读取超时里和用例数无关的部分；读取超时按用例数和时间上限加长，不超过 `stale-running-minutes` 减 1 分钟，见 `docs/sandbox-contract.md`）；`codesandbox.url` 不带 `/executeCode` 后缀；`judge.queue.*`（`enabled`、`concurrency`、`poll-interval-ms`、`stale-running-minutes`）。`codesandbox.type` 只有 `remote` 和 `example` 两个取值。
 
 日志由 `logback-spring.xml` 管理：dev 控制台、`com.hjl.oj` 为 DEBUG；prod 控制台 INFO + 滚动文件（`logs/`，按天滚动，保留 30 天）+ 单独的 ERROR 文件；其他情况（单独的 test、未指定 profile）只输出到控制台。
 
@@ -248,24 +249,24 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 ## 安全与凭据
 
 - 仓库里只允许出现开发专用、只能访问本机开发资源的凭据，并注释标明（见 `application-dev.yml`）。
-- 生产的数据库密码、沙箱签名私钥、AI Key 加密主密钥、OSS 的 AccessKey、发信的 SMTP 密码只通过服务器上的 `deploy/.env` 注入，不进仓库、镜像和日志。主密钥部署后不要更换，否则已保存的用户 Key 全部无法解密。
+- 生产的数据库密码、Redis 密码、沙箱签名私钥、AI Key 加密主密钥、OSS 的 AccessKey、发信的 SMTP 密码只通过服务器上的 `deploy/.env` 注入，不进仓库、镜像和日志。主密钥部署后不要更换，否则已保存的用户 Key 全部无法解密。
 - 与环境有关的值放在 profile 配置中，不写进公共配置或代码。
 
 ## 部署（`deploy/` 和 `.github/workflows/`）
 
 - **流水线**：`ci.yml` 在每次 push 和 PR 时跑 `mvn verify`；`deploy.yml` 在合进 master 后构建 jar，经 GitHub `production` 环境批准，用 SSH 把 jar、Dockerfile 和 `docker-compose.yml` 打包送到服务器。部署所需的 `DEPLOY_HOST` / `DEPLOY_PORT` / `DEPLOY_SSH_KEY` / `DEPLOY_KNOWN_HOSTS` 是 production 环境的密钥，应用的秘密不进 GitHub。
 - **`server/deploy.sh`**：服务器上的部署脚本，前后端共用，装在 `/opt/my-oj-deploy/`，部署钥匙在 authorized_keys 里被限定为只能执行它（参数来自 `SSH_ORIGINAL_COMMAND`）。
-  - 后端：构建 `my-oj-backend:<提交号>` → 标成 `current` 并重建容器（新后端启动时执行表结构迁移） → 等 healthcheck 通过 → reload nginx（容器 IP 可能变）；不通过就切回上一版本。成功后删掉超出保留数的旧镜像，再按 id 删掉它们留在构建缓存里的 jar 层（`backend_cache_ids`：不和任何镜像共享、描述是 `COPY … my-oj.jar` 的记录；这个版本的 buildx 认不了 `private` / `shared` 过滤器）。服务器上**不要**用 `docker image prune -a` / `docker system prune -a`：判题的沙箱镜像平时没有容器在跑，会被当成没用的删掉。
+  - 后端：构建 `my-oj-backend:<提交号>` → compose 里新加的服务（还没有容器的，比如第一次加 Redis）先起来、等它健康（`start_new_services`，已有容器的服务不碰，停着的也不碰；起不来就删掉这次建的容器、不切换后端，下次部署再试）→ 标成 `current` 并重建容器（新后端启动时执行表结构迁移） → 等 healthcheck 通过 → reload nginx（容器 IP 可能变）；不通过就切回上一版本。成功后删掉超出保留数的旧镜像，再按 id 删掉它们留在构建缓存里的 jar 层（`backend_cache_ids`：不和任何镜像共享、描述是 `COPY … my-oj.jar` 的记录；这个版本的 buildx 认不了 `private` / `shared` 过滤器）。服务器上**不要**用 `docker image prune -a` / `docker system prune -a`：判题的沙箱镜像平时没有容器在跑，会被当成没用的删掉。
   - 前端：放进 `oj-frontend/www/releases/<时间-提交号>/`（补上上一版本自己的 js/assets，防止开着的旧页面加载失败）→ 原子切换 `www/current` → nginx.conf 原地写入并 reload（单文件挂载，不能换 inode）。
-  - 各保留最近 5 个版本，`rollback frontend|backend|sandbox` 切回上一个。仓库公开、Actions 日志所有人可见，所以脚本输出不含容器日志和任何配置值，容器日志只写进服务器的 `.deploy/deploy.log`。
+  - 各保留最近 5 个版本，`rollback frontend|backend|sandbox` 切回上一个。改了 deploy.sh 跑 `bash deploy/server/tests/deploy-test.sh`（假 docker，只记调用，不连任何真东西）。仓库公开、Actions 日志所有人可见，所以脚本输出不含容器日志和任何配置值，容器日志只写进服务器的 `.deploy/deploy.log`。
   - 沙箱（`sandbox <提交号>`，由沙箱仓库的 deploy.yml 调用）：校验离线包的 `SHA256SUMS` → 放进 `/opt/oj-code-sandbox/releases/<时间-提交号>` → 切换 `current` → `sudo systemctl restart oj-code-sandbox`（部署账号只有这一条 sudo）→ 等 `/health`；不通过就切回上一版。
-- **`server/setup-server.sh`**：服务器一次性准备（建 `deploy` 账号、钥匙、版本目录，把正在运行的后端记为 `initial`），可重复执行，`--check` 只检查不改；`--backup` 更新 deploy.sh、装上数据库备份并马上备份一次（见下一条）；`--sandbox` 只更新 deploy.sh 并开通沙箱的自动部署（沙箱目录归部署账号组，sudo 规则在 `/etc/sudoers.d/my-oj-deploy-sandbox`），再给沙箱仓库生成一把自己的钥匙，authorized_keys 里限定为 `deploy.sh --only sandbox`，只能部署、回滚沙箱和看状态。
+- **`server/setup-server.sh`**：服务器一次性准备（建 `deploy` 账号、钥匙、版本目录，把正在运行的后端记为 `initial`），可重复执行，`--check` 只检查不改；`--update` 只把部署脚本（deploy.sh、backup.sh、oss_put.py）换成仓库里的版本；`--backup` 更新 deploy.sh、装上数据库备份并马上备份一次（见下一条）；`--sandbox` 只更新 deploy.sh 并开通沙箱的自动部署（沙箱目录归部署账号组，sudo 规则在 `/etc/sudoers.d/my-oj-deploy-sandbox`），再给沙箱仓库生成一把自己的钥匙，authorized_keys 里限定为 `deploy.sh --only sandbox`，只能部署、回滚沙箱和看状态。
 - **数据库备份**（`server/backup.sh` + `server/oss_put.py`，说明和阿里云配置步骤见 `docs/backup.md`）：systemd `my-oj-backup.timer` 每天 3:30 前后以部署账号执行 `backup.sh run`：在数据库容器里 `mysqldump --single-transaction`（root 密码用容器自己的环境变量）→ gzip → 检查完整和结束标记 → `$MY_OJ_DIR/backups` 留 3 份 → 用只能写的 RAM 子账号传 OSS 备份桶的 `mysql/`（`oss_put.py` 只用 Python 标准库，V1 签名，不覆盖同名文件，核对 ETag），桶的生命周期 30 天删除。`.env` 的 `OSS_BACKUP_*` 只给备份用、不是部署必需。`verify` 恢复进临时库逐表核对，`restore <文件> --yes` 先另存现在的库再覆盖。测试钩子 `MY_OJ_DEPLOY_CONF`、`BACKUP_DB_EXEC` 只在不是 SSH 调用时生效；`.env` 里的 `OSS_BACKUP_SCHEME=http` / `OSS_BACKUP_CONNECT` 只给测试连假 OSS，线上不写。改了脚本跑 `bash deploy/server/tests/backup-test.sh`（假 mysqldump / mysql、假 OSS，不连任何真东西）。
 - `oj-backend/Dockerfile`：amazoncorretto:21-alpine，固定 `SPRING_PROFILES_ACTIVE=prod`，以非 root 用户运行。
-- `docker-compose.yml`：MySQL 8.4（宿主机 127.0.0.1:3307）+ 后端（127.0.0.1:8101，镜像固定 `my-oj-backend:current`，不写 build，healthcheck 打 `/api/actuator/health`）+ 前端 nginx（挂载 `oj-frontend/www`，nginx.conf 来自前端仓库）。
-  - **内存预算**（整台机器 1.6G 内存、2G 交换，和沙箱、用户代码容器共用）：后端堆 288M、元空间 128M 等都有上限，容器 600M（100 人同时交时实测堆最多 124M、元空间 87M）；MySQL 缓冲池 128M、最多 30 个连接，容器 512M；两个都是 `oom_score_adj: -500`，内存不够时内核先杀用户代码容器（沙箱把它们设成最先被杀）。后端堆用光直接退出（`ExitOnOutOfMemoryError`），容器自动重启。
+- `docker-compose.yml`：MySQL 8.4（宿主机 127.0.0.1:3307）+ Redis 7.4（会话；不映射端口，密码 `REDIS_PASSWORD`，`maxmemory 64mb` + `allkeys-lru`，AOF 每秒落盘、不做快照，数据卷 `my-oj-redis-data`，不进每天的备份）+ 后端（127.0.0.1:8101，镜像固定 `my-oj-backend:current`，不写 build，healthcheck 打 `/api/actuator/health`）+ 前端 nginx（挂载 `oj-frontend/www`，nginx.conf 来自前端仓库）。
+  - **内存预算**（整台机器 1.6G 内存、2G 交换，和沙箱、用户代码容器共用）：后端堆 288M、元空间 128M 等都有上限，容器 600M（100 人同时交时实测堆最多 124M、元空间 87M）；MySQL 缓冲池 128M、最多 30 个连接，容器 512M；Redis 最多存 64M，容器 128M（AOF 重写要 fork）；这三个都是 `oom_score_adj: -500`，内存不够时内核先杀用户代码容器（沙箱把它们设成最先被杀）。后端堆用光直接退出（`ExitOnOutOfMemoryError`），容器自动重启。
   - **MySQL 不写二进制日志**（`--skip-log-bin`）：没有从库，恢复靠每天的备份（见 `docs/backup.md`）。应用的连接里 SELECT 最多跑 10 秒（JDBC 的 `sessionVariables=max_execution_time`），连接池满时最多等 5 秒（`hikari.connection-timeout`）。
-  - 部署脚本只重建后端；数据库、nginx 的配置变化要在服务器上重建对应容器才生效（`docker compose up -d --no-deps my-oj-db`，数据库约 10～30 秒不可用）。只通过环境变量传值，变量模板见 `deploy/.env.example`。应用使用 `oj_app` 账号，root 只允许容器内登录；这两项只在首次初始化数据卷时生效。
+  - 部署脚本只重建后端（外加起新加的服务）；已有的数据库、Redis、nginx 的配置变化要在服务器上重建对应容器才生效（`docker compose up -d --no-deps my-oj-db`，数据库约 10～30 秒不可用）。只通过环境变量传值，变量模板见 `deploy/.env.example`。应用使用 `oj_app` 账号，root 只允许容器内登录；这两项只在首次初始化数据卷时生效。
 - 健康检查：actuator 只开放 `health`，不返回组件明细（`application.yml` 的 `management.*`，见 `ActuatorEndpointTest`）；nginx 对外屏蔽 `/api/actuator/`。
 - `docker-compose.dev.yml`：只用于本地开发的 MySQL，与生产无关。
 

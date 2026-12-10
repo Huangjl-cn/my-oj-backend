@@ -8,6 +8,8 @@
 #                                           # 并给沙箱仓库生成一把只能部署沙箱的钥匙
 #   sudo bash setup-server.sh --backup      # 已经准备过的服务器：更新 deploy.sh，装上数据库备份（backup.sh +
 #                                           # 每天凌晨的 systemd 定时任务），马上备份一次，可选做一次恢复演练
+#   sudo bash setup-server.sh --update      # 已经准备过的服务器：只把部署脚本（deploy.sh、backup.sh、oss_put.py）
+#                                           # 换成这个仓库里的版本，别的都不动
 #
 # 会做的事（可以重复执行，做过的步骤会跳过）：
 #   1. 检查 docker、compose 和 .env 里的变量；新的 compose 文件和 nginx.conf 先校验，再给你看改了什么
@@ -45,7 +47,7 @@ readonly BACKUP_SERVICE=my-oj-backup
 # 数据库备份传 OSS 用的（只能往备份桶写的子账号），后端不用；只有 --backup 要求它们
 readonly BACKUP_ENV_VARS=(OSS_BACKUP_BUCKET OSS_BACKUP_ENDPOINT OSS_BACKUP_ACCESS_KEY_ID OSS_BACKUP_ACCESS_KEY_SECRET)
 readonly REQUIRED_ENV_VARS=(MYSQL_ROOT_PASSWORD MYSQL_PASSWORD CODESANDBOX_URL CODESANDBOX_AUTH_KEY_ID
-    CODESANDBOX_AUTH_PRIVATE_KEY AI_KEY_ENCRYPTION_KEY OSS_ACCESS_KEY_ID OSS_ACCESS_KEY_SECRET)
+    CODESANDBOX_AUTH_PRIVATE_KEY AI_KEY_ENCRYPTION_KEY OSS_ACCESS_KEY_ID OSS_ACCESS_KEY_SECRET REDIS_PASSWORD)
 
 MODE=setup
 MY_OJ_DIR=""
@@ -74,6 +76,7 @@ usage() {
   --host <IP或域名>    GitHub 连服务器用的地址（默认从阿里云元数据读公网 IP，读不到会问你）
   --sandbox            只更新 deploy.sh 并开通沙箱的自动部署（服务器已经按完整流程准备过）
   --backup             更新 deploy.sh，装上数据库备份并马上备份一次（服务器已经按完整流程准备过，.env 里配好了 OSS_BACKUP_*）
+  --update             只更新部署脚本 deploy.sh、backup.sh、oss_put.py，别的都不动（服务器已经按完整流程准备过）
   --rotate-key         重新生成部署钥匙（旧钥匙立即失效，要把新私钥重新贴到 GitHub）；和 --sandbox 一起用时只换沙箱仓库的钥匙
   --yes                不再逐项确认
 EOF
@@ -84,6 +87,7 @@ while (($# > 0)); do
         --check) MODE=check ;;
         --sandbox) MODE=sandbox ;;
         --backup) MODE=backup ;;
+        --update) MODE=update ;;
         --nginx-conf) NGINX_CONF_SRC=${2:?--nginx-conf 后面要跟文件路径}; shift ;;
         --dir) MY_OJ_DIR=${2:?--dir 后面要跟目录}; shift ;;
         --host) PUBLIC_HOST=${2:?--host 后面要跟地址}; shift ;;
@@ -399,6 +403,21 @@ setup_sandbox_key() {
     say "给沙箱仓库生成了部署钥匙，只能部署、回滚沙箱"
 }
 
+# 已经按完整流程准备过的服务器：只换部署脚本（deploy.sh、backup.sh、oss_put.py），别的都不动
+run_update() {
+    local missing
+    id "$DEPLOY_USER" >/dev/null 2>&1 && [[ -f $CONFIG_FILE ]] ||
+        die "这台服务器还没按完整流程准备过，先不带 --update 运行一次"
+    install_script
+    say "用部署账号试运行一次 deploy.sh status"
+    runuser -u "$DEPLOY_USER" -- "$INSTALL_DIR/deploy.sh" status
+    missing=$(missing_env_vars)
+    if [[ -n $missing ]]; then
+        warn ".env 里还缺：$(tr '\n' ' ' <<<"$missing")。补上之前，部署后端会在校验 docker-compose.yml 时停下（线上不受影响）"
+    fi
+    say "好了。部署脚本已经换成这个仓库里的版本"
+}
+
 # 已经按完整流程准备过的服务器：只换 deploy.sh、开通沙箱的自动部署、给沙箱仓库一把自己的钥匙
 run_sandbox_setup() {
     local host port
@@ -671,6 +690,9 @@ elif [[ $MODE == sandbox ]]; then
 elif [[ $MODE == backup ]]; then
     report
     run_backup_setup
+elif [[ $MODE == update ]]; then
+    report
+    run_update
 else
     report
     run_setup

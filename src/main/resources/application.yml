@@ -21,6 +21,17 @@ spring:
     locations: classpath:db/migration
     baseline-on-migrate: true
     baseline-version: 1
+  # 登录会话存在 Redis（Spring Session，连哪个 Redis 见各 profile 文件；开发、测试默认不连）。
+  # 会话的过期时间沿用 server.servlet.session.timeout，Cookie 沿用 server.servlet.session.cookie.*（名字是 SESSION）
+  data:
+    redis:
+      # 命令和建连接最多等 0.5 秒：Redis 卡住时请求很快失败，不把线程一个个占住
+      timeout: 500ms
+      connect-timeout: 500ms
+  session:
+    redis:
+      # 会话的 key 是 oj:session:sessions:<会话 id>
+      namespace: oj:session
 server:
   servlet:
     context-path: /api
