@@ -13,3 +13,6 @@ image:
   cleanup:
     # 不启动图片清理
     enabled: false
+data-cleanup:
+  # 不启动旧数据清理
+  enabled: false

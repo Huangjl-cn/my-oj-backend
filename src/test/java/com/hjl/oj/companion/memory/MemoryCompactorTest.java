@@ -51,7 +51,7 @@ class MemoryCompactorTest {
         prompts = mock(CompanionPrompts.class);
         when(prompts.compactionMessage(any(), anyString())).thenAnswer(invocation ->
                 "PREVIOUS=" + invocation.getArgument(0) + "\nTRANSCRIPT=" + invocation.getArgument(1));
-        compactor = new MemoryCompactor(store, prompts);
+        compactor = new MemoryCompactor(prompts);
     }
 
     @Test
@@ -66,7 +66,7 @@ class MemoryCompactorTest {
         when(store.getMessages(MEMORY_ID)).thenReturn(messages);
 
         Optional<MemoryCompactor.CompactionResult> result =
-                compactor.compact(MEMORY_ID, assistant, "系统", 2, List.of("第一轮问题", "第二轮问题"));
+                compactor.compact(store, MEMORY_ID, assistant, "系统", 2, 1, List.of("第一轮问题", "第二轮问题"));
 
         assertTrue(result.isPresent());
         assertEquals(1, result.get().compactedRounds());
@@ -87,7 +87,7 @@ class MemoryCompactorTest {
         when(store.getMessages(MEMORY_ID)).thenReturn(List.of(user("问题一"), AiMessage.from("答一"),
                 user("问题二"), AiMessage.from("答二")));
 
-        String note = compactor.compact(MEMORY_ID, assistant, "系统", 1, List.of("问题一", "问题二"))
+        String note = compactor.compact(store, MEMORY_ID, assistant, "系统", 1, 1, List.of("问题一", "问题二"))
                 .orElseThrow().note();
 
         assertTrue(note.contains("## 解题进展"));
@@ -101,7 +101,7 @@ class MemoryCompactorTest {
                 user("新问题"), AiMessage.from("新回答"),
                 user("最新问题"), AiMessage.from("最新回答")));
 
-        compactor.compact(MEMORY_ID, assistant, "系统", 1, List.of());
+        compactor.compact(store, MEMORY_ID, assistant, "系统", 1, 1, List.of());
 
         assertTrue(compactionInputs.get(0).contains("PREVIOUS=旧笔记内容"));
         assertTrue(compactionInputs.get(0).contains("新问题"));
@@ -111,7 +111,7 @@ class MemoryCompactorTest {
     void doesNothingWithoutHistory() {
         when(store.getMessages(MEMORY_ID)).thenReturn(List.of(SystemMessage.from("系统")));
 
-        assertTrue(compactor.compact(MEMORY_ID, assistant, "系统", 4, List.of()).isEmpty());
+        assertTrue(compactor.compact(store, MEMORY_ID, assistant, "系统", 4, 1, List.of()).isEmpty());
         verify(store, never()).updateMessages(eq(MEMORY_ID), any());
     }
 

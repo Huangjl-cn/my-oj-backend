@@ -36,23 +36,70 @@ public class MemoryCompactor {
 
     static final int MAX_QUESTIONS = 50;
 
-    private final ChatMemoryStore chatMemoryStore;
-
     private final CompanionPrompts companionPrompts;
 
-    public MemoryCompactor(MysqlChatMemoryStore chatMemoryStore, CompanionPrompts companionPrompts) {
-        this.chatMemoryStore = chatMemoryStore;
+    public MemoryCompactor(CompanionPrompts companionPrompts) {
         this.companionPrompts = companionPrompts;
     }
 
     /**
+     * @param memory           这一轮的记忆（读写都经过它，由调用方在这一轮结束时写回库里）
      * @param keepRecentRounds 原样保留的最近轮数；历史不足时至少留下最后一轮
+     * @param minFoldRounds    至少有这么多轮可以整理才整理：自动压缩时等于 keepRecentRounds，最近几轮本身就很长时
+     *                         不会每轮都压缩一次（每次压缩都要多调用一次模型）；手动压缩时为 1
      * @param userQuestions    用户在本题问过的问题（原文，按时间正序），写进笔记
-     * @return 没有可整理的内容时返回空
+     * @return 没有可整理的内容（或不到 minFoldRounds 轮）时返回空
      */
-    public Optional<CompactionResult> compact(ConversationMemoryId memoryId, CompanionCompactionAssistant assistant,
-                                              String systemPrompt, int keepRecentRounds, List<String> userQuestions) {
-        List<ChatMessage> messages = chatMemoryStore.getMessages(memoryId);
+    public Optional<CompactionResult> compact(ChatMemoryStore memory, ConversationMemoryId memoryId,
+                                              CompanionCompactionAssistant assistant, String systemPrompt,
+                                              int keepRecentRounds, int minFoldRounds, List<String> userQuestions) {
+        Rounds split = split(memory.getMessages(memoryId));
+        List<List<ChatMessage>> rounds = split.rounds();
+        int keep = keepOf(rounds, keepRecentRounds);
+        if (keep < 0 || rounds.size() - keep < Math.max(1, minFoldRounds)) {
+            return Optional.empty();
+        }
+        List<ChatMessage> older = rounds.subList(0, rounds.size() - keep).stream().flatMap(List::stream).toList();
+        List<ChatMessage> recent = rounds.subList(rounds.size() - keep, rounds.size()).stream().flatMap(List::stream).toList();
+        if (older.isEmpty()) {
+            return Optional.empty();
+        }
+
+        String note = split.previousNote();
+        for (String chunk : chunks(MemoryTranscript.render(older, Integer.MAX_VALUE))) {
+            note = assistant.compact(systemPrompt, companionPrompts.compactionMessage(note, chunk)).content();
+        }
+        String fullNote = withUserQuestions(note == null ? "" : note.strip(), userQuestions);
+
+        List<ChatMessage> compacted = new ArrayList<>();
+        compacted.add(UserMessage.from(NOTE_PREFIX + fullNote));
+        compacted.add(AiMessage.from(NOTE_ACK));
+        compacted.addAll(recent);
+        memory.updateMessages(memoryId, compacted);
+        int estimatedTokens = (systemPrompt.length() + ChatMessageSerializer.messagesToJson(compacted).length()) / 2;
+        return Optional.of(new CompactionResult(fullNote, rounds.size() - keep, keep, estimatedTokens));
+    }
+
+    /**
+     * 有没有至少 minFoldRounds 轮可以整理（不调用模型，先看一眼再决定要不要记一轮轨迹）
+     */
+    public static boolean hasEnoughToFold(List<ChatMessage> messages, int keepRecentRounds, int minFoldRounds) {
+        List<List<ChatMessage>> rounds = split(messages).rounds();
+        int keep = keepOf(rounds, keepRecentRounds);
+        return keep >= 0 && rounds.size() - keep >= Math.max(1, minFoldRounds);
+    }
+
+    /**
+     * 原样保留几轮：历史不足时至少留下最后一轮（没有轮时为 -1）
+     */
+    private static int keepOf(List<List<ChatMessage>> rounds, int keepRecentRounds) {
+        return Math.min(keepRecentRounds, rounds.size() - 1);
+    }
+
+    /**
+     * 把记忆分成上次的笔记和一轮轮对话（一轮从一条用户消息开始），系统消息不算
+     */
+    private static Rounds split(List<ChatMessage> messages) {
         String previousNote = null;
         List<List<ChatMessage>> rounds = new ArrayList<>();
         for (int i = 0; i < messages.size(); i++) {
@@ -72,29 +119,10 @@ public class MemoryCompactor {
             }
             rounds.get(rounds.size() - 1).add(message);
         }
-        int keep = Math.min(keepRecentRounds, rounds.size() - 1);
-        if (keep < 0 || rounds.size() - keep <= 0) {
-            return Optional.empty();
-        }
-        List<ChatMessage> older = rounds.subList(0, rounds.size() - keep).stream().flatMap(List::stream).toList();
-        List<ChatMessage> recent = rounds.subList(rounds.size() - keep, rounds.size()).stream().flatMap(List::stream).toList();
-        if (older.isEmpty()) {
-            return Optional.empty();
-        }
+        return new Rounds(previousNote, rounds);
+    }
 
-        String note = previousNote;
-        for (String chunk : chunks(MemoryTranscript.render(older, Integer.MAX_VALUE))) {
-            note = assistant.compact(systemPrompt, companionPrompts.compactionMessage(note, chunk)).content();
-        }
-        String fullNote = withUserQuestions(note == null ? "" : note.strip(), userQuestions);
-
-        List<ChatMessage> compacted = new ArrayList<>();
-        compacted.add(UserMessage.from(NOTE_PREFIX + fullNote));
-        compacted.add(AiMessage.from(NOTE_ACK));
-        compacted.addAll(recent);
-        chatMemoryStore.updateMessages(memoryId, compacted);
-        int estimatedTokens = (systemPrompt.length() + ChatMessageSerializer.messagesToJson(compacted).length()) / 2;
-        return Optional.of(new CompactionResult(fullNote, rounds.size() - keep, keep, estimatedTokens));
+    private record Rounds(String previousNote, List<List<ChatMessage>> rounds) {
     }
 
     static boolean isNote(ChatMessage message) {

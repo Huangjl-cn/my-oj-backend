@@ -31,6 +31,12 @@ public class AiProperties {
 
     private Companion companion = new Companion();
 
+    /**
+     * 全站同时进行的同步 AI 调用（提示、提交后反应、压缩上下文）最多几个：每个都占着一个 Tomcat 线程等模型回复。
+     * 流式的聊天、看答案不占 Tomcat 线程，不算在内
+     */
+    private int syncCallLimit = 20;
+
     @Data
     public static class DeepSeek {
 
@@ -76,6 +82,12 @@ public class AiProperties {
         private double compactRatio = 0.8;
 
         /**
+         * 上下文占用达到这么多 token 时也压缩（取和 compact-ratio 两者中先到的）：窗口有 100 万 token，
+         * 只按比例的话几乎不会压缩，记忆越积越大，每次调用都要整份读写、整份发给模型
+         */
+        private int compactTokens = 64000;
+
+        /**
          * 压缩时原样保留的最近轮数
          */
         private int keepRecentRounds = 4;
@@ -87,5 +99,14 @@ public class AiProperties {
         private int recentSubmissionCount = 5;
 
         private int historyPageSize = 30;
+
+        /**
+         * 上下文占用到多少 token 时自动压缩
+         *
+         * @param contextWindow 模型的上下文窗口
+         */
+        public int compactThreshold(int contextWindow) {
+            return (int) Math.min((long) (contextWindow * compactRatio), compactTokens);
+        }
     }
 }

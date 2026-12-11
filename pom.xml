@@ -108,6 +108,11 @@
             <groupId>dev.langchain4j</groupId>
             <artifactId>langchain4j-open-ai</artifactId>
         </dependency>
+        <!-- open-ai 默认带的 JDK HTTP 客户端（它那里是 runtime 依赖）：所有模型共用一个 HttpClient 要直接用到它，见 SharedHttpClientBuilder -->
+        <dependency>
+            <groupId>dev.langchain4j</groupId>
+            <artifactId>langchain4j-http-client-jdk</artifactId>
+        </dependency>
         <!-- 阿里云 OSS：存用户上传的图片（只在 image.storage=oss 时用到，见 image/ImageStorageConfig）。
              commons-logging 由 Spring 的 spring-jcl 提供，去掉重复的那份 -->
         <dependency>

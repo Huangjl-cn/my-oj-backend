@@ -8,6 +8,7 @@ import com.hjl.oj.companion.guardrail.HintAnswerGuardrail;
 import com.hjl.oj.companion.guardrail.ReactionAnswerGuardrail;
 import com.hjl.oj.companion.memory.ConversationMemoryId;
 import com.hjl.oj.companion.memory.MysqlChatMemoryStore;
+import com.hjl.oj.companion.memory.TurnMemory;
 import dev.langchain4j.data.message.ToolExecutionResultMessage;
 import dev.langchain4j.guardrail.config.OutputGuardrailsConfig;
 import dev.langchain4j.memory.ChatMemory;
@@ -51,13 +52,20 @@ public class CompanionAssistantFactory {
     }
 
     /**
-     * 对话记忆：系统消息始终放在最前（利于前缀缓存），读写都直接落到数据库
+     * 一轮里的对话记忆：读一次库，结束时调用方 flush 写一次（见 {@link TurnMemory}）
      */
-    public ChatMemory conversationMemory(ConversationMemoryId memoryId) {
+    public TurnMemory turnMemory(ConversationMemoryId memoryId) {
+        return new TurnMemory(chatMemoryStore, memoryId);
+    }
+
+    /**
+     * 交给 AI Service 的对话记忆：系统消息始终放在最前（利于前缀缓存），读写都经过这一轮的记忆
+     */
+    public ChatMemory conversationMemory(TurnMemory turn) {
         return MessageWindowChatMemory.builder()
-                .id(memoryId)
+                .id(turn.id())
                 .maxMessages(MAX_MEMORY_MESSAGES)
-                .chatMemoryStore(chatMemoryStore)
+                .chatMemoryStore(turn)
                 .alwaysKeepSystemMessageFirst(true)
                 .build();
     }

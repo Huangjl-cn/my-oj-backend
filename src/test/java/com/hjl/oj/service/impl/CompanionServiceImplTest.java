@@ -3,6 +3,7 @@ package com.hjl.oj.service.impl;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.hjl.oj.ai.call.AiCallGuard;
+import com.hjl.oj.ai.call.AiSyncCallLimiter;
 import com.hjl.oj.ai.config.AiMode;
 import com.hjl.oj.ai.config.AiProperties;
 import com.hjl.oj.ai.key.AiCredential;
@@ -13,9 +14,13 @@ import com.hjl.oj.companion.assistant.CompanionChatAssistant;
 import com.hjl.oj.companion.assistant.CompanionHintAssistant;
 import com.hjl.oj.companion.assistant.HintAnswer;
 import com.hjl.oj.companion.assistant.HintEditAnswer;
+import com.hjl.oj.companion.assistant.CompanionReactionAssistant;
+import com.hjl.oj.companion.assistant.ReactionAnswer;
+import com.hjl.oj.companion.memory.ConversationMemoryId;
 import com.hjl.oj.companion.hint.HintLadder;
 import com.hjl.oj.companion.memory.MemoryCompactor;
 import com.hjl.oj.companion.memory.MysqlChatMemoryStore;
+import com.hjl.oj.companion.memory.TurnMemory;
 import com.hjl.oj.companion.prompt.CompanionPrompts;
 import com.hjl.oj.companion.tool.CodeEditTools;
 import com.hjl.oj.companion.tool.CodeRewriteTools;
@@ -39,6 +44,7 @@ import com.hjl.oj.model.entity.Question;
 import com.hjl.oj.model.entity.QuestionSubmit;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.CompanionMessageTypeEnum;
+import com.hjl.oj.model.enums.CompanionMoodEnum;
 import com.hjl.oj.model.enums.HintModeEnum;
 import com.hjl.oj.model.enums.HintTrackEnum;
 import com.hjl.oj.model.enums.QuestionSubmitStatusEnum;
@@ -54,8 +60,14 @@ import com.hjl.oj.service.CompanionTraceService;
 import com.hjl.oj.service.NoteService;
 import com.hjl.oj.service.QuestionService;
 import com.hjl.oj.service.QuestionSubmitService;
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.data.message.ChatMessage;
+import dev.langchain4j.data.message.SystemMessage;
+import dev.langchain4j.data.message.ToolExecutionResultMessage;
+import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.memory.ChatMemory;
+import dev.langchain4j.memory.chat.MessageWindowChatMemory;
 import dev.langchain4j.model.chat.response.ChatResponse;
 import dev.langchain4j.model.chat.response.PartialThinking;
 import dev.langchain4j.model.output.TokenUsage;
@@ -68,12 +80,17 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.io.Serializable;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -116,6 +133,10 @@ class CompanionServiceImplTest {
 
     private final AiCallGuard aiCallGuard = new AiCallGuard();
 
+    private final AiSyncCallLimiter syncCallLimiter = new AiSyncCallLimiter(2);
+
+    private final MemoryCompactor memoryCompactor = mock(MemoryCompactor.class);
+
     private final CompanionTraceService traceService = mock(CompanionTraceService.class);
 
     private CompanionServiceImpl service;
@@ -132,8 +153,8 @@ class CompanionServiceImplTest {
         properties.setMode(AiMode.MOCK);
         properties.getCompanion().setPersonaName("鸭鸭");
         service = new CompanionServiceImpl(questionService, questionSubmitService, aiSettingService, sessionService,
-                conversationService, messageService, assistantFactory, prompts, mock(MemoryCompactor.class), memoryStore,
-                aiCallGuard, properties, mock(NoteService.class), traceService);
+                conversationService, messageService, assistantFactory, prompts, memoryCompactor, memoryStore,
+                aiCallGuard, syncCallLimiter, properties, mock(NoteService.class), traceService);
         user = new User();
         user.setId(USER_ID);
         Question question = new Question();
@@ -158,6 +179,8 @@ class CompanionServiceImplTest {
         when(conversationService.requireOwned(USER_ID, CONVERSATION_ID)).thenReturn(conversation);
         when(conversationService.requireOwned(USER_ID, 99L))
                 .thenThrow(new BusinessException(ErrorCode.NOT_FOUND_ERROR, "对话不存在"));
+        when(assistantFactory.turnMemory(any())).thenAnswer(invocation ->
+                new TurnMemory(memoryStore, invocation.getArgument(0)));
         when(assistantFactory.conversationMemory(any())).thenReturn(mock(ChatMemory.class));
         when(messageService.reactionsSince(anyLong(), any(), anyInt())).thenReturn(List.of());
         when(aiSettingService.getHintMode(USER_ID)).thenReturn(HintModeEnum.GUIDED);
@@ -558,6 +581,288 @@ class CompanionServiceImplTest {
     /**
      * 启动后立即以完整回答结束的 TokenStream，模拟一次没有工具调用的流式回答
      */
+    @Test
+    void aChatTurnReadsTheMemoryOnceAndWritesItOnceAtTheEnd() {
+        realMemoryOverTheTurn();
+        CompanionChatAssistant chatAssistant = mock(CompanionChatAssistant.class);
+        when(chatAssistant.chat(anyString(), anyString())).thenAnswer(invocation -> new CompletingTokenStream());
+        when(assistantFactory.chatAssistant(any(), any(), any(), any())).thenAnswer(invocation -> {
+            addTurnLikeTheAiService(invocation.getArgument(1));
+            return chatAssistant;
+        });
+        when(prompts.chatMessage(any(), any(), anyString(), any(), anyString())).thenReturn("prompt");
+
+        service.chat(user, chatRequest());
+
+        verify(memoryStore, times(1)).getMessages(new ConversationMemoryId(CONVERSATION_ID));
+        ArgumentCaptor<List<ChatMessage>> written = listCaptor();
+        verify(memoryStore, times(1)).updateMessages(eq(new ConversationMemoryId(CONVERSATION_ID)), written.capture());
+        assertEquals(5, written.getValue().size());
+        assertInstanceOf(ToolExecutionResultMessage.class, written.getValue().get(3));
+    }
+
+    @Test
+    void aChatThatFailsKeepsWhatHappenedBeforeTheError() {
+        realMemoryOverTheTurn();
+        CompanionChatAssistant chatAssistant = mock(CompanionChatAssistant.class);
+        when(chatAssistant.chat(anyString(), anyString())).thenAnswer(invocation -> new FailingTokenStream());
+        when(assistantFactory.chatAssistant(any(), any(), any(), any())).thenAnswer(invocation -> {
+            ChatMemory memory = invocation.getArgument(1);
+            memory.add(UserMessage.from("prompt"));
+            return chatAssistant;
+        });
+        when(prompts.chatMessage(any(), any(), anyString(), any(), anyString())).thenReturn("prompt");
+
+        service.chat(user, chatRequest());
+
+        ArgumentCaptor<List<ChatMessage>> written = listCaptor();
+        verify(memoryStore, times(1)).updateMessages(any(), written.capture());
+        assertEquals(1, written.getValue().size());
+        // 出错以后这个人能接着发
+        aiCallGuard.acquire(USER_ID).close();
+    }
+
+    @Test
+    void autoCompactionStartsAtAnAbsoluteNumberOfTokens() {
+        when(memoryStore.getMessages(any())).thenReturn(rounds(9));
+        conversation.setContextTokens(70_000);
+        streamingChat();
+
+        service.chat(user, chatRequest());
+
+        // 窗口 100 万的 80% 要 80 万 token，6.4 万就压了；至少攒够 4 轮才压
+        verify(memoryCompactor).compact(any(TurnMemory.class), eq(new ConversationMemoryId(CONVERSATION_ID)), any(),
+                eq("system"), eq(4), eq(4), any());
+    }
+
+    @Test
+    void autoCompactionWaitsForEnoughRoundsAndBelowTheLine() {
+        when(memoryStore.getMessages(any())).thenReturn(rounds(6));
+        conversation.setContextTokens(70_000);
+        streamingChat();
+
+        service.chat(user, chatRequest());
+        conversation.setContextTokens(60_000);
+        when(memoryStore.getMessages(any())).thenReturn(rounds(20));
+        service.chat(user, chatRequest());
+
+        verify(memoryCompactor, never()).compact(any(), any(), any(), any(), anyInt(), anyInt(), any());
+        // 没压也不留一轮空的轨迹
+        verify(traceService, never()).startTurn(anyLong(), anyLong(), anyLong(),
+                eq(CompanionMessageTypeEnum.COMPACTION.getValue()), any());
+    }
+
+    @Test
+    void contextUsageShowsWhereAutoCompactionStarts() {
+        when(memoryStore.getMessages(any())).thenReturn(rounds(1));
+        CompanionHintRequest request = new CompanionHintRequest();
+        request.setConversationId(CONVERSATION_ID);
+        stubHint("先想想");
+
+        CompanionHintVO vo = service.hint(user, request);
+
+        assertEquals(64_000, vo.getContextUsage().getCompactTokens());
+        assertEquals(0.064, vo.getContextUsage().getCompactRatio(), 1e-9);
+        assertEquals(1_000_000, vo.getContextUsage().getLimitTokens());
+    }
+
+    @Test
+    void aHintIsRefusedWhileTheSiteIsBusyAndTheUserCanAskAgainLater() {
+        AiSyncCallLimiter.Permit first = syncCallLimiter.acquire();
+        AiSyncCallLimiter.Permit second = syncCallLimiter.acquire();
+        CompanionHintRequest request = new CompanionHintRequest();
+        request.setConversationId(CONVERSATION_ID);
+        stubHint("先想想");
+
+        BusinessException error = assertThrows(BusinessException.class, () -> service.hint(user, request));
+
+        assertEquals(ErrorCode.AI_OVERLOADED.getCode(), error.getCode());
+        verify(assistantFactory, never()).hintAssistant(any(), any());
+        first.close();
+        second.close();
+        assertEquals("先想想", service.hint(user, request).getMessage());
+        assertEquals(0, syncCallLimiter.inUse());
+    }
+
+    @Test
+    void aReactionUsesAFallbackWhileTheSiteIsBusy() {
+        when(questionSubmitService.getById(5L)).thenReturn(submission(5L, USER_ID, "Accepted"));
+        when(aiSettingService.canCallModel(USER_ID)).thenReturn(true);
+        when(messageService.recentReactionLines(USER_ID, QUESTION_ID, CompanionServiceImpl.RECENT_REACTION_LINES))
+                .thenReturn(List.of());
+        AiSyncCallLimiter.Permit first = syncCallLimiter.acquire();
+        AiSyncCallLimiter.Permit second = syncCallLimiter.acquire();
+
+        CompanionReactionVO vo = service.react(user, reactRequest(5L));
+
+        assertTrue(vo.getFallback());
+        verify(assistantFactory, never()).reactionAssistant(any(), any());
+        first.close();
+        second.close();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void twoRequestsForTheSameSubmissionCallTheModelOnce() throws Exception {
+        when(questionSubmitService.getById(5L)).thenReturn(submission(5L, USER_ID, "Accepted"));
+        when(aiSettingService.canCallModel(USER_ID)).thenReturn(true);
+        when(messageService.recentReactionLines(USER_ID, QUESTION_ID, CompanionServiceImpl.RECENT_REACTION_LINES))
+                .thenReturn(List.of());
+        CountDownLatch calling = new CountDownLatch(1);
+        CountDownLatch answer = new CountDownLatch(1);
+        ReactionAnswer said = new ReactionAnswer();
+        said.setMood(CompanionMoodEnum.PROUD);
+        said.setIntensity(2);
+        said.setMessage("过了！");
+        Result<ReactionAnswer> result = mock(Result.class);
+        when(result.content()).thenReturn(said);
+        CompanionReactionAssistant reactionAssistant = (systemPrompt, message) -> {
+            calling.countDown();
+            try {
+                answer.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return result;
+        };
+        when(assistantFactory.reactionAssistant(any(), any())).thenReturn(reactionAssistant);
+        when(messageService.saveMessage(any(), any())).thenAnswer(invocation -> {
+            CompanionMessage message = invocation.getArgument(0);
+            message.setId(88L);
+            return message;
+        });
+
+        CompletableFuture<CompanionReactionVO> first = CompletableFuture.supplyAsync(
+                () -> service.react(user, reactRequest(5L)));
+        assertTrue(calling.await(5, TimeUnit.SECONDS));
+        CompletableFuture<CompanionReactionVO> second = CompletableFuture.supplyAsync(
+                () -> service.react(user, reactRequest(5L)));
+        Thread.sleep(100);
+        assertFalse(second.isDone(), "第二次等着第一次的结果");
+        answer.countDown();
+
+        assertEquals(88L, first.get(5, TimeUnit.SECONDS).getMessageId());
+        assertEquals(88L, second.get(5, TimeUnit.SECONDS).getMessageId());
+        assertEquals("过了！", second.get().getMessage());
+        verify(assistantFactory, times(1)).reactionAssistant(any(), any());
+        verify(messageService, times(1)).saveMessage(any(), any());
+    }
+
+    /**
+     * 对话记忆用真的 MessageWindowChatMemory，读写落到这一轮的 TurnMemory
+     */
+    private void realMemoryOverTheTurn() {
+        when(assistantFactory.conversationMemory(any())).thenAnswer(invocation -> {
+            TurnMemory turn = invocation.getArgument(0);
+            return MessageWindowChatMemory.builder().id(turn.id()).maxMessages(100).chatMemoryStore(turn).build();
+        });
+    }
+
+    /**
+     * 像 AI Service 那样一条条加进记忆：系统、用户、发起工具调用、工具结果、回答
+     */
+    private static void addTurnLikeTheAiService(ChatMemory memory) {
+        ToolExecutionRequest call = ToolExecutionRequest.builder().id("t1").name("listMySubmissions")
+                .arguments("{}").build();
+        memory.add(SystemMessage.from("system"));
+        memory.add(UserMessage.from("prompt"));
+        memory.messages();
+        memory.add(AiMessage.from(List.of(call)));
+        memory.add(ToolExecutionResultMessage.from(call, "[]"));
+        memory.messages();
+        memory.add(AiMessage.from("看第 1 行"));
+    }
+
+    private void streamingChat() {
+        CompanionChatAssistant chatAssistant = mock(CompanionChatAssistant.class);
+        when(chatAssistant.chat(anyString(), anyString())).thenAnswer(invocation -> new CompletingTokenStream());
+        when(assistantFactory.chatAssistant(any(), any(), any(), any())).thenReturn(chatAssistant);
+        when(prompts.chatMessage(any(), any(), anyString(), any(), anyString())).thenReturn("prompt");
+        when(messageService.userQuestions(anyLong(), anyInt())).thenReturn(List.of());
+    }
+
+    @SuppressWarnings("unchecked")
+    private void stubHint(String text) {
+        HintAnswer answer = new HintAnswer();
+        answer.setTrack(HintTrackEnum.IDEA);
+        answer.setMessage(text);
+        Result<HintAnswer> result = mock(Result.class);
+        when(result.content()).thenReturn(answer);
+        CompanionHintAssistant hintAssistant = mock(CompanionHintAssistant.class);
+        when(hintAssistant.hint(anyString(), anyString())).thenReturn(result);
+        when(assistantFactory.hintAssistant(any(), any())).thenReturn(hintAssistant);
+        when(prompts.hintMessage(any(), any(), anyString(), anyString(), anyInt())).thenReturn("prompt");
+    }
+
+    private static List<ChatMessage> rounds(int count) {
+        List<ChatMessage> messages = new ArrayList<>();
+        for (int i = 1; i <= count; i++) {
+            messages.add(UserMessage.from("问题 " + i));
+            messages.add(AiMessage.from("回答 " + i));
+        }
+        return messages;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static ArgumentCaptor<List<ChatMessage>> listCaptor() {
+        return (ArgumentCaptor) ArgumentCaptor.forClass(List.class);
+    }
+
+    /**
+     * 一开始就出错的流
+     */
+    private static final class FailingTokenStream implements TokenStream {
+
+        private Consumer<Throwable> errorHandler = error -> {
+        };
+
+        @Override
+        public TokenStream onPartialResponse(Consumer<String> handler) {
+            return this;
+        }
+
+        @Override
+        public TokenStream onPartialThinking(Consumer<PartialThinking> handler) {
+            return this;
+        }
+
+        @Override
+        public TokenStream onIntermediateResponse(Consumer<ChatResponse> handler) {
+            return this;
+        }
+
+        @Override
+        public TokenStream onRetrieved(Consumer<List<Content>> handler) {
+            return this;
+        }
+
+        @Override
+        public TokenStream onToolExecuted(Consumer<ToolExecution> handler) {
+            return this;
+        }
+
+        @Override
+        public TokenStream onCompleteResponse(Consumer<ChatResponse> handler) {
+            return this;
+        }
+
+        @Override
+        public TokenStream onError(Consumer<Throwable> handler) {
+            this.errorHandler = handler;
+            return this;
+        }
+
+        @Override
+        public TokenStream ignoreErrors() {
+            return this;
+        }
+
+        @Override
+        public void start() {
+            errorHandler.accept(new RuntimeException("连接断了"));
+        }
+    }
+
     private static final class CompletingTokenStream implements TokenStream {
 
         private Consumer<String> partialHandler = text -> {
