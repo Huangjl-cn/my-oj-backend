@@ -74,4 +74,8 @@ public class ChatProperties {
      * 管理员「禁止私信」禁几天
      */
     private int muteDays = 7;
+    /**
+     * 聊天里的图片发出后保留几天，过了就看不到、随后被清理（被举报还没处理的留到处理完）
+     */
+    private int imageRetentionDays = 30;
 }

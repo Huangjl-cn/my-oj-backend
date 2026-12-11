@@ -1,5 +1,6 @@
 package com.hjl.oj.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.AbstractWrapper;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.hjl.oj.mapper.ImageMapper;
 import com.hjl.oj.model.entity.Image;
@@ -14,6 +15,7 @@ import java.util.Collection;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -53,6 +55,21 @@ class ImageRefServiceImplTest {
         assertEquals(7L, added.getValue().getRefId());
         verify(service).removeByIds(removed.capture());
         assertEquals(List.of(101L), List.copyOf(removed.getValue()));
+    }
+
+    @Test
+    void chatImagesCopiedIntoTextAreNotKept() {
+        when(imageMapper.selectList(any(Wrapper.class))).thenReturn(List.of());
+        doReturn(List.of()).when(service).list(any(Wrapper.class));
+        ArgumentCaptor<Wrapper> query = ArgumentCaptor.forClass(Wrapper.class);
+
+        service.syncRefs(ImagePurposeEnum.NOTE, 7L, "![](" + A + ")");
+
+        verify(imageMapper).selectList(query.capture());
+        AbstractWrapper<?, ?, ?> wrapper = (AbstractWrapper<?, ?, ?>) query.getValue();
+        assertTrue(wrapper.getSqlSegment().contains("purpose <>"), wrapper.getSqlSegment());
+        assertTrue(wrapper.getParamNameValuePairs().containsValue("chat"));
+        verify(service, never()).save(any(ImageRef.class));
     }
 
     @Test

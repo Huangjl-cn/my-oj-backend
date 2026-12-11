@@ -29,9 +29,11 @@ public class ImageRefServiceImpl extends ServiceImpl<ImageRefMapper, ImageRef> i
     @Override
     public void syncRefs(ImagePurposeEnum refType, long refId, String... texts) {
         Set<String> keys = ImageKeys.keysIn(texts);
+        // 聊天图只跟着消息走：抄进笔记、题目也不会一直留着
         Set<Long> wanted = keys.isEmpty() ? Set.of() : imageMapper.selectList(new QueryWrapper<Image>()
                         .select("id")
-                        .in("objectKey", keys))
+                        .in("objectKey", keys)
+                        .ne("purpose", ImagePurposeEnum.CHAT.getValue()))
                 .stream()
                 .map(Image::getId)
                 .collect(Collectors.toSet());

@@ -36,6 +36,11 @@ class ImageKeysTest {
         String feedback = ImageKeys.newKey(false, ImagePurposeEnum.FEEDBACK, "png", LocalDate.of(2026, 12, 9));
         assertTrue(feedback.matches("check/feedback/2026/12/[0-9a-f]{32}\\.png"), feedback);
         assertTrue(ImageKeys.isValidKey(feedback));
+
+        String chat = ImageKeys.newKey(false, ImagePurposeEnum.CHAT, "webp", LocalDate.of(2026, 12, 11));
+        assertTrue(chat.matches("check/chat/2026/12/[0-9a-f]{32}\\.webp"), chat);
+        assertTrue(ImageKeys.isValidKey(chat));
+        assertEquals(chat, ImageKeys.keyFromUrl("https://myoj.space/img/" + chat));
     }
 
     @Test

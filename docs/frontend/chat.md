@@ -74,6 +74,7 @@ POST /api/chat/conversation/delete {"id": "10"}
 GET  /api/chat/message/list?conversationId=&beforeId=&afterId=&limit=   # 都按时间正序；limit 默认 30，最多 50
 POST /api/chat/message/send   {"conversationId": "10", "content": "你好", "clientId": "c-…"}
 POST /api/chat/message/send   {"conversationId": "10", "sticker": "ac", "clientId": "c-…"}   # OJ 表情
+POST /api/chat/message/send   {"conversationId": "10", "image": "/img/check/chat/…", "clientId": "c-…"}   # 图片
 POST /api/chat/message/react  {"messageId": "…", "emoji": "👍"}                               # 回应；emoji 为空是取消
 POST /api/chat/message/recall {"messageId": "…"}
 POST /api/chat/read           {"conversationId": "10", "messageId": "…"}   # 读到这条（只往后挪）
@@ -82,9 +83,16 @@ GET  /api/chat/unread
 
 - 往上翻传 `beforeId`（当前最早一条的 id）；补拉传 `afterId`（当前最后一条的 id）。
 - `clientId`：页面生成（最长 64），失败重发时带同一个，后端不会存两条。
-- `ChatMessageVO`：`id`（按 id 排就是发送顺序）、`conversationId`、`senderId`、`type`（`text` / `system` / `card` / `sticker`，系统提示如「你们已经是好友了」显示在中间）、`content`（撤回后为空；卡片消息是附言，可以为空；OJ 表情是表情的标识）、`recalled`、`removed`（管理员因举报删的，同时 `recalled` 为 `true`）、`reactions`、`clientId`、`createTime`；卡片消息另有 `cardType`、`cardId`、`card`（见「分享」）。
-- 撤回：文字、卡片、OJ 表情都能撤（2 分钟内），回应一起去掉。
-- 发送被拒的 `message`：「对方回复前只能发一条」「对方只接收好友的消息」「今天打招呼的人太多了，明天再来」「对方不接收你的消息」「你已拉黑对方」「对方的账号已注销」「你被禁止私信到 12 月 14 日 10:30」「你被多人举报，暂时不能给陌生人发消息」；OJ 表情另有「第一条消息只能是文字」（规则和题目卡片一样）。
+- `ChatMessageVO`：`id`（按 id 排就是发送顺序）、`conversationId`、`senderId`、`type`（`text` / `system` / `card` / `sticker` / `image`，系统提示如「你们已经是好友了」显示在中间）、`content`（撤回后为空；卡片消息是附言，可以为空；OJ 表情是表情的标识；图片消息为空）、`recalled`、`removed`（管理员因举报删的，同时 `recalled` 为 `true`）、`reactions`、`clientId`、`createTime`；卡片消息另有 `cardType`、`cardId`、`card`（见「分享」），图片消息另有 `image`（见下面「图片」）。
+- 撤回：文字、卡片、OJ 表情、图片都能撤（2 分钟内），回应一起去掉。
+- 发送被拒的 `message`：「对方回复前只能发一条」「对方只接收好友的消息」「今天打招呼的人太多了，明天再来」「对方不接收你的消息」「你已拉黑对方」「对方的账号已注销」「你被禁止私信到 12 月 14 日 10:30」「你被多人举报，暂时不能给陌生人发消息」；OJ 表情和图片另有「第一条消息只能是文字」（规则和题目卡片一样），图片另有「图片无效」。
+
+### 图片
+
+- **发**：先 `POST /api/image/upload`（`purpose=chat`，见 `images.md`），拿到的 `url` 再用 `image` 发出去；一张图一条消息，不带文字。只认自己用 `chat` 传的图，否则「图片无效」。上传前页面先压缩（同笔记图：转 WebP、宽度 1600 以内，GIF 不压）。每天张数和笔记、题目图一起算，单张大小也一样；不算进图片空间。传了没发出去的图 7 天后被清理。
+- **`image`**：`{ "url": "/img/check/chat/2026/12/….webp", "width": 1600, "height": 900, "expired": false }`。宽高是原图的，页面按它先留好位置。撤回、删掉后为 null。
+- **谁能看**：会话里的两个人；管理员能看有人举报过的会话里的图（处理举报时看）。看不了的返回 404。
+- **过期**：发出 30 天后（`chat.image-retention-days`）`expired` 为 `true`、`url` 为空，两个人都看不到了，显示「图片已过期」；文件在之后那次每天的清理里删掉。被举报、还没处理的图留到处理完。撤回、管理员删掉的图马上看不到，几天后被清理。
 
 `/chat/unread`（侧栏红点）：
 

@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.exception.ThrowUtils;
+import com.hjl.oj.chat.ChatImages;
 import com.hjl.oj.image.ImageFile;
 import com.hjl.oj.image.ImageKeys;
 import com.hjl.oj.image.ImageProperties;
@@ -121,6 +122,9 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
     private QuestionFeedbackService questionFeedbackService;
 
     @Resource
+    private ChatImages chatImages;
+
+    @Resource
     private UserService userService;
 
     @Resource
@@ -154,11 +158,11 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
 
         boolean admin = userService.isAdmin(user);
         if (!admin) {
-            checkLimits(user.getId(), size, sniffed.isGif());
+            checkLimits(user.getId(), size, sniffed.isGif(), purpose != ImagePurposeEnum.CHAT);
         }
 
         // 头像和管理员传的题目图读取不检查；其他人传的题目图要等题目审核通过才所有人能看，笔记图只有能看笔记的人能看，
-        // 反馈截图只有反馈的人和管理员能看
+        // 反馈截图只有反馈的人和管理员能看，聊天图只有会话里的两个人能看
         boolean publicRead = purpose == ImagePurposeEnum.AVATAR || (purpose == ImagePurposeEnum.QUESTION && admin);
         String key = ImageKeys.newKey(publicRead, purpose, sniffed.extension(), LocalDate.now());
         try (InputStream in = file.getInputStream()) {
@@ -197,8 +201,10 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
     /**
      * 普通用户的限额（默认限额，单独设过的项用他自己的）：单张大小、每天张数、空间（只算正在用着的图）。
      * 0 张或 0 空间表示不让传
+     *
+     * @param countsSpace 算不算空间：聊天图会自己过期，不算
      */
-    private void checkLimits(long userId, long size, boolean gif) {
+    private void checkLimits(long userId, long size, boolean gif, boolean countsSpace) {
         ImageLimits limits = userImageLimitService.getLimits(userId);
         if (limits.getDailyCount() <= 0 || limits.getQuotaBytes() <= 0) {
             throw new BusinessException(ErrorCode.IMAGE_LIMIT_ERROR, "图片上传已关闭");
@@ -211,6 +217,9 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
         long today = todayCount(userId);
         if (today >= limits.getDailyCount()) {
             throw new BusinessException(ErrorCode.IMAGE_LIMIT_ERROR, "今日上传已达 " + today + " 张");
+        }
+        if (!countsSpace) {
+            return;
         }
         long used = usedBytes(userId);
         if (used + size > limits.getQuotaBytes()) {
@@ -249,12 +258,13 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
     }
 
     /**
-     * 正在被内容用着的图一共多少字节；传了没用上、等着被清理的不算
+     * 正在被内容用着的图一共多少字节；传了没用上、等着被清理的不算，聊天图（会自己过期）也不算
      */
     long usedBytes(long userId) {
         List<Object> sums = this.listObjs(new QueryWrapper<Image>()
                 .select("COALESCE(SUM(size), 0)")
                 .eq("userId", userId)
+                .ne("purpose", ImagePurposeEnum.CHAT.getValue())
                 .exists(IN_USE));
         Object first = sums.isEmpty() ? null : sums.get(0);
         return first instanceof Number number ? number.longValue() : 0L;
@@ -303,6 +313,10 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
             // 反馈截图：反馈的人自己（上面已经放行）和管理员
             return viewer != null && userService.isAdmin(viewer)
                     && questionFeedbackService.isOwnedBy(ref.getRefId(), ownerId);
+        }
+        if (type == ImagePurposeEnum.CHAT) {
+            return viewer != null
+                    && chatImages.isVisibleTo(ref.getRefId(), ownerId, viewer, userService.isAdmin(viewer));
         }
         return false;
     }
@@ -389,6 +403,8 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
         long freed = 0;
         String firstError = null;
         try {
+            // 过期的聊天图先去掉引用，这次就删掉
+            expireChatImages();
             // 多取一张，看这次删不删得完
             List<Image> unused = this.list(new QueryWrapper<Image>()
                     .lt("createTime", cleanupCutoff())
@@ -433,6 +449,18 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
             log.info("清理图片：删了 {} 张（{}），{} 张没删掉", deleted, ImageSizes.format(freed), failed);
         }
         return run;
+    }
+
+    private void expireChatImages() {
+        try {
+            int expired = chatImages.expireRefs();
+            if (expired > 0) {
+                log.info("清理图片：{} 张聊天图过期", expired);
+            }
+        } catch (RuntimeException e) {
+            // 下次再去掉，不影响删其他没人用的图
+            log.warn("去掉过期的聊天图失败：{}", e.getMessage());
+        }
     }
 
     /**

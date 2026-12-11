@@ -1,6 +1,8 @@
 package com.hjl.oj.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.AbstractWrapper;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.hjl.oj.chat.ChatImages;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.image.ImageProperties;
@@ -27,6 +29,7 @@ import com.hjl.oj.service.UserService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -45,8 +48,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -61,6 +66,8 @@ class ImageServiceImplTest {
     private static final String FEEDBACK_URL = "/img/check/feedback/2026/12/0123456789abcdef0123456789abcdef.png";
 
     private static final String AVATAR_URL = "/img/pub/avatar/2026/12/fedcba9876543210fedcba9876543210.webp";
+
+    private static final String CHAT_URL = "/img/check/chat/2026/12/0123456789abcdef0123456789abcdef.webp";
 
     private final ImageStorage storage = mock(ImageStorage.class);
 
@@ -77,6 +84,8 @@ class ImageServiceImplTest {
     private final ImageCleanupRunMapper runMapper = mock(ImageCleanupRunMapper.class);
 
     private final QuestionFeedbackService feedbackService = mock(QuestionFeedbackService.class);
+
+    private final ChatImages chatImages = mock(ChatImages.class);
 
     private final ImageProperties properties = new ImageProperties();
 
@@ -98,6 +107,7 @@ class ImageServiceImplTest {
         ReflectionTestUtils.setField(service, "userService", userService);
         ReflectionTestUtils.setField(service, "cleanupRunMapper", runMapper);
         ReflectionTestUtils.setField(service, "questionFeedbackService", feedbackService);
+        ReflectionTestUtils.setField(service, "chatImages", chatImages);
         when(limits.getLimits(anyLong())).thenAnswer(call -> ImageLimits.defaults());
         when(userService.isAdmin(admin)).thenReturn(true);
         doReturn(true).when(service).save(any(Image.class));
@@ -331,6 +341,65 @@ class ImageServiceImplTest {
         // 地址被抄进了别人的反馈：管理员也不靠那条反馈看
         when(feedbackService.isOwnedBy(40L, 1L)).thenReturn(false);
         assertFalse(service.canView(FEEDBACK_URL, admin));
+    }
+
+    @Test
+    void chatImagesTakeNoSpaceButCountForTheDay() {
+        doReturn(200L * 1024 * 1024).when(service).usedBytes(1L);
+        assertTrue(service.upload(png(10, 10, 0), "chat", me).getUrl().startsWith("/img/check/chat/"));
+
+        assertMessage(() -> service.upload(png(10, 10, 3 * 1024 * 1024), "chat", me), "图片超过 2MB");
+        doReturn(50L).when(service).todayCount(1L);
+        assertMessage(() -> service.upload(png(10, 10, 0), "chat", me), "今日上传已达 50 张");
+    }
+
+    @Test
+    void chatImagesAreLeftOutOfTheSpace() {
+        doCallRealMethod().when(service).usedBytes(5L);
+        ArgumentCaptor<Wrapper> query = ArgumentCaptor.forClass(Wrapper.class);
+        doReturn(List.of(1234L)).when(service).listObjs(query.capture());
+
+        assertEquals(1234L, service.usedBytes(5L));
+
+        AbstractWrapper<?, ?, ?> wrapper = (AbstractWrapper<?, ?, ?>) query.getValue();
+        assertTrue(wrapper.getSqlSegment().contains("purpose <>"), wrapper.getSqlSegment());
+        assertTrue(wrapper.getParamNameValuePairs().containsValue("chat"));
+    }
+
+    @Test
+    void chatImagesFollowTheConversation() {
+        Image image = image(1L);
+        image.setObjectKey(CHAT_URL.substring(5));
+        doReturn(image).when(service).getOne(any(Wrapper.class));
+        when(refs.list(any(Wrapper.class))).thenReturn(List.of(ref("chat", 77L)));
+        User peer = user(2L);
+        when(chatImages.isVisibleTo(77L, 1L, peer, false)).thenReturn(true);
+        when(chatImages.isVisibleTo(77L, 1L, admin, true)).thenReturn(true);
+
+        assertTrue(service.canView(CHAT_URL, me));
+        assertTrue(service.canView(CHAT_URL, peer));
+        assertTrue(service.canView(CHAT_URL, admin));
+        assertFalse(service.canView(CHAT_URL, user(3L)));
+        assertFalse(service.canView(CHAT_URL, null));
+    }
+
+    @Test
+    void cleanupFirstLetsExpiredChatImagesGo() {
+        doReturn(List.of()).when(service).list(any(Wrapper.class));
+
+        service.cleanup(ImageCleanupRun.SCHEDULE, null);
+
+        InOrder order = inOrder(chatImages, service);
+        order.verify(chatImages).expireRefs();
+        order.verify(service).list(any(Wrapper.class));
+    }
+
+    @Test
+    void aBrokenChatExpiryDoesNotStopTheCleanup() {
+        when(chatImages.expireRefs()).thenThrow(new IllegalStateException("数据库忙"));
+        doReturn(List.of()).when(service).list(any(Wrapper.class));
+
+        assertEquals(ImageCleanupRun.DONE, service.cleanup(ImageCleanupRun.SCHEDULE, null).getStatus());
     }
 
     @Test
