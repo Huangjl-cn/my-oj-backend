@@ -272,8 +272,8 @@ public class QuestionFeedbackServiceImpl implements QuestionFeedbackService {
 
     @Override
     public boolean isOwnedBy(long feedbackId, long userId) {
-        QuestionFeedback feedback = feedbackMapper.selectById(feedbackId);
-        return feedback != null && Objects.equals(feedback.getUserId(), userId);
+        // 只看有没有这一行，不读说明和截图
+        return feedbackMapper.exists(new QueryWrapper<QuestionFeedback>().eq("id", feedbackId).eq("userId", userId));
     }
 
     /**

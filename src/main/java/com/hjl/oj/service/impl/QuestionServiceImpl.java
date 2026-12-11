@@ -43,12 +43,16 @@ import org.apache.commons.lang3.ObjectUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.time.Duration;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -62,6 +66,21 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
     public static final String REVIEW_STATUS = "reviewStatus";
 
     static final int MAX_REVIEW_MESSAGE_LENGTH = 200;
+
+    /**
+     * 标签统计在内存里最多留多久：题目增删改、审核时会清掉，这个只是兜底（比如直接改了库）
+     */
+    static final long TAG_STATS_TTL_MS = Duration.ofMinutes(10).toMillis();
+
+    private record CachedTags(List<QuestionTagVO> tags, long expiresAt) {
+    }
+
+    private volatile CachedTags cachedTags;
+
+    /**
+     * 每清一次加一：算的时候被清过，算出来的就是旧的，不存
+     */
+    private final AtomicLong tagStatsVersion = new AtomicLong();
 
     @Resource
     private UserService userService;
@@ -135,6 +154,7 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
                 .normalizeStarterCodes(starterCodeList, judgeCaseConfig);
         boolean saved = this.save(question);
         ThrowUtils.throwIf(!saved, ErrorCode.OPERATION_ERROR, "题目保存失败");
+        clearTagStats();
         questionStarterCodeService.replaceStarterCodes(question.getId(), starterCodes);
         questionJudgeCaseService.apply(question.getId(), casePlan);
         imageRefService.syncRefs(ImagePurposeEnum.QUESTION, question.getId(), question.getContent(),
@@ -167,6 +187,7 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
         if (hasQuestionUpdates) {
             boolean updated = this.updateById(question);
             ThrowUtils.throwIf(!updated, ErrorCode.OPERATION_ERROR, "题目更新失败");
+            clearTagStats();
         }
         if (question.getContent() != null || question.getAnswer() != null) {
             // 只改了题面或题解中的一个时，另一个从库里取，引用按两者一起算
@@ -230,11 +251,37 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
 
     @Override
     public List<QuestionTagVO> listTagStats() {
+        CachedTags cached = cachedTags;
+        long now = System.currentTimeMillis();
+        if (cached != null && cached.expiresAt() > now) {
+            return cached.tags();
+        }
+        long version = tagStatsVersion.get();
         List<Question> questions = this.list(new QueryWrapper<Question>()
                 .select("id", "tags")
                 .eq("isDelete", false)
                 .eq(REVIEW_STATUS, QuestionReviewStatusEnum.APPROVED.getValue()));
-        return QuestionStats.countTags(questions);
+        List<QuestionTagVO> tags = List.copyOf(QuestionStats.countTags(questions));
+        if (tagStatsVersion.get() == version) {
+            cachedTags = new CachedTags(tags, now + TAG_STATS_TTL_MS);
+        }
+        return tags;
+    }
+
+    @Override
+    public void clearTagStats() {
+        tagStatsVersion.incrementAndGet();
+        cachedTags = null;
+        // 事务里：提交之前别的请求可能又按旧数据算了一遍存起来，提交后再清一次
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    tagStatsVersion.incrementAndGet();
+                    cachedTags = null;
+                }
+            });
+        }
     }
 
     /**
@@ -326,6 +373,11 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
 
 
     // region 审核
+
+    @Override
+    public Question getForVisibility(long questionId) {
+        return this.getOne(new QueryWrapper<Question>().select("id", "userId", REVIEW_STATUS).eq("id", questionId));
+    }
 
     @Override
     public boolean isVisibleTo(Question question, User user) {
@@ -424,6 +476,7 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
                 .set("reviewTime", new Date())
                 .setSql("updateTime = updateTime"));
         if (updated) {
+            clearTagStats();
             notifyAuthor(question, approved, message, admin);
         }
         return updated;

@@ -77,7 +77,7 @@ class ChatImagesTest {
         conversation.setId(10L);
         conversation.setUserLow(SENDER);
         conversation.setUserHigh(PEER);
-        when(conversationMapper.selectById(10L)).thenReturn(conversation);
+        when(conversationMapper.selectOne(any(Wrapper.class))).thenReturn(conversation);
     }
 
     @Test
@@ -110,14 +110,14 @@ class ChatImagesTest {
 
     @Test
     void bothPeopleSeeItUntilItExpires() {
-        when(messageMapper.selectById(MESSAGE)).thenReturn(message(daysAgo(29)));
+        when(messageMapper.selectOne(any(Wrapper.class))).thenReturn(message(daysAgo(29)));
 
         assertTrue(images.isVisibleTo(MESSAGE, SENDER, user(SENDER), false));
         assertTrue(images.isVisibleTo(MESSAGE, SENDER, user(PEER), false));
         assertFalse(images.isVisibleTo(MESSAGE, SENDER, user(3L), false));
         assertFalse(images.isVisibleTo(MESSAGE, SENDER, null, false));
 
-        when(messageMapper.selectById(MESSAGE)).thenReturn(message(daysAgo(31)));
+        when(messageMapper.selectOne(any(Wrapper.class))).thenReturn(message(daysAgo(31)));
         assertFalse(images.isVisibleTo(MESSAGE, SENDER, user(PEER), false));
     }
 
@@ -125,18 +125,18 @@ class ChatImagesTest {
     void recalledOrCopiedImagesAreNotShown() {
         ChatMessage recalled = message(new Date());
         recalled.setRecalled(1);
-        when(messageMapper.selectById(MESSAGE)).thenReturn(recalled);
+        when(messageMapper.selectOne(any(Wrapper.class))).thenReturn(recalled);
         assertFalse(images.isVisibleTo(MESSAGE, SENDER, user(PEER), false));
 
         // 别人把我的图的地址发出去：不靠他那条消息给人看
-        when(messageMapper.selectById(MESSAGE)).thenReturn(message(new Date()));
+        when(messageMapper.selectOne(any(Wrapper.class))).thenReturn(message(new Date()));
         assertFalse(images.isVisibleTo(MESSAGE, PEER, user(PEER), false));
     }
 
     @Test
     void adminsSeeImagesInReportedChatsOnly() {
         User admin = user(9L);
-        when(messageMapper.selectById(MESSAGE)).thenReturn(message(daysAgo(40)));
+        when(messageMapper.selectOne(any(Wrapper.class))).thenReturn(message(daysAgo(40)));
 
         when(reportMapper.exists(any(Wrapper.class))).thenReturn(true);
         assertTrue(images.isVisibleTo(MESSAGE, SENDER, admin, true));

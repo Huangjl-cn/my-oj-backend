@@ -43,6 +43,11 @@ public interface NoteService extends IService<Note> {
     boolean isVisibleTo(Note note, User user);
 
     /**
+     * 只取 id 和作者（判断能不能看笔记里的图用），不读正文（最多 10 万字）；不存在为 null
+     */
+    Note getForVisibility(long noteId);
+
+    /**
      * 我的笔记，按最近修改排；keyword 在标题和正文里找
      */
     Page<NoteSummaryVO> listMyNotes(NoteQueryRequest request, User loginUser);

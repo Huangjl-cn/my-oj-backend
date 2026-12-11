@@ -318,6 +318,18 @@ class NoteServiceImplTest {
 
     // endregion
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void imageChecksReadOnlyTheIdAndAuthor() {
+        ArgumentCaptor<Wrapper<Note>> query = ArgumentCaptor.forClass(Wrapper.class);
+        doReturn(note(7L, 1L)).when(service).getOne(query.capture());
+
+        assertEquals(1L, service.getForVisibility(7L).getUserId());
+
+        // 不读正文（最多 10 万字）
+        assertEquals("id,userId", ((QueryWrapper<Note>) query.getValue()).getSqlSelect());
+    }
+
     private ArgumentCaptor<Note> captureSave() {
         ArgumentCaptor<Note> captor = ArgumentCaptor.forClass(Note.class);
         // 保存时模拟数据库分配 id；之后按 id 读回来的就是刚保存的那篇

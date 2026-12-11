@@ -279,7 +279,8 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
         if (ImageKeys.isPublic(key)) {
             return true;
         }
-        Image image = findByKey(key);
+        // 每张 /img/check/ 的图都问一次：只查要用的列，结果不缓存（删好友、下架要马上生效）
+        Image image = this.getOne(new QueryWrapper<Image>().select("id", "userId").eq("objectKey", key));
         if (image == null) {
             return false;
         }
@@ -301,11 +302,11 @@ public class ImageServiceImpl extends ServiceImpl<ImageMapper, Image> implements
     private boolean visibleThrough(ImageRef ref, Long ownerId, User viewer) {
         ImagePurposeEnum type = ImagePurposeEnum.of(ref.getRefType());
         if (type == ImagePurposeEnum.NOTE) {
-            Note note = noteService.getById(ref.getRefId());
+            Note note = noteService.getForVisibility(ref.getRefId());
             return note != null && Objects.equals(note.getUserId(), ownerId) && noteService.isVisibleTo(note, viewer);
         }
         if (type == ImagePurposeEnum.QUESTION) {
-            Question question = questionService.getById(ref.getRefId());
+            Question question = questionService.getForVisibility(ref.getRefId());
             return question != null && Objects.equals(question.getUserId(), ownerId)
                     && questionService.isVisibleTo(question, viewer);
         }

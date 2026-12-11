@@ -281,7 +281,7 @@ class ImageServiceImplTest {
         note.setId(7L);
         note.setUserId(1L);
         when(refs.list(any(Wrapper.class))).thenReturn(List.of(ref("note", 7L)));
-        when(noteService.getById(7L)).thenReturn(note);
+        when(noteService.getForVisibility(7L)).thenReturn(note);
 
         // 上传的人总能看
         assertTrue(service.canView(NOTE_URL, me));
@@ -303,7 +303,7 @@ class ImageServiceImplTest {
         strangersNote.setId(8L);
         strangersNote.setUserId(2L);
         when(refs.list(any(Wrapper.class))).thenReturn(List.of(ref("note", 8L)));
-        when(noteService.getById(8L)).thenReturn(strangersNote);
+        when(noteService.getForVisibility(8L)).thenReturn(strangersNote);
         when(noteService.isVisibleTo(strangersNote, stranger)).thenReturn(true);
 
         assertFalse(service.canView(NOTE_URL, stranger));
@@ -316,7 +316,7 @@ class ImageServiceImplTest {
         question.setId(5L);
         question.setUserId(1L);
         when(refs.list(any(Wrapper.class))).thenReturn(List.of(ref("question", 5L)));
-        when(questionService.getById(5L)).thenReturn(question);
+        when(questionService.getForVisibility(5L)).thenReturn(question);
 
         when(questionService.isVisibleTo(question, null)).thenReturn(false);
         assertFalse(service.canView(NOTE_URL, null));
