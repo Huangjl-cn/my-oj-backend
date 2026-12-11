@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.hjl.oj.exception.BusinessException;
+import com.hjl.oj.judge.queue.JudgeQueueStatus;
 import com.hjl.oj.mapper.QuestionSubmitMapper;
 import com.hjl.oj.mapper.UserQuestionStatusMapper;
 import com.hjl.oj.model.entity.QuestionSubmit;
@@ -57,6 +58,9 @@ class QuestionSubmitServiceImplFinishTest {
     @Mock
     private UserQuestionStatusMapper userQuestionStatusMapper;
 
+    @Mock
+    private JudgeQueueStatus judgeQueueStatus;
+
     @Captor
     private ArgumentCaptor<LambdaUpdateWrapper<QuestionSubmit>> update;
 
@@ -88,6 +92,8 @@ class QuestionSubmitServiceImplFinishTest {
         Collection<Object> values = update.getValue().getParamNameValuePairs().values();
         assertTrue(values.containsAll(List.of(2, 1, 12, 2048, "ACCEPTED")), values.toString());
         verify(userQuestionStatusMapper).recordJudged(7L, 8L, 40L, SUBMIT_TIME, true, 3);
+        // 判完推给提交人
+        verify(judgeQueueStatus).finished(40L, 7L, QuestionSubmitStatusEnum.SUCCEED);
     }
 
     @Test

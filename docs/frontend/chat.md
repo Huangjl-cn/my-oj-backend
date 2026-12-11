@@ -32,6 +32,7 @@ GET /api/realtime/stream          # EventSource，带会话 Cookie
 | `presence` | `FriendPresenceVO` | 好友上线、下线或改了开关：按 `userId` 替换这个人的状态；`online` 为空是看不到了，去掉。`userId` 是我自己时，是我在别的标签页改了开关：重新拉 `/friend/presence` |
 | `notification` | `NotificationVO` | 新通知（见「通知」）：加到通知列表最前面，未读加一，「通知」回到消息列表 |
 | `notification-state` | `{unread, done}` | 我在别的标签页读了通知、标为完成或移回列表：照着改 |
+| `judge` | `QuestionSubmitQueueStatusVO`（`submissionId`、`status`、`aheadCount`、`queueLength`） | 我的提交判题进度变了：开始判（1）、判完（2 / 3）、排队的位置变了（0）。正在等的是这个提交就更新排队文字；判完了取一次结果。只是提醒：页面照样慢慢轮询 `queue/status` 兜底 |
 
 - 推送只是提醒：数据先写库，推丢了不丢数据。连上就有 `ready`，以它为准重新拉一遍。
 - 后端每 25 秒发一行心跳注释，一条连接最长 30 分钟，到时浏览器自己重连。每人最多 5 条连接，多了关掉最早的。

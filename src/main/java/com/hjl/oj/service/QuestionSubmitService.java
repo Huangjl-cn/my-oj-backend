@@ -136,10 +136,20 @@ public interface QuestionSubmitService extends IService<QuestionSubmit> {
     LearningStatsVO getMyLearningStats(User loginUser);
 
     /**
-     * 取最老的一条待判题提交（仅取 id），无则返回 null。
+     * 取最老的一条待判题提交（只取 id 和提交人），无则返回 null。
      * 雪花 id 单调递增，等价于提交先后顺序，判题队列据此按提交顺序派发。
      */
     QuestionSubmit getNextWaitingSubmission();
+
+    /**
+     * 还在排队的提交（只取 id 和提交人，id 升序），最多 limit 条：调度器每轮记成排队快照
+     */
+    List<QuestionSubmit> listWaiting(int limit);
+
+    /**
+     * 排队的总数（排队快照没取全时用）
+     */
+    long countWaiting();
 
     /**
      * 领取一条待判题的提交：WAITING → RUNNING，派发次数加一（一条条件 SQL，多个线程、实例抢同一条只有一个成功）

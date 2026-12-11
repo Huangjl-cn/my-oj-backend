@@ -38,6 +38,9 @@ class JudgeTaskDispatcherTest {
     @Mock
     private JudgeService judgeService;
 
+    @Mock
+    private JudgeQueueStatus queueStatus;
+
     @Test
     void dispatchRespectsSlotsAndClaimsInTheDispatcherThread() {
         Deque<QuestionSubmit> waiting = queueOf(1L, 2L, 3L, 4L, 5L);
@@ -82,6 +85,53 @@ class JudgeTaskDispatcherTest {
 
         assertEquals(List.of(1L, 2L, 3L), judged);
         assertEquals(1, slots.available());
+    }
+
+    @Test
+    void theSubmitterHearsWhenJudgingStarts() {
+        QuestionSubmit head = submit(1L);
+        head.setUserId(1000L);
+        when(questionSubmitService.getNextWaitingSubmission()).thenReturn(head, (QuestionSubmit) null);
+        when(questionSubmitService.claimWaitingSubmission(1L)).thenReturn(true);
+        when(judgeService.judgeClaimed(1L)).thenReturn(JudgeOutcome.COMPLETED);
+        JudgeTaskDispatcher dispatcher = dispatcher(Runnable::run, new SandboxSlots(1));
+
+        dispatcher.dispatchWaitingTasks();
+
+        verify(queueStatus).started(head);
+    }
+
+    @Test
+    void theQueueSnapshotCountsOnlyWhenItIsCapped() {
+        JudgeTaskDispatcher dispatcher = dispatcher(Runnable::run, new SandboxSlots(1));
+        List<QuestionSubmit> few = List.of(submit(1L), submit(2L));
+        when(questionSubmitService.listWaiting(JudgeTaskDispatcher.QUEUE_SNAPSHOT_LIMIT)).thenReturn(few);
+
+        dispatcher.refreshQueueStatus();
+
+        verify(queueStatus).refresh(few, 2);
+        verify(questionSubmitService, never()).countWaiting();
+
+        List<QuestionSubmit> full = new ArrayList<>();
+        for (long id = 1; id <= JudgeTaskDispatcher.QUEUE_SNAPSHOT_LIMIT; id++) {
+            full.add(submit(id));
+        }
+        when(questionSubmitService.listWaiting(JudgeTaskDispatcher.QUEUE_SNAPSHOT_LIMIT)).thenReturn(full);
+        when(questionSubmitService.countWaiting()).thenReturn(5000L);
+
+        dispatcher.refreshQueueStatus();
+
+        verify(queueStatus).refresh(full, 5000L);
+    }
+
+    @Test
+    void aFailedSnapshotIsJustSkipped() {
+        JudgeTaskDispatcher dispatcher = dispatcher(Runnable::run, new SandboxSlots(1));
+        when(questionSubmitService.listWaiting(anyInt())).thenThrow(new IllegalStateException("db down"));
+
+        dispatcher.refreshQueueStatus();
+
+        verify(queueStatus, never()).refresh(any(), anyLong());
     }
 
     @Test
@@ -373,6 +423,7 @@ class JudgeTaskDispatcherTest {
         ReflectionTestUtils.setField(dispatcher, "judgeExecutor",
                 executor instanceof ManualExecutor manual ? manual : new DirectExecutor(executor));
         ReflectionTestUtils.setField(dispatcher, "slots", slots);
+        ReflectionTestUtils.setField(dispatcher, "queueStatus", queueStatus);
         ReflectionTestUtils.setField(dispatcher, "pollIntervalMillis", 1000L);
         ReflectionTestUtils.setField(dispatcher, "staleRunningMinutes", 10);
         ReflectionTestUtils.setField(dispatcher, "maxAttempts", 3);

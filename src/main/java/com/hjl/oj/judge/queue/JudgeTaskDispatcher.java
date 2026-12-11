@@ -22,6 +22,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionalEventListener;
 
 import java.util.Date;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -43,6 +44,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   （{@link SandboxFailedEvent}）；出事之前就派出去的判题判成了，不算沙箱恢复（见 failureCount）。</li>
  *   <li><b>判题卡死</b>：{@link #recoverStaleRunningSubmissions()} 把 RUNNING 太久的提交（进程中断遗留，
  *   或者判它会把后端弄挂）重新排队；派满次数的判系统错误，不再无限重判。</li>
+ *   <li><b>进度</b>：每轮派完把还在排队的提交记成快照（{@link JudgeQueueStatus}，排队状态接口用它算人数），
+ *   领取成功时告诉提交人开始判了。</li>
  * </ul>
  * 多实例部署时依靠领取的原子条件更新防重复判题。
  */
@@ -65,6 +68,11 @@ public class JudgeTaskDispatcher {
      */
     private static final int CLAIM_TRIES = 5;
 
+    /**
+     * 排队快照最多记多少条：再多的只算总数，位置由页面轮询兜底
+     */
+    static final int QUEUE_SNAPSHOT_LIMIT = 2000;
+
     @Resource
     private QuestionSubmitService questionSubmitService;
 
@@ -76,6 +84,9 @@ public class JudgeTaskDispatcher {
 
     @Resource
     private SandboxSlots slots;
+
+    @Resource
+    private JudgeQueueStatus queueStatus;
 
     /**
      * 兜底轮询的间隔
@@ -179,6 +190,7 @@ public class JudgeTaskDispatcher {
         while (running) {
             try {
                 dispatchWaitingTasks();
+                refreshQueueStatus();
                 long untilResume = pausedUntil - System.currentTimeMillis();
                 awaitWake(untilResume > 0 ? untilResume : pollIntervalMillis);
             } catch (InterruptedException e) {
@@ -219,18 +231,20 @@ public class JudgeTaskDispatcher {
             return;
         }
         while (canDispatch() && slots.tryAcquire()) {
-            Long questionSubmitId;
+            QuestionSubmit claimed;
             try {
-                questionSubmitId = claimNext();
+                claimed = claimNext();
             } catch (RuntimeException e) {
                 slots.releaseUnused();
                 log.error("领取待判题提交失败", e);
                 return;
             }
-            if (questionSubmitId == null) {
+            if (claimed == null) {
                 slots.releaseUnused();
                 return;
             }
+            long questionSubmitId = claimed.getId();
+            queueStatus.started(claimed);
             inFlight.incrementAndGet();
             long failuresAtDispatch = failureCount();
             try {
@@ -279,17 +293,30 @@ public class JudgeTaskDispatcher {
         pausedUntil = Math.max(pausedUntil, until);
     }
 
-    private Long claimNext() {
+    private QuestionSubmit claimNext() {
         for (int i = 0; i < CLAIM_TRIES; i++) {
             QuestionSubmit next = questionSubmitService.getNextWaitingSubmission();
             if (next == null) {
                 return null;
             }
             if (questionSubmitService.claimWaitingSubmission(next.getId())) {
-                return next.getId();
+                return next;
             }
         }
         return null;
+    }
+
+    /**
+     * 把还在排队的提交记成快照（排队状态接口用），位置变了的推给提交人。出错只记日志，下一轮再来
+     */
+    void refreshQueueStatus() {
+        try {
+            List<QuestionSubmit> waiting = questionSubmitService.listWaiting(QUEUE_SNAPSHOT_LIMIT);
+            long total = waiting.size() < QUEUE_SNAPSHOT_LIMIT ? waiting.size() : questionSubmitService.countWaiting();
+            queueStatus.refresh(waiting, total);
+        } catch (RuntimeException e) {
+            log.warn("记排队快照失败：{}", e.getMessage());
+        }
     }
 
     private void runJudge(long questionSubmitId, long failuresAtDispatch) {
