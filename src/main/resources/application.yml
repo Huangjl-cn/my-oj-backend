@@ -167,6 +167,8 @@ chat:
   report-pause-reporters: 3
   # 管理员「禁止私信」禁几天
   mute-days: 7
+  # 聊天里的图片发出后保留几天，过了就看不到、随后被清理（被举报还没处理的留到处理完）
+  image-retention-days: 30
 # 账号安全（account/ 包，规则见 AGENTS.md「账号」，前端对接见 docs/frontend/account.md）。计数都在内存里，只适用于单实例
 account:
   # 验证码几分钟内有效、最多试几次、同一邮箱隔多少秒才能再发

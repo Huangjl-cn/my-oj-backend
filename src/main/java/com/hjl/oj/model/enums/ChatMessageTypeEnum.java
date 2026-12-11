@@ -20,7 +20,11 @@ public enum ChatMessageTypeEnum {
     /**
      * OJ 表情（AC、orz……），content 是表情的标识，见 ChatStickers
      */
-    STICKER("sticker");
+    STICKER("sticker"),
+    /**
+     * 图片，content 是地址和宽高（JSON），见 ChatImages
+     */
+    IMAGE("image");
 
     private final String value;
 

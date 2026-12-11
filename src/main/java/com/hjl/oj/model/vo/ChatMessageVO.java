@@ -27,10 +27,10 @@ public class ChatMessageVO implements Serializable {
     @Schema(description = "谁发的")
     private Long senderId;
 
-    @Schema(description = "text 文字 / system 系统提示 / card 卡片 / sticker OJ 表情（content 是表情的标识）")
+    @Schema(description = "text 文字 / system 系统提示 / card 卡片 / sticker OJ 表情（content 是表情的标识）/ image 图片（看 image）")
     private String type;
 
-    @Schema(description = "正文；卡片消息是附言（可以为空）；撤回后为空")
+    @Schema(description = "正文；卡片消息是附言（可以为空）；图片消息为空；撤回后为空")
     private String content;
 
     @Schema(description = "卡片类型（卡片消息才有）：question / solution / submission / note / list / stats")
@@ -41,6 +41,9 @@ public class ChatMessageVO implements Serializable {
 
     @Schema(description = "卡片内容；撤回后为空")
     private ChatCardVO card;
+
+    @Schema(description = "图片（图片消息才有）；撤回后为空")
+    private ChatImageVO image;
 
     @Schema(description = "已撤回")
     private Boolean recalled;

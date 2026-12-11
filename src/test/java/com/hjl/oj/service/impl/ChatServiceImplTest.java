@@ -1,6 +1,7 @@
 package com.hjl.oj.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.hjl.oj.chat.ChatImages;
 import com.hjl.oj.chat.ChatProperties;
 import com.hjl.oj.chat.ChatRateLimiter;
 import com.hjl.oj.chat.ChatRestrictions;
@@ -19,6 +20,7 @@ import com.hjl.oj.model.entity.ChatMember;
 import com.hjl.oj.model.entity.ChatMessage;
 import com.hjl.oj.model.entity.ChatReaction;
 import com.hjl.oj.model.entity.Friendship;
+import com.hjl.oj.model.entity.Image;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.ChatCardTypeEnum;
 import com.hjl.oj.model.vo.ChatMessageVO;
@@ -67,6 +69,8 @@ class ChatServiceImplTest {
 
     private static final long CONVERSATION = 10L;
 
+    private static final String IMAGE_URL = "/img/check/chat/2026/12/0123456789abcdef0123456789abcdef.webp";
+
     private final ChatConversationMapper conversationMapper = mock(ChatConversationMapper.class);
 
     private final ChatMemberMapper memberMapper = mock(ChatMemberMapper.class);
@@ -90,6 +94,8 @@ class ChatServiceImplTest {
     private final ChatRestrictions restrictions = mock(ChatRestrictions.class);
 
     private final NotificationService notificationService = mock(NotificationService.class);
+
+    private final ChatImages chatImages = mock(ChatImages.class);
 
     private final ChatProperties properties = new ChatProperties();
 
@@ -122,6 +128,7 @@ class ChatServiceImplTest {
         ReflectionTestUtils.setField(service, "reactionMapper", reactionMapper);
         ReflectionTestUtils.setField(service, "chatRestrictions", restrictions);
         ReflectionTestUtils.setField(service, "notificationService", notificationService);
+        ReflectionTestUtils.setField(service, "chatImages", chatImages);
 
         mine = member(100L, CONVERSATION, ME, PEER);
         theirs = member(200L, CONVERSATION, PEER, ME);
@@ -568,6 +575,113 @@ class ChatServiceImplTest {
 
     // endregion
 
+    // region 图片
+
+    @Test
+    void anImageCannotBeTheFirstMessageToAStranger() {
+        when(chatImages.requireOwnImage(IMAGE_URL, ME)).thenReturn(chatImage());
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.sendMessage(imageRequest(IMAGE_URL), me));
+
+        assertEquals("第一条消息只能是文字", error.getMessage());
+        verify(chatImages, never()).attach(anyLong(), anyLong());
+    }
+
+    @Test
+    void imagesCanBeSentOnceWeAreTalking() {
+        mine.setHasSent(1);
+        theirs.setHasSent(1);
+        when(chatImages.requireOwnImage(IMAGE_URL, ME)).thenReturn(chatImage());
+
+        ChatMessageVO sent = service.sendMessage(imageRequest(IMAGE_URL), me);
+
+        assertEquals("image", sent.getType());
+        assertNull(sent.getContent());
+        assertEquals(IMAGE_URL, sent.getImage().getUrl());
+        assertEquals(1600, sent.getImage().getWidth());
+        assertEquals(900, sent.getImage().getHeight());
+        assertFalse(sent.getImage().getExpired());
+        verify(chatImages).attach(20L, 500L);
+        verify(realtimeHub).publish(eq(List.of(ME, PEER)), eq(RealtimeEvents.MESSAGE), any());
+    }
+
+    @Test
+    void onlyMyOwnChatImagesCanBeSent() {
+        mine.setHasSent(1);
+        theirs.setHasSent(1);
+        when(chatImages.requireOwnImage(IMAGE_URL, ME))
+                .thenThrow(new BusinessException(ErrorCode.PARAMS_ERROR, "图片无效"));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> service.sendMessage(imageRequest(IMAGE_URL), me));
+
+        assertEquals("图片无效", error.getMessage());
+        verify(messageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    @Test
+    void anImageAndAStickerAtOnceAreRefused() {
+        ChatSendRequest both = imageRequest(IMAGE_URL);
+        both.setSticker("ac");
+
+        assertThrows(BusinessException.class, () -> service.sendMessage(both, me));
+        verify(messageMapper, never()).insert(any(ChatMessage.class));
+    }
+
+    @Test
+    void recallingOrRemovingAnImageStopsUsingIt() {
+        when(messageMapper.selectById(400L)).thenReturn(imageMessage(400L, ME, new Date()));
+        assertTrue(service.recallMessage(400L, me));
+        verify(chatImages).detach(400L);
+
+        when(messageMapper.selectById(401L)).thenReturn(imageMessage(401L, PEER, new Date()));
+        when(conversationMapper.selectById(CONVERSATION)).thenReturn(conversation(CONVERSATION, 401L));
+        assertTrue(service.removeMessage(401L));
+        verify(chatImages).detach(401L);
+    }
+
+    @Test
+    void recallingTextHasNoImageToDrop() {
+        when(messageMapper.selectById(400L)).thenReturn(message(400L, ME, "发错了"));
+
+        service.recallMessage(400L, me);
+
+        verify(chatImages, never()).detach(anyLong());
+    }
+
+    @Test
+    void expiredImagesComeWithoutAnAddress() {
+        Date longAgo = new Date(System.currentTimeMillis() - 31L * 24 * 3600 * 1000);
+        ChatMessage old = imageMessage(400L, PEER, longAgo);
+        ChatMessage fresh = imageMessage(401L, PEER, new Date());
+        when(messageMapper.selectList(any())).thenReturn(new ArrayList<>(List.of(fresh, old)));
+        when(chatImages.isExpired(longAgo)).thenReturn(true);
+
+        List<ChatMessageVO> list = service.listMessages(CONVERSATION, null, null, null, me);
+
+        assertEquals(List.of(400L, 401L), list.stream().map(ChatMessageVO::getId).toList());
+        assertTrue(list.get(0).getImage().getExpired());
+        assertNull(list.get(0).getImage().getUrl());
+        assertEquals(1600, list.get(0).getImage().getWidth());
+        assertFalse(list.get(1).getImage().getExpired());
+        assertEquals(IMAGE_URL, list.get(1).getImage().getUrl());
+    }
+
+    @Test
+    void recalledImagesShowNothing() {
+        ChatMessage recalled = imageMessage(400L, ME, new Date());
+        recalled.setRecalled(1);
+        recalled.setContent("");
+
+        ChatMessageVO vo = ChatServiceImpl.toMessageVO(recalled);
+
+        assertNull(vo.getImage());
+        assertNull(vo.getContent());
+    }
+
+    // endregion
+
     // region 撤回、已读
 
     @Test
@@ -788,6 +902,31 @@ class ChatServiceImplTest {
         request.setConversationId(CONVERSATION);
         request.setContent(content);
         return request;
+    }
+
+    private static ChatSendRequest imageRequest(String url) {
+        ChatSendRequest request = new ChatSendRequest();
+        request.setConversationId(CONVERSATION);
+        request.setImage(url);
+        return request;
+    }
+
+    private static Image chatImage() {
+        Image image = new Image();
+        image.setId(20L);
+        image.setUserId(ME);
+        image.setPurpose("chat");
+        image.setObjectKey(IMAGE_URL.substring(5));
+        image.setWidth(1600);
+        image.setHeight(900);
+        return image;
+    }
+
+    private static ChatMessage imageMessage(long id, long senderId, Date sentTime) {
+        ChatMessage message = message(id, senderId, ChatImages.content(chatImage()));
+        message.setType("image");
+        message.setCreateTime(sentTime);
+        return message;
     }
 
     private static ChatSendRequest sticker(String key) {

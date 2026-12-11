@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.hjl.oj.chat.ChatCards;
 import com.hjl.oj.chat.ChatEmoji;
+import com.hjl.oj.chat.ChatImages;
 import com.hjl.oj.chat.ChatProperties;
 import com.hjl.oj.chat.ChatRateLimiter;
 import com.hjl.oj.chat.ChatRestrictions;
@@ -25,11 +26,13 @@ import com.hjl.oj.model.entity.ChatMember;
 import com.hjl.oj.model.entity.ChatMessage;
 import com.hjl.oj.model.entity.ChatReaction;
 import com.hjl.oj.model.entity.Friendship;
+import com.hjl.oj.model.entity.Image;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.ChatCardTypeEnum;
 import com.hjl.oj.model.enums.ChatMessageTypeEnum;
 import com.hjl.oj.model.enums.MessagePermissionEnum;
 import com.hjl.oj.model.vo.ChatCardVO;
+import com.hjl.oj.model.vo.ChatImageVO;
 import com.hjl.oj.model.vo.ChatMessageVO;
 import com.hjl.oj.model.vo.ChatReactionVO;
 import com.hjl.oj.model.vo.ChatUnreadVO;
@@ -121,6 +124,9 @@ public class ChatServiceImpl implements ChatService {
 
     @Resource
     private NotificationService notificationService;
+
+    @Resource
+    private ChatImages chatImages;
 
     // region 会话
 
@@ -231,10 +237,12 @@ public class ChatServiceImpl implements ChatService {
     public ChatMessageVO sendMessage(ChatSendRequest request, User loginUser) {
         ThrowUtils.throwIf(request == null || request.getConversationId() == null, ErrorCode.PARAMS_ERROR);
         String sticker = StringUtils.trimToNull(request.getSticker());
+        String imageUrl = StringUtils.trimToNull(request.getImage());
         String content = request.getContent();
+        ThrowUtils.throwIf(sticker != null && imageUrl != null, ErrorCode.PARAMS_ERROR);
         if (sticker != null) {
             ThrowUtils.throwIf(!ChatStickers.isValid(sticker), ErrorCode.PARAMS_ERROR, "没有这个表情");
-        } else {
+        } else if (imageUrl == null) {
             ThrowUtils.throwIf(content == null || content.isBlank(), ErrorCode.PARAMS_ERROR, "消息不能为空");
             checkLength(content);
         }
@@ -249,16 +257,26 @@ public class ChatServiceImpl implements ChatService {
         }
 
         ChatMember mine = requireMember(request.getConversationId(), me);
-        ChatMessage message = sticker != null
-                ? newMessage(mine.getConversationId(), me, ChatMessageTypeEnum.STICKER, sticker)
-                : newMessage(mine.getConversationId(), me, ChatMessageTypeEnum.TEXT, sensitiveWordFilter.mask(content));
+        Image image = imageUrl == null ? null : chatImages.requireOwnImage(imageUrl, me);
+        ChatMessage message;
+        if (sticker != null) {
+            message = newMessage(mine.getConversationId(), me, ChatMessageTypeEnum.STICKER, sticker);
+        } else if (image != null) {
+            message = newMessage(mine.getConversationId(), me, ChatMessageTypeEnum.IMAGE, ChatImages.content(image));
+        } else {
+            message = newMessage(mine.getConversationId(), me, ChatMessageTypeEnum.TEXT,
+                    sensitiveWordFilter.mask(content));
+        }
         message.setClientId(clientId);
-        // 表情和公开卡片一个规则：要聊起来或者是回复，第一条只能是文字
+        // 表情、图片和公开卡片一个规则：要聊起来或者是回复，第一条只能是文字
         ChatMessage stored = deliver(loginUser, mine, userService.getById(mine.getPeerId()), message,
-                sticker != null ? Boolean.FALSE : null);
+                sticker != null || image != null ? Boolean.FALSE : null);
         if (stored != message) {
             // 同一条同时重试了两次，另一次已经存好、推过了
             return toMessageVO(stored);
+        }
+        if (image != null) {
+            chatImages.attach(image.getId(), message.getId());
         }
         ChatMessageVO vo = toMessageVO(message);
         realtimeHub.publish(List.of(me, mine.getPeerId()), RealtimeEvents.MESSAGE, vo);
@@ -418,6 +436,7 @@ public class ChatServiceImpl implements ChatService {
                 .set("recalled", 1)
                 .set("content", ""));
         reactionMapper.delete(new QueryWrapper<ChatReaction>().eq("messageId", messageId));
+        detachImage(message);
         ChatMember mine = memberOf(message.getConversationId(), me);
         if (card && mine != null) {
             revokeIfLastCard(message, mine.getPeerId());
@@ -442,6 +461,7 @@ public class ChatServiceImpl implements ChatService {
                 .set("content", "")
                 .set("cardData", null));
         reactionMapper.delete(new QueryWrapper<ChatReaction>().eq("messageId", messageId));
+        detachImage(message);
         ChatMember sender = memberOf(message.getConversationId(), message.getSenderId());
         if (ChatMessageTypeEnum.CARD.getValue().equals(message.getType()) && sender != null) {
             revokeIfLastCard(message, sender.getPeerId());
@@ -452,6 +472,15 @@ public class ChatServiceImpl implements ChatService {
         realtimeHub.publish(targets, RealtimeEvents.RECALL,
                 Map.of("conversationId", message.getConversationId(), "messageId", messageId, "removed", true));
         return true;
+    }
+
+    /**
+     * 图片消息撤回、删掉后不再用那张图
+     */
+    private void detachImage(ChatMessage message) {
+        if (ChatMessageTypeEnum.IMAGE.getValue().equals(message.getType())) {
+            chatImages.detach(message.getId());
+        }
     }
 
     @Override
@@ -737,6 +766,11 @@ public class ChatServiceImpl implements ChatService {
         vo.setRemoved(flag(message.getRemoved()));
         vo.setContent(recalled ? null : message.getContent());
         vo.setReactions(new ArrayList<>());
+        if (ChatMessageTypeEnum.IMAGE.getValue().equals(message.getType())) {
+            // 图片在 image 里，content 不给（是存地址的 JSON）；过期了没有由 withCards 按看的时候算
+            vo.setContent(null);
+            vo.setImage(recalled ? null : ChatImages.parse(message.getContent()));
+        }
         if (!recalled && ChatMessageTypeEnum.CARD.getValue().equals(message.getType())) {
             // 只用快照；要按看的人算时用 withCards
             vo.setCardType(message.getCardType());
@@ -749,7 +783,7 @@ public class ChatServiceImpl implements ChatService {
     }
 
     /**
-     * 消息转 VO，卡片按看的人算（没有卡片时不查库），带上回应（一次查完）
+     * 消息转 VO，卡片按看的人算（没有卡片时不查库），带上回应（一次查完）；过期的图片不给地址
      */
     private List<ChatMessageVO> withCards(List<ChatMessage> rows, User viewer) {
         Map<Long, ChatCardVO> cards = chatCardService.resolve(rows, viewer);
@@ -766,6 +800,11 @@ public class ChatServiceImpl implements ChatService {
             List<ChatReactionVO> list = reactions.get(row.getId());
             if (list != null) {
                 vo.setReactions(list);
+            }
+            ChatImageVO image = vo.getImage();
+            if (image != null && chatImages.isExpired(row.getCreateTime())) {
+                image.setUrl(null);
+                image.setExpired(true);
             }
             return vo;
         }).toList();

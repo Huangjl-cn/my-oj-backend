@@ -27,7 +27,12 @@ public enum ImagePurposeEnum {
     /**
      * 题目反馈的截图，只有反馈的人和管理员能看
      */
-    FEEDBACK("feedback");
+    FEEDBACK("feedback"),
+
+    /**
+     * 聊天里发的图，会话里的两个人能看，发出 30 天后过期（见 ChatImages）；不算进图片空间
+     */
+    CHAT("chat");
 
     private final String value;
 

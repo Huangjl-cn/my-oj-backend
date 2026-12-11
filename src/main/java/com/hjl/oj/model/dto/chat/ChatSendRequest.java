@@ -27,6 +27,9 @@ public class ChatSendRequest implements Serializable {
     @Schema(description = "OJ 表情的标识（ChatStickers）；有值时发表情，content 不用填")
     private String sticker;
 
+    @Schema(description = "图片地址（自己用 purpose=chat 传的）；有值时发图片，content 不用填")
+    private String image;
+
     @Schema(description = "页面生成的 id（最长 64）：发送重试时不重复保存")
     private String clientId;
 }
