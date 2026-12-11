@@ -50,10 +50,9 @@ server:
       timeout: 86400 # 会话 24 小时过期
       cookie:
         max-age: 86400 # cookie 24 小时过期
-  # 响应压缩
+  # 响应压缩交给 nginx（前端仓库 nginx.conf 的 gzip）：只有 2 核，不在业务线程里压
   compression:
-    enabled: true
-    min-response-size: 1024
+    enabled: false
 mybatis-plus:
   configuration:
     log-impl: '' # 生产关闭 SQL 日志（性能 + 不泄漏查询数据）

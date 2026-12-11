@@ -18,6 +18,11 @@ public interface CompanionConversationService extends IService<CompanionConversa
     CompanionConversation getActive(CompanionSession session);
 
     /**
+     * 只读：会话的当前对话，还没有时返回 null（不建，不查记忆列）
+     */
+    CompanionConversation findActive(CompanionSession session);
+
+    /**
      * 取用户自己的对话（不查记忆列），不存在或不属于该用户时抛 NOT_FOUND
      */
     CompanionConversation requireOwned(long userId, long conversationId);

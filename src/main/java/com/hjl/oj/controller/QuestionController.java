@@ -20,6 +20,8 @@ import com.hjl.oj.model.dto.questionsubmit.QuestionSubmitArchiveQueryRequest;
 import com.hjl.oj.model.dto.questionsubmit.QuestionSubmitGroupQueryRequest;
 import com.hjl.oj.model.dto.questionsubmit.QuestionSubmitQueryRequest;
 import com.hjl.oj.model.entity.Question;
+import com.hjl.oj.model.vo.QuestionSubmitVO;
+import com.hjl.oj.model.enums.QuestionSubmitStatusEnum;
 import com.hjl.oj.model.entity.QuestionSubmit;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.enums.ImagePurposeEnum;
@@ -559,7 +561,20 @@ public class QuestionController {
         if (questionSubmit == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND_ERROR);
         }
-        return ResultUtils.success(questionSubmitService.getQuestionSubmitVO(questionSubmit, loginUser));
+        QuestionSubmitVO vo = questionSubmitService.getQuestionSubmitVO(questionSubmit, loginUser);
+        Integer status = questionSubmit.getStatus();
+        if (status != null && !QuestionSubmitStatusEnum.WAITING.getValue().equals(status)
+                && !QuestionSubmitStatusEnum.RUNNING.getValue().equals(status)) {
+            // 判完了带上题目最新的提交数和通过数（和状态在同一个事务里更新），按主键只取这两列
+            Question question = questionService.getOne(new QueryWrapper<Question>()
+                    .select("id", "submitNum", "acceptedNum")
+                    .eq("id", questionSubmit.getQuestionId()));
+            if (question != null) {
+                vo.setQuestionSubmitNum(question.getSubmitNum());
+                vo.setQuestionAcceptedNum(question.getAcceptedNum());
+            }
+        }
+        return ResultUtils.success(vo);
     }
 
     /**

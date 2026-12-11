@@ -16,9 +16,14 @@ public class RealtimeProperties {
     private int heartbeatSeconds = 25;
 
     /**
-     * 一条连接最长保持多少分钟，到时后端结束它，浏览器自己重连
+     * 一条连接大约保持多少分钟，到时后端结束它，浏览器自己重连（带着收到的最后一个事件 id，没漏事件就不用重新拉数据）
      */
     private int connectionTimeoutMinutes = 30;
+
+    /**
+     * 连接时长在 connectionTimeoutMinutes 上下随机浮动几分钟：同一时间连上的页面（比如发版后）不会到时一起重连
+     */
+    private int connectionTimeoutJitterMinutes = 5;
 
     /**
      * 每人最多同时几条连接（每个标签页一条），多出来的关掉最早的

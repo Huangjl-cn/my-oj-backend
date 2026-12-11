@@ -17,11 +17,11 @@
 GET /api/realtime/stream          # EventSource，带会话 Cookie
 ```
 
-每个标签页一条连接。事件（`event:` 名，`data:` 是 JSON）：
+每个标签页一条连接。事件（`event:` 名，`data:` 是 JSON，`id:` 是「启动标识-序号」）：
 
 | 事件 | data | 页面要做的 |
 |---|---|---|
-| `ready` | `ok` | 刚连上（含断线重连后）：重新拉未读和会话，补上漏掉的消息 |
+| `ready` | `{resumed}` | 刚连上（含断线重连后）。`resumed` 为 `true`：上一条连接之后的事件一个都没漏，什么都不用拉；为 `false`（第一次连、后端重启过、断线时有事件）：重新拉未读和会话，补上漏掉的消息（旧后端发 `ok`，当作 `false`） |
 | `denied` | 错误码，如 `40100` | 没登录或被封号：关掉 EventSource，不再重连 |
 | `message` | `ChatMessageVO` | 新消息（发给双方；发的人的其他标签页也会收到，按 `id` / `clientId` 去重） |
 | `recall` | `{conversationId, messageId, removed}` | 那条消息变成「撤回了一条消息」；`removed` 为 `true` 是管理员因举报删的，显示「一条消息因违规被删除」 |
@@ -34,8 +34,9 @@ GET /api/realtime/stream          # EventSource，带会话 Cookie
 | `notification-state` | `{unread, done}` | 我在别的标签页读了通知、标为完成或移回列表：照着改 |
 | `judge` | `QuestionSubmitQueueStatusVO`（`submissionId`、`status`、`aheadCount`、`queueLength`） | 我的提交判题进度变了：开始判（1）、判完（2 / 3）、排队的位置变了（0）。正在等的是这个提交就更新排队文字；判完了取一次结果。只是提醒：页面照样慢慢轮询 `queue/status` 兜底 |
 
-- 推送只是提醒：数据先写库，推丢了不丢数据。连上就有 `ready`，以它为准重新拉一遍。
-- 后端每 25 秒发一行心跳注释，一条连接最长 30 分钟，到时浏览器自己重连。每人最多 5 条连接，多了关掉最早的。
+- 推送只是提醒：数据先写库，推丢了不丢数据。连上就有 `ready`，`resumed` 不为 `true` 时以它为准重新拉一遍。
+- **漏没漏**：每个事件（含 `ready`）的 `id` 是「启动标识-序号」，序号每人一个、从后端这次启动算起，同一条连接上按顺序发。重连时带上收到的最后一个 `id`：浏览器自己重连时自动带 `Last-Event-ID` 头；页面新建 EventSource 时用参数 `GET /api/realtime/stream?lastEventId=`。启动标识没变、序号对得上，`ready` 就是 `resumed: true`。
+- 后端每 25 秒发一行心跳注释，一条连接 25～35 分钟（随机，同时连上的页面不会一起到时），到时浏览器自己重连；`ready` 里的 `retry` 是 2～5 秒之间的随机数（浏览器断线后隔这么久重连）。每人最多 5 条连接，多了关掉最早的。
 - 线上 nginx 的 `/api/realtime/` 不缓冲、读超时 1 小时。连接记在后端内存里，只适用于单实例部署。
 
 ## 会话
@@ -102,6 +103,8 @@ GET  /api/chat/unread
 ```
 
 数字 = `messages + friendRequests + notifications`（`messages` 不含免打扰和陌生人消息）；为 0 但 `quiet` 时只亮小圆点。`mutedUntil`（被禁止私信到什么时候）、`paused`（被多人举报、还没处理完）用来锁输入框。
+
+不要每来一条消息就调一次：页面在本地加减（收到 `message` 加一、读了减掉），只在 `ready`（没 `resumed`）、会话变了（`conversation`、`friend`、撤回）时重新拉。后端只数最后一条在我读到的位置之后的会话，按每个会话自己的范围数。
 
 ## 表情
 

@@ -15,6 +15,7 @@ import com.hjl.oj.mapper.ChatReactionMapper;
 import com.hjl.oj.model.dto.chat.ChatConversationUpdateRequest;
 import com.hjl.oj.model.dto.chat.ChatSendRequest;
 import com.hjl.oj.model.dto.chat.ConversationUnreadRow;
+import com.hjl.oj.model.dto.chat.UnreadRange;
 import com.hjl.oj.model.entity.ChatConversation;
 import com.hjl.oj.model.entity.ChatMember;
 import com.hjl.oj.model.entity.ChatMessage;
@@ -40,6 +41,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -790,8 +792,8 @@ class ChatServiceImplTest {
             Map<String, Object> eqs = WrapperConditions.eqs(call.getArgument(0));
             return eqs.containsKey("hidden") ? List.of(friendChat, mutedChat, strangerChat) : List.of(strangerSide);
         });
-        when(conversationMapper.selectByIds(anyCollection())).thenReturn(List.of(
-                conversation(11L, null), conversation(12L, null), conversation(13L, null)));
+        when(conversationMapper.selectList(any())).thenReturn(List.of(
+                conversation(11L, 900L), conversation(12L, 901L), conversation(13L, 902L)));
         when(userService.listByIds(anyCollection())).thenReturn(List.of(user(3L), user(4L), user(5L)));
         Map<Long, Friendship> friends = new HashMap<>();
         friends.put(3L, new Friendship());
@@ -809,6 +811,49 @@ class ChatServiceImplTest {
         assertEquals(1, unread.getStrangers());
         assertEquals(2, unread.getFriendRequests());
         assertEquals(4, unread.getNotifications());
+    }
+
+    @Test
+    void unreadCountsOnlyConversationsWithSomethingAfterWhereIRead() {
+        ChatMember read = member(101L, 11L, ME, 3L);
+        read.setLastReadId(900L);
+        ChatMember cleared = member(102L, 12L, ME, 4L);
+        cleared.setLastReadId(100L);
+        cleared.setClearedId(901L);
+        ChatMember fresh = member(103L, 13L, ME, 5L);
+        fresh.setLastReadId(700L);
+        fresh.setClearedId(800L);
+        fresh.setHasSent(1);
+        ChatMember empty = member(104L, 14L, ME, 6L);
+        when(memberMapper.selectList(any())).thenReturn(List.of(read, cleared, fresh, empty));
+        when(conversationMapper.selectList(any())).thenReturn(List.of(
+                conversation(11L, 900L), conversation(12L, 901L), conversation(13L, 950L), conversation(14L, null)));
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Collection<UnreadRange>> ranges = ArgumentCaptor.forClass(Collection.class);
+        when(messageMapper.selectUnreadCounts(eq(ME), ranges.capture())).thenReturn(List.of(unread(13L, 2)));
+
+        ChatUnreadVO unread = service.getUnread(me);
+
+        // 只数最后一条在我读到、删除到的位置之后的会话，从两个位置里靠后的那个往后数
+        assertEquals(List.of(new UnreadRange(13L, 800L)), List.copyOf(ranges.getValue()));
+        assertEquals(2, unread.getMessages());
+        assertFalse(unread.getQuiet());
+        // 我在这个会话里发过消息，不可能是陌生人的请求，不用查对方
+        verify(userService, never()).listByIds(anyCollection());
+    }
+
+    @Test
+    void unreadDoesNotCountWhenNothingIsNew() {
+        ChatMember read = member(101L, 11L, ME, 3L);
+        read.setLastReadId(900L);
+        when(memberMapper.selectList(any())).thenReturn(List.of(read));
+        when(conversationMapper.selectList(any())).thenReturn(List.of(conversation(11L, 900L)));
+
+        ChatUnreadVO unread = service.getUnread(me);
+
+        assertEquals(0, unread.getMessages());
+        verify(messageMapper, never()).selectUnreadCounts(anyLong(), anyCollection());
+        verify(conversationMapper, never()).selectByIds(anyCollection());
     }
 
     @Test

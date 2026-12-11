@@ -21,6 +21,7 @@ import com.hjl.oj.mapper.ChatReactionMapper;
 import com.hjl.oj.model.dto.chat.ChatConversationUpdateRequest;
 import com.hjl.oj.model.dto.chat.ChatSendRequest;
 import com.hjl.oj.model.dto.chat.ConversationUnreadRow;
+import com.hjl.oj.model.dto.chat.UnreadRange;
 import com.hjl.oj.model.entity.ChatConversation;
 import com.hjl.oj.model.entity.ChatMember;
 import com.hjl.oj.model.entity.ChatMessage;
@@ -65,6 +66,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 public class ChatServiceImpl implements ChatService {
@@ -617,18 +619,29 @@ public class ChatServiceImpl implements ChatService {
         int messages = 0;
         int strangers = 0;
         boolean quiet = false;
-        for (ConversationVO conversation : buildConversations(me, visibleMembers(me))) {
-            int unread = conversation.getUnread() == null ? 0 : conversation.getUnread();
-            if (unread == 0) {
-                continue;
-            }
-            if (ChatRules.State.REQUEST.getValue().equals(conversation.getState())) {
-                strangers++;
-                quiet = true;
-            } else if (Boolean.TRUE.equals(conversation.getMuted())) {
-                quiet = true;
-            } else {
-                messages += unread;
+        // 侧栏每条消息都可能来问一次：不拼整个会话列表，只看有未读的会话
+        List<ChatMember> mine = memberMapper.selectList(new QueryWrapper<ChatMember>()
+                .select("id", "conversationId", "peerId", "lastReadId", "clearedId", "muted", "hasSent")
+                .eq("userId", me).eq("hidden", 0));
+        if (!mine.isEmpty()) {
+            Map<Long, ChatConversation> conversations = byId(conversationMapper.selectList(
+                    new QueryWrapper<ChatConversation>().select("id", "lastMessageId")
+                            .in("id", mine.stream().map(ChatMember::getConversationId).distinct().toList())),
+                    ChatConversation::getId);
+            Map<Long, Long> unread = unreadCounts(me, mine, conversations);
+            List<ChatMember> withUnread = mine.stream()
+                    .filter(member -> unread.getOrDefault(member.getConversationId(), 0L) > 0)
+                    .toList();
+            Set<Long> requests = strangerRequests(me, withUnread);
+            for (ChatMember member : withUnread) {
+                if (requests.contains(member.getConversationId())) {
+                    strangers++;
+                    quiet = true;
+                } else if (flag(member.getMuted())) {
+                    quiet = true;
+                } else {
+                    messages += unread.get(member.getConversationId()).intValue();
+                }
             }
         }
         ChatUnreadVO vo = new ChatUnreadVO();
@@ -703,10 +716,7 @@ public class ChatServiceImpl implements ChatService {
                 .map(ChatConversation::getLastMessageId).filter(Objects::nonNull).toList();
         Map<Long, ChatMessage> lastMessages = lastIds.isEmpty() ? new HashMap<>()
                 : byId(messageMapper.selectByIds(lastIds), ChatMessage::getId);
-        Map<Long, Long> unread = new HashMap<>();
-        for (ConversationUnreadRow row : messageMapper.selectUnreadCounts(me, conversationIds)) {
-            unread.put(row.getConversationId(), row.getUnread() == null ? 0 : row.getUnread());
-        }
+        Map<Long, Long> unread = unreadCounts(me, mine, conversations);
 
         List<ConversationVO> result = new ArrayList<>();
         for (ChatMember member : mine) {
@@ -743,6 +753,63 @@ public class ChatServiceImpl implements ChatService {
             result.add(vo);
         }
         return result;
+    }
+
+    /**
+     * 有未读的会话和条数。先用会话的最后一条挑出可能有未读的（最后一条在我读到、删除到的位置之后），
+     * 一般没几个，再按每个会话自己的范围数（selectUnreadCounts）；一个都没有就不查
+     */
+    private Map<Long, Long> unreadCounts(long me, List<ChatMember> mine, Map<Long, ChatConversation> conversations) {
+        List<UnreadRange> ranges = new ArrayList<>();
+        for (ChatMember member : mine) {
+            ChatConversation conversation = conversations.get(member.getConversationId());
+            Long lastId = conversation == null ? null : conversation.getLastMessageId();
+            long after = Math.max(nz(member.getLastReadId()), nz(member.getClearedId()));
+            if (lastId != null && lastId > after) {
+                ranges.add(new UnreadRange(member.getConversationId(), after));
+            }
+        }
+        Map<Long, Long> unread = new HashMap<>();
+        if (ranges.isEmpty()) {
+            return unread;
+        }
+        for (ConversationUnreadRow row : messageMapper.selectUnreadCounts(me, ranges)) {
+            unread.put(row.getConversationId(), row.getUnread() == null ? 0 : row.getUnread());
+        }
+        return unread;
+    }
+
+    /**
+     * 这些会话里哪些是陌生人发来、我还没回的（状态 request，侧栏放进「陌生人消息」）。
+     * 只有我没发过的才可能是，所以一般不用查；规则同 ChatRules.state
+     */
+    private Set<Long> strangerRequests(long me, List<ChatMember> members) {
+        List<ChatMember> silent = members.stream().filter(member -> !flag(member.getHasSent())).toList();
+        Set<Long> requests = new HashSet<>();
+        if (silent.isEmpty()) {
+            return requests;
+        }
+        Set<Long> peerIds = new HashSet<>(silent.stream().map(ChatMember::getPeerId).toList());
+        Set<Long> present = userService.listByIds(peerIds).stream().map(User::getId).collect(Collectors.toSet());
+        Map<Long, Friendship> friendships = relationService.friendships(me, peerIds);
+        Set<Long> blocked = relationService.blockedAmong(me, peerIds);
+        Set<Long> peerSent = memberMapper.selectList(new QueryWrapper<ChatMember>()
+                        .select("conversationId", "hasSent")
+                        .in("conversationId", silent.stream().map(ChatMember::getConversationId).toList())
+                        .ne("userId", me))
+                .stream()
+                .filter(member -> flag(member.getHasSent()))
+                .map(ChatMember::getConversationId)
+                .collect(Collectors.toSet());
+        for (ChatMember member : silent) {
+            long peerId = member.getPeerId();
+            ChatRules.State state = ChatRules.state(!present.contains(peerId), blocked.contains(peerId),
+                    friendships.containsKey(peerId), false, peerSent.contains(member.getConversationId()));
+            if (state == ChatRules.State.REQUEST) {
+                requests.add(member.getConversationId());
+            }
+        }
+        return requests;
     }
 
     static ChatUserVO toUserVO(User user) {

@@ -68,7 +68,8 @@ public class CompanionSessionServiceImpl extends ServiceImpl<CompanionSessionMap
                 .set("activeConversationId", conversationId));
     }
 
-    private CompanionSession find(long userId, long questionId) {
+    @Override
+    public CompanionSession find(long userId, long questionId) {
         return this.getOne(new QueryWrapper<CompanionSession>()
                 .eq("userId", userId)
                 .eq("questionId", questionId));

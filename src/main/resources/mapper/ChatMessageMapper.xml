@@ -4,16 +4,15 @@
         "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.hjl.oj.mapper.ChatMessageMapper">
 
+    <!-- 每个会话一个范围：WHERE 里是常量的 conversationId 和 id 下界，MySQL 按 idx_conversation_id 逐段只读未读的行。
+         以前写成 JOIN chat_member 再 m.id > GREATEST(lastReadId, clearedId)，下界不是常量，会把会话的全部历史消息读一遍 -->
     <select id="selectUnreadCounts" resultType="com.hjl.oj.model.dto.chat.ConversationUnreadRow">
-        SELECT m.conversationId, COUNT(*) AS unread
-        FROM chat_message m
-        JOIN chat_member cm ON cm.conversationId = m.conversationId AND cm.userId = #{userId}
-        WHERE m.conversationId IN
-        <foreach collection="conversationIds" item="conversationId" open="(" separator="," close=")">#{conversationId}</foreach>
-          AND m.id &gt; GREATEST(cm.lastReadId, cm.clearedId)
-          AND m.senderId &lt;&gt; #{userId}
-          AND m.recalled = 0
-        GROUP BY m.conversationId
+        SELECT conversationId, COUNT(*) AS unread
+        FROM chat_message
+        WHERE (<foreach collection="ranges" item="range" separator=" OR ">(conversationId = #{range.conversationId} AND id &gt; #{range.afterId})</foreach>)
+          AND senderId &lt;&gt; #{userId}
+          AND recalled = 0
+        GROUP BY conversationId
     </select>
 
 </mapper>

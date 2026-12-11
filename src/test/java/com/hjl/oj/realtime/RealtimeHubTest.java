@@ -51,6 +51,88 @@ class RealtimeHubTest {
     }
 
     @Test
+    void everyEventCarriesTheBootAndASequencePerUser() {
+        hub.connect(1);
+        hub.connect(2);
+        hub.publish(List.of(1L), RealtimeEvents.MESSAGE, Map.of());
+        hub.publish(List.of(1L, 2L), RealtimeEvents.READ, Map.of());
+        String boot = hub.bootId();
+        assertTrue(created.get(0).text().contains("id:" + boot + "-0\nevent:ready"));
+        assertTrue(created.get(0).text().contains("id:" + boot + "-1\nevent:message"));
+        assertTrue(created.get(0).text().contains("id:" + boot + "-2\nevent:read"));
+        assertTrue(created.get(1).text().contains("id:" + boot + "-1\nevent:read"));
+    }
+
+    @Test
+    void reconnectingWithTheLastIdMeansNothingWasMissed() {
+        hub.connect(1);
+        hub.publish(List.of(1L), RealtimeEvents.MESSAGE, Map.of());
+        String last = hub.bootId() + "-1";
+        created.get(0).complete();
+
+        hub.connect(1, last);
+
+        assertTrue(created.get(1).text().contains("resumed=true"));
+    }
+
+    @Test
+    void anEventWhileAwayMeansTheTabMustReload() {
+        hub.connect(1);
+        String last = hub.bootId() + "-0";
+        created.get(0).complete();
+        // 没有连接时推的也算一个序号
+        hub.publish(List.of(1L), RealtimeEvents.MESSAGE, Map.of());
+
+        hub.connect(1, last);
+
+        assertTrue(created.get(1).text().contains("resumed=false"));
+    }
+
+    @Test
+    void anIdFromBeforeARestartOrNoneMeansReload() {
+        hub.connect(1, "abc-0");
+        hub.connect(2);
+        assertTrue(created.get(0).text().contains("resumed=false"));
+        assertTrue(created.get(1).text().contains("resumed=false"));
+    }
+
+    @Test
+    void readyTellsTheBrowserToRetryAfterARandomTwoToFiveSeconds() {
+        hub.connect(1);
+        String text = created.get(0).text();
+        int retry = Integer.parseInt(text.substring(text.indexOf("retry:") + 6, text.indexOf('\n', text.indexOf("retry:"))));
+        assertTrue(retry >= 2000 && retry <= 5000, text);
+    }
+
+    @Test
+    void connectionsLastAroundHalfAnHourButNotAllTheSame() {
+        RealtimeHub real = new RealtimeHub(new RealtimeProperties());
+        java.util.Set<Long> seen = new java.util.HashSet<>();
+        for (int i = 0; i < 50; i++) {
+            long timeout = real.connectionTimeoutMillis();
+            assertTrue(timeout >= 25 * 60_000L && timeout <= 35 * 60_000L, String.valueOf(timeout));
+            seen.add(timeout);
+        }
+        assertTrue(seen.size() > 1);
+    }
+
+    @Test
+    void eventsOnOneConnectionGoOutInOrderOneSenderAtATime() {
+        List<Runnable> tasks = new ArrayList<>();
+        hub.setSender(tasks::add);
+        hub.connect(1);
+        hub.publish(List.of(1L), RealtimeEvents.MESSAGE, Map.of("n", 1));
+        hub.publish(List.of(1L), RealtimeEvents.RECALL, Map.of("n", 2));
+        // 一条连接同一时间只排一个发送任务，它按顺序发完
+        assertEquals(1, tasks.size());
+        tasks.remove(0).run();
+        String text = created.get(0).text();
+        assertTrue(text.indexOf("event:ready") < text.indexOf("event:message"));
+        assertTrue(text.indexOf("event:message") < text.indexOf("event:recall"));
+        assertTrue(tasks.isEmpty());
+    }
+
+    @Test
     void tooManyTabsCloseTheOldest() {
         hub.connect(1);
         hub.connect(1);

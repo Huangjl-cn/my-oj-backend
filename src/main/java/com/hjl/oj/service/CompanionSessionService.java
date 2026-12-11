@@ -14,6 +14,11 @@ public interface CompanionSessionService extends IService<CompanionSession> {
      */
     CompanionSession getOrCreate(long userId, long questionId);
 
+    /**
+     * 只读：这个人这道题的会话，还没有时返回 null（不建）
+     */
+    CompanionSession find(long userId, long questionId);
+
     void updateHintState(long sessionId, int hintLevel, HintTrackEnum hintTrack);
 
     void updateHintTrack(long sessionId, HintTrackEnum hintTrack);
