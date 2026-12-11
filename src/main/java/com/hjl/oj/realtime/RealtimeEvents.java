@@ -61,6 +61,12 @@ public final class RealtimeEvents {
      */
     public static final String NOTIFICATION_STATE = "notification-state";
 
+    /**
+     * 我的提交判题进度变了：开始判、判完、排队的位置变了（JudgeQueueStatus），
+     * data 是 QuestionSubmitQueueStatusVO（submissionId、status、aheadCount、queueLength）
+     */
+    public static final String JUDGE = "judge";
+
     private RealtimeEvents() {
     }
 }

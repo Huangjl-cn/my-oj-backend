@@ -16,6 +16,7 @@ import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.exception.ThrowUtils;
 import com.hjl.oj.judge.SubmitResult;
 import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
+import com.hjl.oj.judge.queue.JudgeQueueStatus;
 import com.hjl.oj.judge.queue.SubmissionQueuedEvent;
 import com.hjl.oj.mapper.QuestionSubmitMapper;
 import com.hjl.oj.mapper.UserQuestionStatusMapper;
@@ -184,6 +185,9 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
     private UserQuestionStatusMapper userQuestionStatusMapper;
     @Resource
     private TransactionTemplate transactionTemplate;
+
+    @Resource
+    private JudgeQueueStatus judgeQueueStatus;
     /**
      * 每人同时最多几个提交在排队或判题：一个人连着点提交会占满队列，别人要等很久
      */
@@ -308,18 +312,35 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
                 : null;
         userQuestionStatusMapper.recordJudged(submission.getUserId(), submission.getQuestionId(), submission.getId(),
                 submission.getCreateTime(), result.isAccepted(), attempts);
+        // 告诉提交人判完了（事务提交后才推），页面再来取结果
+        judgeQueueStatus.finished(submission.getId(), submission.getUserId(), target);
         return result;
     }
 
     @Override
     public QuestionSubmit getNextWaitingSubmission() {
-        // 雪花 id 单调递增，等价于提交先后顺序；仅取 id，避免读出大字段 code
+        // 雪花 id 单调递增，等价于提交先后顺序；只取 id 和提交人（领取后推给他），不读代码
         QueryWrapper<QuestionSubmit> queryWrapper = new QueryWrapper<>();
-        queryWrapper.select("id")
+        queryWrapper.select("id", "userId")
                 .eq("status", QuestionSubmitStatusEnum.WAITING.getValue())
                 .orderByAsc("id")
                 .last("LIMIT 1");
         return this.getBaseMapper().selectOne(queryWrapper);
+    }
+
+    @Override
+    public List<QuestionSubmit> listWaiting(int limit) {
+        return this.getBaseMapper().selectList(new QueryWrapper<QuestionSubmit>()
+                .select("id", "userId")
+                .eq("status", QuestionSubmitStatusEnum.WAITING.getValue())
+                .orderByAsc("id")
+                .last("LIMIT " + Math.max(1, limit)));
+    }
+
+    @Override
+    public long countWaiting() {
+        return zeroIfNull(this.getBaseMapper().selectCount(new QueryWrapper<QuestionSubmit>()
+                .eq("status", QuestionSubmitStatusEnum.WAITING.getValue())));
     }
 
     @Override
@@ -1039,38 +1060,21 @@ public class QuestionSubmitServiceImpl extends ServiceImpl<QuestionSubmitMapper,
     }
 
     /**
-     * 获取提交的排队状态：待判题时返回前方排队人数与队列总长。
-     * 队列按 id 升序派发（见 JudgeTaskDispatcher），因此前方人数与实际派发顺序一致；
+     * 获取提交的排队状态：状态按主键只取 id 和 status；前方人数和队列总长用调度器在内存里记的排队快照算
+     * （JudgeQueueStatus），不再每次 COUNT 提交表。队列按 id 升序派发，前方人数与实际派发顺序一致；
      * 非待判题状态不在队列中，前方人数为 0。
      */
     @Override
     public QuestionSubmitQueueStatusVO getQuestionSubmitQueueStatus(long submissionId) {
-        QuestionSubmit questionSubmit = this.getById(submissionId);
+        QuestionSubmit questionSubmit = this.getBaseMapper().selectOne(new QueryWrapper<QuestionSubmit>()
+                .select("id", "status")
+                .eq("id", submissionId));
         if (questionSubmit == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND_ERROR);
         }
-        QuestionSubmitQueueStatusVO queueStatusVO = new QuestionSubmitQueueStatusVO();
-        queueStatusVO.setSubmissionId(questionSubmit.getId());
-        queueStatusVO.setStatus(questionSubmit.getStatus());
-        queueStatusVO.setQueueLength(zeroIfNull(this.getBaseMapper().selectCount(buildWaitingCountWrapper(null))));
-        if (QuestionSubmitStatusEnum.WAITING.getValue().equals(questionSubmit.getStatus())) {
-            queueStatusVO.setAheadCount(zeroIfNull(this.getBaseMapper()
-                    .selectCount(buildWaitingCountWrapper(questionSubmit.getId()))));
-        } else {
-            queueStatusVO.setAheadCount(0L);
-        }
-        return queueStatusVO;
+        return judgeQueueStatus.statusOf(questionSubmit.getId(), questionSubmit.getStatus());
     }
 
-    /**
-     * 构建待判题计数查询：指定 beforeId 时仅统计排在其之前（更早提交）的 WAITING 记录
-     */
-    private QueryWrapper<QuestionSubmit> buildWaitingCountWrapper(Long beforeId) {
-        QueryWrapper<QuestionSubmit> queryWrapper = new QueryWrapper<>();
-        queryWrapper.eq("status", QuestionSubmitStatusEnum.WAITING.getValue());
-        queryWrapper.lt(beforeId != null, "id", beforeId);
-        return queryWrapper;
-    }
 }
 
 
