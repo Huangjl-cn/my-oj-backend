@@ -10,7 +10,9 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -29,7 +31,9 @@ public class RealtimeController {
 
     @Operation(summary = "推送通道（SSE，GET）；没登录时发一个 denied 就结束")
     @GetMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter stream(HttpServletRequest request, HttpServletResponse response) {
+    public SseEmitter stream(HttpServletRequest request, HttpServletResponse response,
+                             @RequestHeader(value = "Last-Event-ID", required = false) String lastEventHeader,
+                             @RequestParam(value = "lastEventId", required = false) String lastEventParam) {
         User loginUser;
         try {
             loginUser = userService.getLoginUser(request);
@@ -39,6 +43,8 @@ public class RealtimeController {
         }
         // 告诉 nginx 别缓冲（location 里也关了）
         response.setHeader("X-Accel-Buffering", "no");
-        return realtimeHub.connect(loginUser.getId());
+        // 浏览器自己重连时带 Last-Event-ID 头；页面新建的连接（被关掉以后重连）用参数带
+        String lastEventId = lastEventHeader != null && !lastEventHeader.isBlank() ? lastEventHeader : lastEventParam;
+        return realtimeHub.connect(loginUser.getId(), lastEventId);
     }
 }

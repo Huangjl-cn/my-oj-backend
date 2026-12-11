@@ -211,8 +211,18 @@ public class CompanionServiceImpl implements CompanionService {
     @Override
     public CompanionSessionVO getSession(User loginUser, long questionId) {
         requireQuestion(questionId, loginUser);
-        CompanionSession session = companionSessionService.getOrCreate(loginUser.getId(), questionId);
-        return sessionVO(session, companionConversationService.getActive(session));
+        // 每打开一道题页面都来取一次：只读，不建会话和对话。还没有的给默认档位、没有对话（conversationId 为空），
+        // 第一次说话（页面先开一段对话）、调档、提交后反应时才建
+        CompanionSession session = companionSessionService.find(loginUser.getId(), questionId);
+        if (session == null) {
+            session = new CompanionSession();
+            session.setUserId(loginUser.getId());
+            session.setQuestionId(questionId);
+            session.setHintLevel(HintLadder.DEFAULT_LEVEL);
+            session.setHintTrack(HintTrackEnum.IDEA.getValue());
+            return sessionVO(session, null);
+        }
+        return sessionVO(session, companionConversationService.findActive(session));
     }
 
     @Override
@@ -227,9 +237,8 @@ public class CompanionServiceImpl implements CompanionService {
     @Override
     public List<CompanionConversationVO> listConversations(User loginUser, long questionId) {
         requireQuestion(questionId, loginUser);
-        CompanionSession session = companionSessionService.getOrCreate(loginUser.getId(), questionId);
-        companionConversationService.getActive(session);
-        return companionConversationService.listForQuestion(session);
+        CompanionSession session = companionSessionService.find(loginUser.getId(), questionId);
+        return session == null ? List.of() : companionConversationService.listForQuestion(session);
     }
 
     @Override
@@ -274,11 +283,15 @@ public class CompanionServiceImpl implements CompanionService {
         }
     }
 
+    /**
+     * @param conversation 当前对话；还没有对话时为 null（conversationId 为空、没有消息）
+     */
     private CompanionSessionVO sessionVO(CompanionSession session, CompanionConversation conversation) {
         long userId = session.getUserId();
         HintState state = hintState(session, aiSettingService.getHintMode(userId));
         int pageSize = aiProperties.getCompanion().getHistoryPageSize();
-        List<CompanionMessage> messages = companionMessageService.listLatest(conversation.getId(), null, pageSize + 1);
+        List<CompanionMessage> messages = conversation == null ? List.of()
+                : companionMessageService.listLatest(conversation.getId(), null, pageSize + 1);
         boolean hasMore = messages.size() > pageSize;
         if (hasMore) {
             messages = messages.subList(1, messages.size());
@@ -286,7 +299,7 @@ public class CompanionServiceImpl implements CompanionService {
 
         CompanionSessionVO vo = new CompanionSessionVO();
         vo.setQuestionId(session.getQuestionId());
-        vo.setConversationId(conversation.getId());
+        vo.setConversationId(conversation == null ? null : conversation.getId());
         vo.setHintLevel(state.unlockedLevel());
         vo.setEffectiveLevel(state.effectiveLevel());
         vo.setHintMode(state.mode().getValue());
@@ -297,7 +310,7 @@ public class CompanionServiceImpl implements CompanionService {
         vo.setCanCallModel(aiSettingService.canCallModel(userId));
         vo.setMockMode(aiProperties.getMode() == AiMode.MOCK);
         vo.setPersonaName(aiProperties.getCompanion().getPersonaName());
-        vo.setContextUsage(contextUsage(userId, conversation.getContextTokens(), false));
+        vo.setContextUsage(contextUsage(userId, conversation == null ? null : conversation.getContextTokens(), false));
         vo.setMessages(messages.stream().map(companionMessageService::toVO).toList());
         vo.setHasMoreMessages(hasMore);
         return vo;

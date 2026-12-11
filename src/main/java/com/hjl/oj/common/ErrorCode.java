@@ -24,6 +24,10 @@ public enum ErrorCode {
     CHAT_RATE_LIMITED(42910, "发得太快了，歇一会儿再发"),
     ACCOUNT_RATE_LIMITED(42920, "操作太频繁，稍后再试"),
     SUBMIT_RATE_LIMITED(42930, "提交太频繁，稍后再试"),
+    /**
+     * 后端不抛：nginx 按会话 / IP 限频时直接返回这个（HTTP 429，前端仓库 nginx.conf），写在这里免得编号撞上
+     */
+    TOO_MANY_REQUESTS(42950, "请求太频繁，稍后再试"),
     CHALLENGE_REQUIRED(42800, "请先完成验证"),
     SYSTEM_ERROR(50000, "系统内部异常"),
     OPERATION_ERROR(50001, "操作失败"),

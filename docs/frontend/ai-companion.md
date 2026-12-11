@@ -14,7 +14,7 @@ GET /api/companion/session?questionId=题目ID
 
 | 字段 | 说明 |
 |---|---|
-| `conversationId` | 当前对话。`chat` / `hint` / `solution` / `compact` 都带上它 |
+| `conversationId` | 当前对话。`chat` / `hint` / `solution` / `compact` 都带上它。**可能为空**：这个接口只读，不建会话和对话（每打开一道题都会调），第一次来的题没有对话；要说话时先 `POST /api/companion/conversation` 开一段，用返回的 `conversationId`。调档、提交后反应会自己建 |
 | `hintLevel` / `effectiveLevel` | 提示档位 0-3（3 表示看过答案）/ 实际生效档位（有问必答模式下为 3） |
 | `hintMode` | `guided` 按档位 / `direct` 有问必答 |
 | `thinkingEffort` | 思考强度 `none` / `low`（默认）/ `high` / `max`，输入框下面调，改用 `PUT /api/ai/setting` |
@@ -32,7 +32,7 @@ GET /api/companion/session?questionId=题目ID
 每道题可以有多段对话，各有各的记忆和上下文占用；提示档位按题目算，不随对话变化。
 
 ```http
-GET  /api/companion/conversations?questionId=      # 对话列表：{id, title, messageCount, active, createTime, updateTime}，最近活跃的在前
+GET  /api/companion/conversations?questionId=      # 对话列表：{id, title, messageCount, active, createTime, updateTime}，最近活跃的在前；还没有会话时是空的（不建）
 POST /api/companion/conversation         { "questionId": "..." }       # 新对话；当前对话还没有消息时沿用它
 PUT  /api/companion/conversation/active  { "conversationId": "..." }   # 切回之前的对话
 ```
@@ -96,7 +96,7 @@ POST /api/companion/react
 { "submissionId": "..." }
 ```
 
-返回 `{messageId, submissionId, mood, moodIntensity, conversationId, message, fallback}`。用户在 AI 设置里关了「提交后点评」（`submitReaction` 为 `false`）时前端不要调；调了返回 `data: null`（不调用模型、不留记录）。同一次提交重复调用返回同一条结果，可以放心重试；`conversationId` 不是前端正在展示的对话时（比如另一个标签页切过对话），不要插进当前列表。
+返回 `{messageId, submissionId, mood, moodIntensity, conversationId, message, fallback}`。用户在 AI 设置里关了「提交后点评」（`submitReaction` 为 `false`）时前端不要调；调了返回 `data: null`（不调用模型、不留记录）。同一次提交重复调用返回同一条结果，可以放心重试；`conversationId` 不是前端正在展示的对话时（比如另一个标签页切过对话），不要插进当前列表；前端还没有对话（`conversationId` 为空）时，反应建的就是当前对话，用它。
 
 建议：判题结果一到，先立刻按结果播一个小动作（零延迟），等接口返回后再换成 `mood` 对应的动画并弹出气泡。`mood` 的取值：
 

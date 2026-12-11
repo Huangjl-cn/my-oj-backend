@@ -91,6 +91,15 @@ public class QuestionSubmitVO implements Serializable {
     private String judgeResult;
 
     /**
+     * 判完后题目最新的提交数、通过数（只有 /question_submit/my/get 在判完时给）：做题页不用为这两个数再取整道题
+     */
+    @Schema(description = "判完时题目最新的提交数（只有 my/get 给，还在判时为空）")
+    private Integer questionSubmitNum;
+
+    @Schema(description = "判完时题目最新的通过数（只有 my/get 给，还在判时为空）")
+    private Integer questionAcceptedNum;
+
+    /**
      * 对象转包装类
      */
     public static QuestionSubmitVO objToVo(QuestionSubmit questionSubmit) {

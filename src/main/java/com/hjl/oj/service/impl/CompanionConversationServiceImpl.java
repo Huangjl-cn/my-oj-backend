@@ -68,6 +68,12 @@ public class CompanionConversationServiceImpl extends ServiceImpl<CompanionConve
     }
 
     @Override
+    public CompanionConversation findActive(CompanionSession session) {
+        Long activeId = session.getActiveConversationId();
+        return activeId == null ? null : findState(activeId);
+    }
+
+    @Override
     public CompanionConversation requireOwned(long userId, long conversationId) {
         CompanionConversation conversation = findState(conversationId);
         if (conversation == null || !Objects.equals(conversation.getUserId(), userId)) {

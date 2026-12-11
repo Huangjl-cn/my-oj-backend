@@ -153,6 +153,8 @@ class CompanionServiceImplTest {
         conversation.setQuestionId(QUESTION_ID);
         conversation.setContextTokens(0);
         when(conversationService.getActive(session)).thenReturn(conversation);
+        when(sessionService.find(USER_ID, QUESTION_ID)).thenReturn(session);
+        when(conversationService.findActive(session)).thenReturn(conversation);
         when(conversationService.requireOwned(USER_ID, CONVERSATION_ID)).thenReturn(conversation);
         when(conversationService.requireOwned(USER_ID, 99L))
                 .thenThrow(new BusinessException(ErrorCode.NOT_FOUND_ERROR, "对话不存在"));
@@ -180,6 +182,31 @@ class CompanionServiceImplTest {
         assertEquals(List.of("不插手", "搭把手", "手把手", "看答案"),
                 vo.getHintSteps().stream().map(HintStepVO::getTitle).toList());
         assertTrue(vo.getHintSteps().stream().noneMatch(step -> step.getCodeScope().isBlank()));
+    }
+
+    @Test
+    void openingAQuestionForTheFirstTimeCreatesNothing() {
+        when(sessionService.find(USER_ID, QUESTION_ID)).thenReturn(null);
+
+        CompanionSessionVO vo = service.getSession(user, QUESTION_ID);
+
+        assertNull(vo.getConversationId());
+        assertEquals(1, vo.getHintLevel());
+        assertTrue(vo.getMessages().isEmpty());
+        assertTrue(service.listConversations(user, QUESTION_ID).isEmpty());
+        verify(sessionService, never()).getOrCreate(anyLong(), anyLong());
+        verify(conversationService, never()).getActive(any());
+        verify(messageService, never()).listLatest(anyLong(), any(), anyInt());
+    }
+
+    @Test
+    void openingAQuestionWhoseConversationIsGoneCreatesNothingEither() {
+        when(conversationService.findActive(session)).thenReturn(null);
+
+        CompanionSessionVO vo = service.getSession(user, QUESTION_ID);
+
+        assertNull(vo.getConversationId());
+        verify(conversationService, never()).getActive(any());
     }
 
     @Test

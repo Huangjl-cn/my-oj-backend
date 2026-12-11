@@ -7,6 +7,9 @@ import com.hjl.oj.constant.CommonConstant;
 import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.model.dto.questionsubmit.QuestionSubmitQueryRequest;
 import com.hjl.oj.model.entity.QuestionSubmit;
+import com.hjl.oj.model.entity.Question;
+import com.hjl.oj.model.enums.QuestionSubmitStatusEnum;
+import com.hjl.oj.model.vo.QuestionSubmitVO;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.vo.QuestionSubmitSummaryVO;
 import com.hjl.oj.service.QuestionService;
@@ -20,6 +23,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.never;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.same;
@@ -78,6 +82,46 @@ class QuestionControllerMySubmissionTest {
 
         assertEquals(ErrorCode.NOT_FOUND_ERROR.getCode(), exception.getCode());
         verify(questionSubmitService).getByIdAndUserId(7L, LOGIN_USER_ID);
+    }
+
+    @Test
+    void aFinishedSubmissionCarriesTheQuestionsLatestCounts() {
+        User user = loginUser();
+        QuestionSubmit submission = new QuestionSubmit();
+        submission.setId(7L);
+        submission.setQuestionId(3L);
+        submission.setUserId(LOGIN_USER_ID);
+        submission.setStatus(QuestionSubmitStatusEnum.SUCCEED.getValue());
+        Question question = new Question();
+        question.setSubmitNum(12);
+        question.setAcceptedNum(5);
+        when(userService.getLoginUser(request)).thenReturn(user);
+        when(questionSubmitService.getByIdAndUserId(7L, LOGIN_USER_ID)).thenReturn(submission);
+        when(questionSubmitService.getQuestionSubmitVO(submission, user)).thenReturn(QuestionSubmitVO.objToVo(submission));
+        when(questionService.getOne(any())).thenReturn(question);
+
+        QuestionSubmitVO vo = questionController.getMyQuestionSubmitById(7L, request).getData();
+
+        assertEquals(12, vo.getQuestionSubmitNum());
+        assertEquals(5, vo.getQuestionAcceptedNum());
+    }
+
+    @Test
+    void aSubmissionStillJudgingDoesNotLookUpTheQuestion() {
+        User user = loginUser();
+        QuestionSubmit submission = new QuestionSubmit();
+        submission.setId(7L);
+        submission.setQuestionId(3L);
+        submission.setUserId(LOGIN_USER_ID);
+        submission.setStatus(QuestionSubmitStatusEnum.RUNNING.getValue());
+        when(userService.getLoginUser(request)).thenReturn(user);
+        when(questionSubmitService.getByIdAndUserId(7L, LOGIN_USER_ID)).thenReturn(submission);
+        when(questionSubmitService.getQuestionSubmitVO(submission, user)).thenReturn(QuestionSubmitVO.objToVo(submission));
+
+        QuestionSubmitVO vo = questionController.getMyQuestionSubmitById(7L, request).getData();
+
+        assertEquals(null, vo.getQuestionSubmitNum());
+        verify(questionService, never()).getOne(any());
     }
 
     private User loginUser() {
