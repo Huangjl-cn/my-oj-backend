@@ -71,6 +71,11 @@ public interface QuestionService extends IService<Question> {
     boolean isVisibleTo(Question question, User user);
 
     /**
+     * 只取 isVisibleTo 要的列（id、作者、审核状态），判断能不能看题目里的图用，不读题面、题解、标程；不存在为 null
+     */
+    Question getForVisibility(long questionId);
+
+    /**
      * 取一道这个用户能看到的题；不存在、已删除、看不到的都当作不存在（NOT_FOUND「题目不存在」）
      *
      * @param user 当前用户，没登录时为 null
@@ -112,9 +117,20 @@ public interface QuestionService extends IService<Question> {
     QueryWrapper<Question> getQueryWrapper(QuestionQueryRequest questionQueryRequest);
 
     /**
-     * 题库里用到的标签和各自的题目数，不含难度标签，用得多的在前
+     * 列表要的列：不读题面、题解、用例定义、标程（一行能有几十 KB，列表页一次 20 行）
+     */
+    String[] LIST_COLUMNS = {"id", "userId", "title", "tags", "submitNum", "acceptedNum", "reviewStatus",
+            "reviewMessage", "createTime", "updateTime"};
+
+    /**
+     * 题库里用到的标签和各自的题目数，不含难度标签，用得多的在前。存在内存里，题目增删改、审核时清掉
      */
     List<QuestionTagVO> listTagStats();
+
+    /**
+     * 题库变了（加题、改题、删题、审核）：标签统计下次重算。在事务里调用时提交后再清一次
+     */
+    void clearTagStats();
 
     /**
      * 获取题目封装

@@ -80,8 +80,10 @@ public class QuestionVO implements Serializable {
         }
         QuestionVO questionVO = new QuestionVO();
         BeanUtils.copyProperties(question, questionVO);
-        questionVO.setTags(JSONUtil.toList(question.getTags(), String.class));
-        questionVO.setJudgeConfig(JSONUtil.toBean(question.getJudgeConfig(), JudgeConfig.class));
+        // 列表只取部分列（QuestionService.LIST_COLUMNS），没取的是 null
+        questionVO.setTags(question.getTags() == null ? null : JSONUtil.toList(question.getTags(), String.class));
+        questionVO.setJudgeConfig(question.getJudgeConfig() == null ? null
+                : JSONUtil.toBean(question.getJudgeConfig(), JudgeConfig.class));
         return questionVO;
     }
 }

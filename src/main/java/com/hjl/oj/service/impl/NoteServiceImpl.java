@@ -337,6 +337,11 @@ public class NoteServiceImpl extends ServiceImpl<NoteMapper, Note> implements No
                 && relationService.isFriend(note.getUserId(), user.getId());
     }
 
+    @Override
+    public Note getForVisibility(long noteId) {
+        return this.getOne(new QueryWrapper<Note>().select("id", "userId").eq("id", noteId));
+    }
+
     private Note getOwned(long noteId, User loginUser) {
         Note note = this.getById(noteId);
         if (note == null || !Objects.equals(note.getUserId(), loginUser.getId())) {

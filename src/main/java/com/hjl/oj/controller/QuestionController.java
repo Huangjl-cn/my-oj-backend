@@ -208,6 +208,7 @@ public class QuestionController {
             throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
         }
         boolean b = questionService.removeById(id);
+        questionService.clearTagStats();
         // 删掉的题不再用任何图，没有别处用的图过几天被清理
         imageRefService.clearRefs(ImagePurposeEnum.QUESTION, id);
         return ResultUtils.success(b);
@@ -352,7 +353,8 @@ public class QuestionController {
         ThrowUtils.throwIf(size > 20, ErrorCode.PARAMS_ERROR);
         // 题库只有已通过的题
         questionQueryRequest.setReviewStatus(QuestionReviewStatusEnum.APPROVED.getValue());
-        QueryWrapper<Question> queryWrapper = questionService.getQueryWrapper(questionQueryRequest);
+        QueryWrapper<Question> queryWrapper = questionService.getQueryWrapper(questionQueryRequest)
+                .select(QuestionService.LIST_COLUMNS);
         if (Boolean.TRUE.equals(questionQueryRequest.getUnsolvedOnly())) {
             User loginUser = userService.getLoginUser(request);
             List<Long> solvedIds = questionSubmitService.listSolvedQuestionIds(loginUser.getId());
@@ -378,7 +380,7 @@ public class QuestionController {
         // 限制爬虫
         ThrowUtils.throwIf(size > 20, ErrorCode.PARAMS_ERROR);
         Page<Question> questionPage = questionService.page(new Page<>(current, size),
-                questionService.getQueryWrapper(questionQueryRequest));
+                questionService.getQueryWrapper(questionQueryRequest).select(QuestionService.LIST_COLUMNS));
         return ResultUtils.success(questionService.getQuestionVOPage(questionPage, request));
     }
 

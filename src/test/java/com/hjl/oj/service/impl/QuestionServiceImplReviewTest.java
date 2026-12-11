@@ -214,6 +214,8 @@ class QuestionServiceImplReviewTest {
         assertTrue(wrapper.getParamNameValuePairs().containsValue(REJECTED));
         assertTrue(wrapper.getParamNameValuePairs().containsValue("用例太少"));
         assertTrue(wrapper.getParamNameValuePairs().containsValue(admin.getId()));
+        // 下架、上架都改了题库：标签统计要重算
+        verify(service).clearTagStats();
     }
 
     @Test

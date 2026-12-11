@@ -154,12 +154,16 @@ public class ChatImages {
         if (viewer == null) {
             return false;
         }
-        ChatMessage message = messageMapper.selectById(messageId);
+        ChatMessage message = messageMapper.selectOne(new QueryWrapper<ChatMessage>()
+                .select("id", "conversationId", "senderId", "recalled", "createTime")
+                .eq("id", messageId));
         if (message == null || !Objects.equals(message.getSenderId(), ownerId)
                 || Objects.equals(message.getRecalled(), 1)) {
             return false;
         }
-        ChatConversation conversation = conversationMapper.selectById(message.getConversationId());
+        ChatConversation conversation = conversationMapper.selectOne(new QueryWrapper<ChatConversation>()
+                .select("id", "userLow", "userHigh")
+                .eq("id", message.getConversationId()));
         if (conversation == null) {
             return false;
         }

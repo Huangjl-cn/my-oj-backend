@@ -27,6 +27,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -272,7 +273,11 @@ class QuestionFeedbackServiceImplTest {
 
     @Test
     void ownershipIsByTheFeedbackAuthor() {
-        when(feedbackMapper.selectById(40L)).thenReturn(feedback(40L, 0));
+        // 只问有没有「这条、这个人的」反馈，不读整行
+        when(feedbackMapper.exists(any(Wrapper.class))).thenAnswer(call -> {
+            Map<String, Object> eqs = WrapperConditions.eqs(call.getArgument(0));
+            return Long.valueOf(40L).equals(eqs.get("id")) && Long.valueOf(ME).equals(eqs.get("userId"));
+        });
 
         assertTrue(service.isOwnedBy(40L, ME));
         assertFalse(service.isOwnedBy(40L, 2L));
