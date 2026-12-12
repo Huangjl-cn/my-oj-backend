@@ -1,5 +1,6 @@
 package com.hjl.oj.judge.codesandbox;
 
+import cn.hutool.crypto.digest.DigestUtil;
 import com.hjl.oj.judge.codesandbox.auth.SandboxAuthSigner;
 import com.hjl.oj.judge.codesandbox.impl.RemoteCodeSandbox;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCaseRequest;
@@ -242,5 +243,122 @@ class RemoteCodeSandboxTest {
                 .build();
         assertEquals(9 * 60_000, RemoteCodeSandbox.readTimeoutMillis(manyCases, 70_000, 10));
         assertEquals(70_000 + 200 * 22_000, RemoteCodeSandbox.readTimeoutMillis(manyCases, 70_000, 0));
+    }
+
+    private static final String RESULT = "{\"outputList\":[\"1\",\"2\"],\"message\":\"ok\",\"status\":1,"
+            + "\"judgeInfo\":{\"message\":\"Accepted\",\"memory\":1,\"time\":1}}";
+
+    private static void answer(com.sun.net.httpserver.HttpExchange exchange, int status, String body) throws java.io.IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        exchange.sendResponseHeaders(status, bytes.length);
+        exchange.getResponseBody().write(bytes);
+        exchange.close();
+    }
+
+    private static RemoteCodeSandbox sandboxAt(HttpServer server) throws Exception {
+        RemoteCodeSandbox codeSandbox = new RemoteCodeSandbox();
+        ReflectionTestUtils.setField(codeSandbox, "codesandboxUrl", "http://127.0.0.1:" + server.getAddress().getPort());
+        ReflectionTestUtils.setField(codeSandbox, "timeout", 1_000);
+        ReflectionTestUtils.setField(codeSandbox, "sandboxAuthSigner", newTestSigner());
+        return codeSandbox;
+    }
+
+    /**
+     * 两个用例都只带指纹，输入原文现取（记下取了几次）
+     */
+    private static ExecuteCodeRequest hashOnlyRequest(AtomicInteger loads) {
+        return ExecuteCodeRequest.builder()
+                .code("print(input())")
+                .language(QuestionSubmitLanguageEnum.PYTHON.getValue())
+                .cases(List.of(
+                        ExecuteCaseRequest.builder().inputHash(DigestUtil.sha256Hex("a\n"))
+                                .inputSource(() -> { loads.incrementAndGet(); return "a\n"; }).build(),
+                        ExecuteCaseRequest.builder().inputHash(DigestUtil.sha256Hex("b\n"))
+                                .inputSource(() -> { loads.incrementAndGet(); return "b\n"; }).build()))
+                .build();
+    }
+
+    @Test
+    void hashOnlyCasesGoToV2AndOnlyTheMissingInputsAreSent() throws Exception {
+        List<String> bodies = new java.util.concurrent.CopyOnWriteArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v2/executeCode", exchange -> {
+            bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            if (bodies.size() == 1) {
+                answer(exchange, 409, "{\"missing\":[\"" + DigestUtil.sha256Hex("b\n") + "\"]}");
+            } else {
+                answer(exchange, 200, RESULT);
+            }
+        });
+        server.start();
+        try {
+            AtomicInteger loads = new AtomicInteger();
+
+            ExecuteCodeResponse response = sandboxAt(server).executeCode(hashOnlyRequest(loads));
+
+            assertEquals(List.of("1", "2"), response.getOutputList());
+            assertEquals(2, bodies.size());
+            // 第一次只有指纹
+            assertFalse(bodies.get(0).contains("\"input\""));
+            // 第二次只补沙箱缺的那个，指纹按原文重算；a 没取过原文
+            assertTrue(bodies.get(1).contains("\"input\":\"b\\n\",\"inputHash\":\"" + DigestUtil.sha256Hex("b\n") + "\""));
+            assertFalse(bodies.get(1).contains("a\\n"));
+            assertEquals(1, loads.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void anOldSandboxWithoutV2GetsEveryInputOverV1AndIsNotAskedAgainForAWhile() throws Exception {
+        AtomicInteger v2Calls = new AtomicInteger();
+        List<String> v1Bodies = new java.util.concurrent.CopyOnWriteArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v2/executeCode", exchange -> {
+            v2Calls.incrementAndGet();
+            answer(exchange, 404, "{\"status\":404,\"error\":\"Not Found\"}");
+        });
+        server.createContext("/executeCode", exchange -> {
+            v1Bodies.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            answer(exchange, 200, RESULT);
+        });
+        server.start();
+        try {
+            RemoteCodeSandbox codeSandbox = sandboxAt(server);
+
+            codeSandbox.executeCode(hashOnlyRequest(new AtomicInteger()));
+            codeSandbox.executeCode(hashOnlyRequest(new AtomicInteger()));
+
+            assertEquals(1, v2Calls.get());
+            assertEquals(2, v1Bodies.size());
+            for (String body : v1Bodies) {
+                // 旧沙箱拿到全部原文，不会拿空输入跑
+                assertTrue(body.contains("\"cases\":[{\"input\":\"a\\n\"},{\"input\":\"b\\n\"}]"), body);
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void casesThatAlreadyCarryTheirInputStillUseV1() throws Exception {
+        AtomicInteger v1Calls = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/executeCode", exchange -> {
+            v1Calls.incrementAndGet();
+            exchange.getRequestBody().readAllBytes();
+            answer(exchange, 200, RESULT);
+        });
+        server.start();
+        try {
+            sandboxAt(server).executeCode(ExecuteCodeRequest.builder()
+                    .code("print(input())")
+                    .language(QuestionSubmitLanguageEnum.PYTHON.getValue())
+                    .cases(List.of(ExecuteCaseRequest.builder().input("1\n").build()))
+                    .build());
+            assertEquals(1, v1Calls.get());
+        } finally {
+            server.stop(0);
+        }
     }
 }

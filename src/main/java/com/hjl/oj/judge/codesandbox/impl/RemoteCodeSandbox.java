@@ -1,5 +1,6 @@
 package com.hjl.oj.judge.codesandbox.impl;
 
+import cn.hutool.crypto.digest.DigestUtil;
 import cn.hutool.http.HttpResponse;
 import cn.hutool.http.HttpUtil;
 import cn.hutool.json.JSONUtil;
@@ -9,15 +10,20 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hjl.oj.judge.codesandbox.CodeSandbox;
 import com.hjl.oj.judge.codesandbox.SandboxUnavailableException;
 import com.hjl.oj.judge.codesandbox.auth.SandboxAuthSigner;
+import com.hjl.oj.judge.codesandbox.model.ExecuteCaseRequest;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCodeRequest;
 import com.hjl.oj.judge.codesandbox.model.ExecuteCodeResponse;
 import com.hjl.oj.model.enums.ExecuteStatusEnum;
 import jakarta.annotation.Resource;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 远程代码沙箱（实际调用接口的沙箱）
@@ -26,14 +32,28 @@ import java.util.Map;
  * 每个请求携带 key-id / timestamp / nonce / 签名四个请求头，
  * 沙箱侧验签、校验时间窗并拒绝重复 nonce（协议细节见 docs/sandbox-auth/README.md）。
  *
+ * <p>用例输入只带指纹（{@link ExecuteCaseRequest#getInputHash()}）时走沙箱的 v2 接口：沙箱缓存着输入的直接跑；
+ * 回 409 说缺哪几个，就带上那几个的原文（现取，指纹按原文重算）再发一次；回 404 是还不认 v2 的旧沙箱，
+ * 带上全部原文走 v1，之后 {@link #V2_RETRY_MILLIS} 内都直接走 v1。绝不会让沙箱拿空输入跑。
+ *
  * <p>只有 HTTP 200、而且是执行结果（status 为执行成功、编译错误或运行错误）才返回；
  * 其他情况（连不上、超时、401、5xx、响应读不懂、沙箱报系统错误）都抛 {@link SandboxUnavailableException}，
  * 由判题把提交退回排队，不当成判题结果。
  */
+@Slf4j
 @Component
 public class RemoteCodeSandbox implements CodeSandbox {
 
     private static final String EXECUTE_CODE_PATH = "/executeCode";
+
+    private static final String EXECUTE_CODE_V2_PATH = "/v2/executeCode";
+
+    /**
+     * 沙箱不认 v2 接口（旧版本，回 404）以后，这么久之内都直接走 v1；过了再试（沙箱可能升级了）
+     */
+    static final long V2_RETRY_MILLIS = 10 * 60_000L;
+
+    private volatile long v2UnsupportedUntil;
 
     /**
      * 探活接口（不需要鉴权，沙箱进程起来了就返回 200）和它的超时：沙箱和后端在同一台机器上，2 秒还没回就当作连不上
@@ -75,7 +95,77 @@ public class RemoteCodeSandbox implements CodeSandbox {
 
     @Override
     public ExecuteCodeResponse executeCode(ExecuteCodeRequest executeCodeRequest) {
-        String url = codesandboxUrl + EXECUTE_CODE_PATH;
+        boolean hashOnly = executeCodeRequest.getCases() != null && executeCodeRequest.getCases().stream()
+                .anyMatch(executeCase -> executeCase.getInput() == null && executeCase.getInputHash() != null);
+        if (!hashOnly) {
+            return parseResponse(post(EXECUTE_CODE_PATH, executeCodeRequest));
+        }
+        if (System.currentTimeMillis() < v2UnsupportedUntil) {
+            return parseResponse(post(EXECUTE_CODE_PATH, withInputs(executeCodeRequest, null, false)));
+        }
+        Reply reply = post(EXECUTE_CODE_V2_PATH, executeCodeRequest);
+        if (reply.status() == 404) {
+            v2UnsupportedUntil = System.currentTimeMillis() + V2_RETRY_MILLIS;
+            log.info("沙箱还不认 v2 接口，{} 分钟内判题都带上输入原文", V2_RETRY_MILLIS / 60_000);
+            return parseResponse(post(EXECUTE_CODE_PATH, withInputs(executeCodeRequest, null, false)));
+        }
+        if (reply.status() == 409) {
+            Set<String> missing = missingInputs(reply.body());
+            log.info("沙箱没缓存 {} 个用例的输入，带上原文重发", missing.size());
+            reply = post(EXECUTE_CODE_V2_PATH, withInputs(executeCodeRequest, missing, true));
+            if (reply.status() == 409) {
+                // 补发的这会儿又有别的被挤出缓存了：全部带上原文
+                reply = post(EXECUTE_CODE_V2_PATH, withInputs(executeCodeRequest, null, true));
+            }
+        }
+        return parseResponse(reply);
+    }
+
+    /**
+     * 只带指纹的用例换成带原文：missing 为 null 时全部换，否则只换这些指纹的。
+     *
+     * @param keepHash 带上指纹（按原文重算，v2 接口据此缓存）；走 v1 时不带
+     */
+    static ExecuteCodeRequest withInputs(ExecuteCodeRequest request, Set<String> missing, boolean keepHash) {
+        List<ExecuteCaseRequest> cases = request.getCases().stream()
+                .map(executeCase -> {
+                    boolean refill = executeCase.getInput() == null && executeCase.getInputHash() != null
+                            && (missing == null || missing.contains(executeCase.getInputHash()));
+                    if (!refill) {
+                        return keepHash ? executeCase
+                                : ExecuteCaseRequest.builder().input(executeCase.inputText()).build();
+                    }
+                    String input = executeCase.inputText();
+                    return ExecuteCaseRequest.builder()
+                            .input(input)
+                            .inputHash(keepHash ? DigestUtil.sha256Hex(input) : null)
+                            .build();
+                })
+                .toList();
+        return ExecuteCodeRequest.builder()
+                .code(request.getCode())
+                .language(request.getLanguage())
+                .cases(cases)
+                .timeLimit(request.getTimeLimit())
+                .memoryLimit(request.getMemoryLimit())
+                .build();
+    }
+
+    /**
+     * 409 的响应体：{"missing": ["指纹", ...]}
+     */
+    static Set<String> missingInputs(String body) {
+        try {
+            return new HashSet<>(JSONUtil.parseObj(body).getJSONArray("missing").toList(String.class));
+        } catch (Exception e) {
+            throw new SandboxUnavailableException("沙箱说缺用例输入，但响应读不懂：" + StringUtils.abbreviate(body, 200), e);
+        }
+    }
+
+    private record Reply(int status, String body) {
+    }
+
+    private Reply post(String path, ExecuteCodeRequest executeCodeRequest) {
         byte[] json;
         try {
             json = REQUEST_MAPPER.writeValueAsBytes(executeCodeRequest);
@@ -83,23 +173,22 @@ public class RemoteCodeSandbox implements CodeSandbox {
             throw new IllegalStateException("判题请求写不成 JSON", e);
         }
         Map<String, String> authHeaders = sandboxAuthSigner.buildAuthHeaders(json);
-
-        String responseStr;
-        int status;
         // 使用 try-with-resources 确保 HTTP 连接资源被正确关闭
-        try (HttpResponse response = HttpUtil.createPost(url)
+        try (HttpResponse response = HttpUtil.createPost(codesandboxUrl + path)
                 .addHeaders(authHeaders)
                 .contentType("application/json;charset=UTF-8")
                 .body(json)
                 .setConnectionTimeout(timeout)
                 .setReadTimeout(readTimeoutMillis(executeCodeRequest, timeout, staleRunningMinutes))
                 .execute()) {
-            status = response.getStatus();
-            responseStr = response.body();
+            return new Reply(response.getStatus(), response.body());
         } catch (Exception e) {
             throw new SandboxUnavailableException("沙箱连不上或超时：" + e.getMessage(), e);
         }
-        return parseResponse(status, responseStr);
+    }
+
+    private static ExecuteCodeResponse parseResponse(Reply reply) {
+        return parseResponse(reply.status(), reply.body());
     }
 
     @Override
