@@ -10,7 +10,7 @@ import com.hjl.oj.model.enums.HintModeEnum;
 import com.hjl.oj.model.vo.AiSettingVO;
 
 /**
- * 用户 AI 设置：API Key（加密存储）、模型、提示模式、思考强度、提交后点评
+ * 用户 AI 设置：API Key（加密存储）、模型、提示模式、思考强度、提交后点评、自动压缩
  */
 public interface AiSettingService extends IService<UserAiSetting> {
 
@@ -49,7 +49,14 @@ public interface AiSettingService extends IService<UserAiSetting> {
     boolean isSubmitReactionEnabled(long userId);
 
     /**
-     * 用户所选模型的上下文窗口（token 数）
+     * 用户所选模型的上下文窗口和自动压缩开关（一次查询）
      */
-    int getContextWindow(long userId);
+    ContextSetting getContextSetting(long userId);
+
+    /**
+     * @param contextWindow 用户所选模型的上下文窗口（token 数）
+     * @param autoCompact   自动压缩开着没有（没存过设置时是开的）
+     */
+    record ContextSetting(int contextWindow, boolean autoCompact) {
+    }
 }

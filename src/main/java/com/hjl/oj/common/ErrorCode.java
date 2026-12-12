@@ -21,6 +21,7 @@ public enum ErrorCode {
     AI_BALANCE_INSUFFICIENT(40022, "AI 账户余额不足，请充值后再试"),
     AI_BUSY(42900, "上一条消息还在处理中，请稍候"),
     AI_RATE_LIMITED(42901, "AI 服务请求太频繁，请稍后再试"),
+    AI_OVERLOADED(42902, "鸭鸭这会儿忙不过来，稍后再试"),
     CHAT_RATE_LIMITED(42910, "发得太快了，歇一会儿再发"),
     ACCOUNT_RATE_LIMITED(42920, "操作太频繁，稍后再试"),
     SUBMIT_RATE_LIMITED(42930, "提交太频繁，稍后再试"),

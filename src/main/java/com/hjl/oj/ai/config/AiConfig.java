@@ -1,6 +1,7 @@
 package com.hjl.oj.ai.config;
 
 import com.hjl.oj.ai.call.AiCallGuard;
+import com.hjl.oj.ai.call.AiSyncCallLimiter;
 import com.hjl.oj.ai.key.ApiKeyCipher;
 import com.hjl.oj.ai.key.ApiKeyVerifier;
 import com.hjl.oj.ai.key.DeepSeekApiKeyVerifier;
@@ -60,6 +61,11 @@ public class AiConfig {
         return new AiCallGuard();
     }
 
+    @Bean
+    public AiSyncCallLimiter aiSyncCallLimiter() {
+        return new AiSyncCallLimiter(properties.getSyncCallLimit());
+    }
+
     static void validate(AiProperties properties) {
         if (properties.getMode() == null) {
             throw new IllegalStateException("缺少 ai.mode（mock 或 live）");
@@ -86,6 +92,12 @@ public class AiConfig {
         if (companion.getKeepRecentRounds() < 1 || companion.getHistoryPageSize() < 1
                 || companion.getRecentSubmissionCount() < 1) {
             throw new IllegalStateException("ai.companion 的轮数、条数配置必须大于 0");
+        }
+        if (companion.getCompactTokens() < 1) {
+            throw new IllegalStateException("ai.companion.compact-tokens 必须大于 0");
+        }
+        if (properties.getSyncCallLimit() < 1) {
+            throw new IllegalStateException("ai.sync-call-limit 必须大于 0");
         }
     }
 }

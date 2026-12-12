@@ -2,7 +2,9 @@ package com.hjl.oj.companion.assistant;
 
 import com.hjl.oj.ai.key.AiCredential;
 import com.hjl.oj.ai.model.mock.MockChatModelProvider;
+import com.hjl.oj.companion.memory.ConversationMemoryId;
 import com.hjl.oj.companion.memory.MysqlChatMemoryStore;
+import com.hjl.oj.companion.memory.TurnMemory;
 import com.hjl.oj.companion.mock.CompanionMockReplies;
 import com.hjl.oj.companion.note.NoteEditSession;
 import com.hjl.oj.companion.note.NoteProposal;
@@ -47,6 +49,8 @@ class CompanionAssistantWiringTest {
     private static final String SYSTEM_WITH_BRACES = "系统提示，题目里有 {{1,2},{3,4}}";
 
     private static final String USER_WITH_BRACES = "【用户说】\nvector<vector<int>> m = {{1,2}};";
+
+    private static final ConversationMemoryId MEMORY_ID = new ConversationMemoryId(5L);
 
     private final AiCredential credential = new AiCredential(null, "deepseek-flash");
 
@@ -134,6 +138,68 @@ class CompanionAssistantWiringTest {
         assertTrue(((AiMessage) messages.get(2)).hasToolExecutionRequests());
         assertInstanceOf(ToolExecutionResultMessage.class, messages.get(3));
         assertInstanceOf(AiMessage.class, messages.get(4));
+    }
+
+    @Test
+    void aTurnWithToolsReadsAndWritesTheStoreOnce() throws Exception {
+        // 以前：记忆直接接在库上，每加一条都整份读、整份写
+        CountingStore direct = new CountingStore();
+        ChatMemory perMessage = MessageWindowChatMemory.builder().id(MEMORY_ID).maxMessages(1000)
+                .chatMemoryStore(direct).alwaysKeepSystemMessageFirst(true).build();
+        chatWithNoteTool(perMessage);
+        // 每加一条（系统、用户、发起工具调用、工具结果、回答）读一次写一次，发请求前再各读一次
+        assertEquals(7, direct.reads);
+        assertEquals(5, direct.writes);
+
+        // 现在：这一轮读一次，结束时写一次
+        CountingStore store = new CountingStore();
+        TurnMemory turn = new TurnMemory(store, MEMORY_ID);
+        chatWithNoteTool(factory.conversationMemory(turn));
+        assertEquals(1, store.reads);
+        assertEquals(0, store.writes);
+        turn.flush();
+        assertEquals(1, store.writes);
+        // 存下来的一样：系统、用户、发起工具调用、工具结果、最后的回答
+        List<ChatMessage> saved = store.getMessages(MEMORY_ID);
+        assertEquals(direct.getMessages(MEMORY_ID).size(), saved.size());
+        assertInstanceOf(SystemMessage.class, saved.get(0));
+        assertInstanceOf(ToolExecutionResultMessage.class, saved.get(3));
+    }
+
+    private void chatWithNoteTool(ChatMemory memory) throws Exception {
+        NoteEditSession notes = new NoteEditSession(user(), 7L, "两数之和", 0, "", "java", mock(NoteService.class));
+        NoteTools tools = new NoteTools(user(), 7L, mock(NoteService.class), notes, 4000);
+        CompletableFuture<String> finished = new CompletableFuture<>();
+        factory.chatAssistant(credential, memory, List.of(tools))
+                .chat(SYSTEM_WITH_BRACES, "【场景】聊天\n\n【用户说】\n把这段对话整理成一篇笔记")
+                .onPartialResponse(text -> {
+                })
+                .onCompleteResponse(response -> finished.complete(response.aiMessage().text()))
+                .onError(finished::completeExceptionally)
+                .start();
+        finished.get(10, TimeUnit.SECONDS);
+    }
+
+    /**
+     * 数一数读写了几次的记忆存储
+     */
+    private static final class CountingStore extends InMemoryChatMemoryStore {
+
+        private int reads;
+
+        private int writes;
+
+        @Override
+        public List<ChatMessage> getMessages(Object memoryId) {
+            reads++;
+            return super.getMessages(memoryId);
+        }
+
+        @Override
+        public void updateMessages(Object memoryId, List<ChatMessage> messages) {
+            writes++;
+            super.updateMessages(memoryId, messages);
+        }
     }
 
     @Test

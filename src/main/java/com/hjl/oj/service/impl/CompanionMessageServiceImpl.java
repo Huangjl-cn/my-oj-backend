@@ -8,6 +8,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hjl.oj.companion.edit.CodeEditProposal;
+import com.hjl.oj.companion.memory.UserQuestions;
 import com.hjl.oj.companion.note.NoteProposal;
 import com.hjl.oj.mapper.CompanionMessageMapper;
 import com.hjl.oj.model.dto.companion.CodeQuote;
@@ -143,19 +144,27 @@ public class CompanionMessageServiceImpl extends ServiceImpl<CompanionMessageMap
     }
 
     @Override
-    public List<String> userQuestions(long conversationId, int limit) {
-        List<String> questions = new ArrayList<>(this.list(new QueryWrapper<CompanionMessage>()
-                        .select("content")
-                        .eq("conversationId", conversationId)
-                        .eq("role", CompanionRoleEnum.USER.getValue())
-                        .eq("type", CompanionMessageTypeEnum.CHAT.getValue())
-                        .orderByDesc("id")
-                        .last("limit " + limit))
-                .stream()
-                .map(CompanionMessage::getContent)
-                .toList());
-        Collections.reverse(questions);
-        return questions;
+    public UserQuestions userQuestions(long conversationId) {
+        CompanionMessage lastCompaction = this.getOne(new QueryWrapper<CompanionMessage>()
+                .select("id")
+                .eq("conversationId", conversationId)
+                .eq("type", CompanionMessageTypeEnum.COMPACTION.getValue())
+                .orderByDesc("id")
+                .last("limit 1"));
+        long boundary = lastCompaction == null ? 0 : lastCompaction.getId();
+        // 每条最多 2000 字，一段对话问几百个也只有几百 KB；只在压缩时查
+        List<CompanionMessage> questions = this.list(new QueryWrapper<CompanionMessage>()
+                .select("id", "content")
+                .eq("conversationId", conversationId)
+                .eq("role", CompanionRoleEnum.USER.getValue())
+                .eq("type", CompanionMessageTypeEnum.CHAT.getValue())
+                .orderByAsc("id"));
+        List<String> earlier = new ArrayList<>();
+        List<String> since = new ArrayList<>();
+        for (CompanionMessage question : questions) {
+            (question.getId() < boundary ? earlier : since).add(question.getContent());
+        }
+        return new UserQuestions(earlier, since);
     }
 
     @Override

@@ -171,12 +171,19 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 - 做题记录（`QuestionSubmitService.getSolvedRecord`）只放公开的部分：按难度的通过数、近一年日历、活跃天数、连续天数、通过最多的 5 个标签、3 种语言（只有通过题数）、最近通过的 20 道（不带第几次才过）；不放错误统计、几点做题。`user.showSolved` 为 0 时别人看不到做题记录和「和我比」，自己照样看得到。
 - 「和我比」只算题库里（审核通过、没删）的题：两个人的通过集合做交集、差集，从易到难排后在内存里分页；「他过了我没过」带我的状态（做过没过）。「出的题」直接用题库接口按 `userId` 查。
 
+### 旧数据清理（`cleanup/`）
+
+- 只增不删的表每天删一次旧的（`DataCleanupJob` 4:45，`data-cleanup.cron`；在虚拟线程里跑，同一时间只跑一个）：鸭鸭的轨迹（`companion_trace_turn` 和它的 `companion_trace_step`）留 `trace-days`（90）天，通知留 `notification-days`（180）天，处理过的好友申请（通过、忽略、过期，按处理时间；一直没人处理的按申请时间）留 `friend-request-days`（90）天。提交、聊天消息、和鸭鸭的对话是业务数据，不删。
+- `DataCleaner` 按 id 从小往大一批批删（`batch-size` 500，批间停 `pause-millis`）：轨迹和通知的 id 是雪花 id，和时间同序，从最老的读起，读到没过期的就停，不用给时间建索引；好友申请的处理时间和 id 不同序、表也小，按条件查。每张表一次最多 `max-rows-per-run`（2 万）条，剩下的第二天接着删。一张表出错不影响别的表，每次结果记一行日志。
+- 轨迹的系统提示词和工具清单和上一轮相同时存空、读时沿用更早的一轮，所以删一段对话里较早的轮之前，先把它们最后存下的值补到留下的第一轮上。
+- **`data-cleanup.dry-run` 默认 true**：只数会删多少条、记日志，不真删。上线后看过日志里的数字再改成 false。
+
 ### AI 陪练（`ai/` + `companion/`）
 
 LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 API Key。前端对接见 `docs/frontend/ai-companion.md`。
 
 - **分层**：`ai/` 是通用 AI 基础设施（配置与校验、按用户 Key 创建模型、模拟模型、Key 加解密与校验、调用许可、错误翻译、用量日志），不依赖任何业务代码，以后的 AI 功能直接复用；`companion/` 是陪练的 AI 编排（AI Service 接口、分级规则、事实计算、提示词、工具、护栏、记忆、兜底话术）；接口和持久化沿用 controller / service / mapper 分层。依赖方向：controller → service → companion → ai。
-- **AI Service**（`companion/assistant/`）：聊天（流式、记忆、工具）、看答案（流式、思考模式、记忆）、提示和提交后反应（结构化输出 + 输出护栏）、记忆压缩。每次请求按用户的 Key、模型和改代码权限新建，不做单例。**系统提示词和用户消息只能通过 `@V` 变量代入**：框架会把模板当模板渲染，题目或代码里的 `{{` 直接作为模板会报错（见 `CompanionAssistantWiringTest`）。
+- **AI Service**（`companion/assistant/`）：聊天（流式、记忆、工具）、看答案（流式、思考模式、记忆）、提示和提交后反应（结构化输出 + 输出护栏）、记忆压缩。每次请求按用户的 Key、模型和改代码权限新建，不做单例；底下的 HTTP 客户端全站共用一个（`SharedHttpClientBuilder`：一个 JDK HttpClient、HTTP/1.1 连接池、连接超时 10 秒，读超时仍按每次的设置），不再每次调用新建客户端、线程和连接。**系统提示词和用户消息只能通过 `@V` 变量代入**：框架会把模板当模板渲染，题目或代码里的 `{{` 直接作为模板会报错（见 `CompanionAssistantWiringTest`）。
 - **提示档位**（`companion/hint/HintLadder`）：0 不插手 / 1 搭把手（新题默认）/ 2 手把手 / 3 看答案，用户调 0-2，看答案只能通过「看答案」进入；提示接口按当前档位出，不改档位。用户只看到每档的名字、会说到哪、能改代码到哪；每档按方向（找思路 IDEA / 找 bug BUG）各有一条给模型的规则，搭把手和手把手分第一步、第二步（按这段对话里这一档给过几条提示，由后端告诉模型这次给哪一步），方向由模型判断、存在会话里，不展示给用户。文字回答的分寸由提示词约束。有问必答模式等同看答案。
 - **思考强度**（`ai/model/ThinkingEffort`，存 `user_ai_setting.thinkingEffort`，默认 low）：聊天、提示、压缩上下文按用户选的强度开 DeepSeek 思考（`reasoning_effort`），提交后反应不思考，看答案一直思考（选了不思考时用 high），见 `CompanionAssistantFactory.thinkingFor`。开了思考的聊天带工具，DeepSeek 要求之后每次请求回传之前各轮的思考内容（否则 400），所以记忆里保留思考（`MysqlChatMemoryStore`），模型配 `sendThinking`。每条回答的思考过程存在 `companion_message.thinking`，前端直接展示。
 - **改代码权限**按内容判断、不数行数：`EditClassifier` 把一处修改分成修语法 / 批注 / 框架（签名、空实现、返回默认值、不带运算的声明、调用自己的函数、读输入、打印、原样挪动用户的代码）/ 解题逻辑（循环、分支、运算、库函数调用，拿不准的也算），`CodeEditPolicy` 按档位放行（不插手不给改代码工具，搭把手到框架，手把手可以写解题逻辑，看答案才有整体替换）。超出档位时（模型调用 `suggestLevel`、修改被拦下、提示说到了头，或者回答里说了要调档却没调用工具）由 `LevelSuggestion` 记下建议档位，随 `done` / 提示结果给前端出调档按钮。
@@ -186,8 +193,8 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 - **删除对话**（`/companion/conversation/delete`）：物理删除对话、消息、记忆和轨迹；删的是当前对话就换成最近的另一段（`activateLatest`），没有就开一段新的。占用 `AiCallGuard`，鸭鸭回答中不能删。
 - **事实由代码算，表达交给模型**（`companion/context/`）：提交后反应用到的"第几次、进步还是退步、连续同错、离上次多久"由 `SubmissionFactsBuilder` 计算；判题结果兼容 judgeInfo.message 中英文两种写法（`VerdictClassifier`）。
 - **会话与对话**：`companion_session` 每人每题一行（档位、方向、当前对话）；`companion_conversation` 是同一题下的多段对话，各有记忆和上下文占用；消息带 `conversationId`。聊天、提示、看答案、压缩上下文都按请求里的 `conversationId` 操作，并把它设为当前对话，提交后的反应记在当前对话里。打开题目时取会话（`GET /companion/session`、对话列表）只读，不建会话和对话（`find` / `findActive`），还没有的返回默认档位、`conversationId` 为空；开一段对话（页面第一次说话前）、调档、提交后反应时才建（`getOrCreate` / `getActive`）。
-- **记忆**（`companion/memory/`）：每段对话一份，存 `companion_conversation.memory`（LangChain4j 序列化格式，写入前去掉思考内容）。上下文占用达到窗口的 `ai.companion.compact-ratio`（默认 0.8）时发送前自动压缩，也可手动压缩：较早的对话整理成分节笔记、用户提问原文保留、最近 `keep-recent-rounds` 轮原样保留，超长时分段滚动压缩。提示和反应不挂记忆，提示的结果由服务层补写进记忆，反应在下一轮作为"最近的提交与你的反应"带进用户消息。
-- **调用约束**：同一用户同一时间只有一个进行中的 AI 调用（`AiCallGuard`，单实例内生效）；提交后反应在没配 Key 或调用失败时用兜底话术（只表达情绪，不给解题信息），同一次提交重复调用返回同一结果。
+- **记忆**（`companion/memory/`）：每段对话一份，存 `companion_conversation.memory`（LangChain4j 序列化格式，带思考内容：开了思考又带工具时，DeepSeek 要求之后每次请求原样回传之前的思考，见「思考强度」）。上下文占用到了压缩线（`ai.companion.compact-tokens` 6.4 万 token 和窗口的 `compact-ratio` 0.8 取先到的，`AiProperties.Companion.compactThreshold`；窗口是 100 万，只按比例几乎不会压）时发送前自动压缩，至少攒够 `keep-recent-rounds` 轮新对话才自动压（`MemoryCompactor.hasEnoughToFold`，最近几轮本身就很长时不会每轮都多调一次模型）。用户可以在 AI 设置里关掉自动压缩（`user_ai_setting.autoCompact`，`V24__auto_compact.sql`，默认开），关了只按 `compact-ratio` 压（到了窗口上限模型会直接拒绝请求），`contextUsage.compactTokens` 为空。也可手动压缩：较早的对话整理成分节笔记、最近 `keep-recent-rounds` 轮原样保留，超长时分段滚动压缩。用户的提问不交给模型整理，由 `MemoryCompactor.withUserQuestions` 附在笔记最后：上一次压缩（`compaction` 消息）以来问的全部原文（不截断、不限条数，`CompanionMessageService.userQuestions`），更早的在 2 万字以内从最近的往前附；旧笔记交给模型前先去掉这一节。提示和反应不挂记忆，提示的结果由服务层补写进记忆，反应在下一轮作为"最近的提交与你的反应"带进用户消息。**每一轮只读写一次库**：聊天、提示、看答案、压缩都经 `TurnMemory`（第一次用到时读一次，之后在内存里改，结束时 `flush` 写一次；流式出错时也写回出错前的部分）。LangChain4j 的 `MessageWindowChatMemory` 每加一条消息都要整份读写，带工具调用的一轮以前读 7 次、写 4 次。只有同一用户同一时间一个 AI 调用（`AiCallGuard`）才能这样：别的地方不写这份记忆，提交后反应只读。
+- **调用约束**：同一用户同一时间只有一个进行中的 AI 调用（`AiCallGuard`，单实例内生效）；提交后反应在没配 Key 或调用失败时用兜底话术（只表达情绪，不给解题信息），同一次提交重复调用返回同一结果，同时来两次（两个标签页）只调用一次模型，后来的等着用同一个结果（`reacting`，单实例）。**全站同步调用的上限**（`AiSyncCallLimiter`，`ai.sync-call-limit` 默认 20）：提示、提交后反应、压缩上下文在请求线程里等模型回复，满了不排队——反应用兜底话术、自动压缩这一轮先不压、提示和手动压缩回 `AI_OVERLOADED`（42902）；流式的聊天、看答案不占请求线程，不算。提交后反应不拿 `AiCallGuard`（用户聊着天交题也照样有反应），只拿这个名额。
 - **提交后点评开关**（`user_ai_setting.submitReaction`，`V20__submit_reaction.sql`，默认开）：关了以后 `react` 返回 null（不调用模型、不存消息，前端也不调，只按结果做一下本地表情）；用户主动发消息时，「最近的提交与你的反应」改成直接取上次写入记忆之后（新对话从建对话起）判完的提交，只带结果，关之前点评过的带上当时说的话（`judgedSubmissionEvents`）。
 - **上下文占用**：流式结束时 LangChain4j 给的是整轮累计用量，当前上下文取最后一次调用的输入加输出（总数减去中间各次）。
 
@@ -235,7 +242,7 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 
 - `application-dev.yml`：写全开发默认值，clone 即可运行（只要 MySQL；默认不连 Redis，加 `redis` profile 才连本机 `localhost:6379`：`mvn spring-boot:run -Dspring-boot.run.profiles=dev,redis`）。监听 127.0.0.1:8102（`SERVER_ADDRESS` 可覆盖）；MySQL `localhost:3306/oj_db`，root / oj_dev（`MYSQL_URL` / `MYSQL_USERNAME` / `MYSQL_PASSWORD` 可覆盖）；SQL 日志和 Knife4j 打开；沙箱默认 `example`，联调真实沙箱设 `CODESANDBOX_TYPE=remote` 和 `CODESANDBOX_URL`（默认 `http://localhost:8100`）。内置**开发专用**签名密钥对（key-id `sandbox-key-dev-2026`，与沙箱 dev 公钥配对；私钥已公开，生产沙箱不信任）。本机差异用环境变量或项目根目录的 `config/application-dev.yml`（已 gitignore）覆盖，不要改仓库里的文件。
 - `application-prod.yml`：生产配置的唯一来源。端口 8101，数据库 `my-oj-db:3306/oj_db`，账号 `oj_app`；Redis `my-oj-redis:6379`（密码 `REDIS_PASSWORD`）；SQL 日志和接口文档关闭，session 24 小时，HikariCP 池 10（等连接最多 5 秒）、SELECT 最多 10 秒，响应压缩开。密码、沙箱地址、签名密钥、OSS 的 AccessKey 和发信账号从环境变量读取（`MYSQL_PASSWORD`、`REDIS_PASSWORD`、`CODESANDBOX_URL`、`CODESANDBOX_AUTH_KEY_ID`、`CODESANDBOX_AUTH_PRIVATE_KEY`、`OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET`、`MAIL_USERNAME`、`MAIL_PASSWORD`），缺失时启动失败。验证码邮件走阿里云邮件推送的 SMTP（`spring.mail.*`，`account.mail.mode=smtp`）。图片存 OSS（`image.storage=oss`，Bucket `myoj-img`，北京内网地址）。
-- `src/test/resources/application-test.yml`：叠加在 dev 之上（所以也不连 Redis），关闭判题调度器（`judge.queue.enabled=false`）和图片清理（`image.cleanup.enabled=false`）。
+- `src/test/resources/application-test.yml`：叠加在 dev 之上（所以也不连 Redis），关闭判题调度器（`judge.queue.enabled=false`）、图片清理（`image.cleanup.enabled=false`）和旧数据清理（`data-cleanup.enabled=false`）。
 - AI 配置（`ai.*`，绑定到 `AiProperties`，启动时由 `AiConfig` 校验）：公共部分在 `application.yml`（DeepSeek 地址、可选模型及上下文窗口、超时、陪练参数）；dev 的 `ai.mode` 默认 `mock`（模拟模型，不需要任何 Key，`AI_MODE=live` 切到真实模型），并内置**开发专用**的 Key 加密主密钥；prod 为 `live`，主密钥从 `AI_KEY_ENCRYPTION_KEY` 读取，缺失时启动失败。用户 Key 用 AES-GCM 加密存进 `user_ai_setting`，接口只返回后 4 位。
 
 公共配置中的其他项：Redis 的命令和建连接超时都是 500ms（`spring.data.redis.timeout` / `connect-timeout`），会话 key 的前缀 `spring.session.redis.namespace: oj:session`；`codesandbox.timeout`（毫秒，HTTP 连接超时，也是读取超时里和用例数无关的部分；读取超时按用例数和时间上限加长，不超过 `stale-running-minutes` 减 1 分钟，见 `docs/sandbox-contract.md`）；`codesandbox.url` 不带 `/executeCode` 后缀；`judge.queue.*`（`enabled`、`concurrency`、`poll-interval-ms`、`stale-running-minutes`）。`codesandbox.type` 只有 `remote` 和 `example` 两个取值。
@@ -258,7 +265,7 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 - 请求模型放在 `model/dto/<功能>`；接口返回统一用 `BaseResponse` / `ResultUtils`，错误抛 `BusinessException`。
 - **请求日志不打印参数**：`LogInterceptor` 每个请求结束时记一行（方法、路径、耗时、请求体字节数、IP），页面每秒轮询的接口（`QUIET_PATHS`）只在慢或出错时记，超过 2 秒的记 warn。参数里有代码、用例（一次最多 16MB）、聊天内容，以前全文打进日志。
 - **密码字段必须加 `@ToString.Exclude`**：请求对象难免被别处的日志打出来（见 `PasswordToStringTest`）。API Key、用户代码、对话内容、用例和标程同样排除（见 `SensitiveToStringTest`）。
-- 业务异常（4xxxx）记 warn 不打堆栈，系统错误（5xxxx）记 error。
+- 业务异常（4xxxx）记 warn 不打堆栈，系统错误（5xxxx）记 error。参数类型不对（比如 id 传了空串）、少了必填参数、请求体不是 JSON 也是请求的问题：`GlobalExceptionHandler` 按 `PARAMS_ERROR` 回，记一行 warn。
 
 ## 安全与凭据
 

@@ -8,6 +8,8 @@ import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
 
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -28,15 +30,35 @@ public class DeepSeekChatModelProvider implements ChatModelProvider {
      */
     private static final String REASONING_FIELD = "reasoning_content";
 
+    /**
+     * 连 DeepSeek 的超时；整个回答的时长另由 ai.deepseek.timeout 管
+     */
+    static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
+
     private final AiProperties.DeepSeek properties;
+
+    /**
+     * 所有模型共用的 HttpClient（见 {@link SharedHttpClientBuilder}）。用 HTTP/1.1：同时进行的回答各占一条连接，
+     * 用完的连接留着给下一次，不把所有人的流挤在一条 HTTP/2 连接上
+     */
+    private final HttpClient httpClient;
 
     public DeepSeekChatModelProvider(AiProperties.DeepSeek properties) {
         this.properties = properties;
+        this.httpClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(CONNECT_TIMEOUT)
+                .build();
+    }
+
+    HttpClient httpClient() {
+        return httpClient;
     }
 
     @Override
     public ChatModel chatModel(ChatModelOptions options) {
         OpenAiChatModel.OpenAiChatModelBuilder builder = OpenAiChatModel.builder()
+                .httpClientBuilder(new SharedHttpClientBuilder(httpClient))
                 .baseUrl(properties.getBaseUrl())
                 .apiKey(options.apiKey())
                 .modelName(options.modelName())
@@ -58,6 +80,7 @@ public class DeepSeekChatModelProvider implements ChatModelProvider {
     @Override
     public StreamingChatModel streamingChatModel(ChatModelOptions options) {
         OpenAiStreamingChatModel.OpenAiStreamingChatModelBuilder builder = OpenAiStreamingChatModel.builder()
+                .httpClientBuilder(new SharedHttpClientBuilder(httpClient))
                 .baseUrl(properties.getBaseUrl())
                 .apiKey(options.apiKey())
                 .modelName(options.modelName())

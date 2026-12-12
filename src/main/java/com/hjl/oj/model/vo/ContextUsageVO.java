@@ -9,7 +9,7 @@ import java.io.Serial;
 import java.io.Serializable;
 
 /**
- * 上下文占用，前端显示成「3.2% · 32K / 1M」
+ * 上下文占用，前端显示成「3.2% · 32K / 1M」和「到 64K 自动压缩」
  */
 @Data
 @NoArgsConstructor
@@ -28,8 +28,11 @@ public class ContextUsageVO implements Serializable {
     @Schema(description = "占用比例 0-1")
     private Double ratio;
 
-    @Schema(description = "达到这个比例时自动压缩上下文")
+    @Schema(description = "达到这个比例时自动压缩上下文（= compactTokens / limitTokens）")
     private Double compactRatio;
+
+    @Schema(description = "达到这么多 token 时自动压缩上下文；用户关了自动压缩时为空（只在 compactRatio 快满时压）")
+    private Integer compactTokens;
 
     @Schema(description = "是否为估算值（刚压缩完、还没有调用过模型时）")
     private Boolean estimated;

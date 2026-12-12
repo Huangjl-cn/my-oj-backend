@@ -22,7 +22,7 @@ GET /api/companion/session?questionId=题目ID
 | `canCallModel` | 为 `false` 时没配 Key，引导用户去设置（提交后的反应仍可用，会返回兜底话术） |
 | `mockMode` | 开发环境的模拟模式，回复是固定话术 |
 | `personaName` | 陪练的名字 |
-| `contextUsage` | 当前对话的 `{usedTokens, limitTokens, ratio, compactRatio, estimated}` |
+| `contextUsage` | 当前对话的 `{usedTokens, limitTokens, ratio, compactRatio, compactTokens, estimated}`：`compactTokens` 是到多少 token 自动压缩，`compactRatio` = `compactTokens / limitTokens`；用户关了自动压缩时 `compactTokens` 为空，只在 `compactRatio`（窗口的 80%）时压 |
 | `messages` / `hasMoreMessages` | 当前对话最近的消息（按时间正序）；往前翻用 `GET /api/companion/messages?conversationId=&beforeId=最早一条的id` |
 
 消息 `type`：`chat` 聊天、`hint` 提示、`reaction` 提交后反应、`solution` 参考解法、`compaction` 压缩上下文（`content` 是压缩出的摘要，可以折叠展示）。用户选中代码提问时，消息带 `quote: {startLine, endLine, code}`。鸭鸭的回答带 `thinking`（思考过程，没开思考时为 null），聊天面板里直接展示。
@@ -96,7 +96,7 @@ POST /api/companion/react
 { "submissionId": "..." }
 ```
 
-返回 `{messageId, submissionId, mood, moodIntensity, conversationId, message, fallback}`。用户在 AI 设置里关了「提交后点评」（`submitReaction` 为 `false`）时前端不要调；调了返回 `data: null`（不调用模型、不留记录）。同一次提交重复调用返回同一条结果，可以放心重试；`conversationId` 不是前端正在展示的对话时（比如另一个标签页切过对话），不要插进当前列表；前端还没有对话（`conversationId` 为空）时，反应建的就是当前对话，用它。
+返回 `{messageId, submissionId, mood, moodIntensity, conversationId, message, fallback}`。用户在 AI 设置里关了「提交后点评」（`submitReaction` 为 `false`）时前端不要调；调了返回 `data: null`（不调用模型、不留记录）。同一次提交重复调用返回同一条结果，可以放心重试（两个标签页同时调，后来的等着用同一个结果，只调用一次模型）；全站同时等模型的太多时直接用兜底话术（`fallback` 为 true）；`conversationId` 不是前端正在展示的对话时（比如另一个标签页切过对话），不要插进当前列表；前端还没有对话（`conversationId` 为空）时，反应建的就是当前对话，用它。
 
 建议：判题结果一到，先立刻按结果播一个小动作（零延迟），等接口返回后再换成 `mood` 对应的动画并弹出气泡。`mood` 的取值：
 
@@ -246,7 +246,9 @@ POST /api/companion/note/reject  { "messageId": "...", "index": 0 }
 
 ## 七、记忆与上下文占用
 
-- 上下文占用达到 `compactRatio`（默认 80%）时，后端在下一次回答前自动压缩上下文。
+- 上下文占用到了 `compactTokens`（默认 6.4 万 token；窗口小的模型是窗口的 80%，取先到的）时，后端在下一次回答前自动压缩上下文；至少攒够 4 轮新对话才压，最近几轮本身就很长时不会每轮都压。全站同时等模型的太多时这一轮先不压，下一轮再说。
+- 用户在 AI 设置里关了自动压缩（`autoCompact: false`）时只在快满（窗口的 80%）时压：到了窗口上限模型会直接拒绝请求。
+- 压缩后的笔记（`compaction` 消息的正文）最后一节是「用户问过的问题（原文）」：上一次压缩以来用户问的全部原文附上（不截断、不限条数，保留换行）；更早的在 2 万字以内从最近的往前附，再早的只在笔记里。
 - 记忆和上下文占用按对话算，新对话从零开始。
 - 手动整理：`POST /api/companion/compact`，`{conversationId}`，返回 `{compacted, messageId, note, contextUsage}`；对话太短时 `compacted` 为 false。
 
@@ -254,15 +256,16 @@ POST /api/companion/note/reject  { "messageId": "...", "index": 0 }
 
 ```http
 GET    /api/ai/setting
-PUT    /api/ai/setting      { "apiKey": "sk-...", "model": "deepseek-flash", "hintMode": "guided", "thinkingEffort": "low", "submitReaction": true }
+PUT    /api/ai/setting      { "apiKey": "sk-...", "model": "deepseek-flash", "hintMode": "guided", "thinkingEffort": "low", "submitReaction": true, "autoCompact": true }
 DELETE /api/ai/setting/key
 ```
 
 - 字段都可以只传一部分；带 `apiKey` 时后端先校验再保存，失败返回具体原因。
-- 返回 `{provider, keyConfigured, keyHint, model, models, hintMode, thinkingEffort, submitReaction, mockMode}`，`keyHint` 形如 `****a1b2`，任何接口都不会返回完整 Key。
+- 返回 `{provider, keyConfigured, keyHint, model, models, hintMode, thinkingEffort, submitReaction, autoCompact, mockMode}`，`keyHint` 形如 `****a1b2`，任何接口都不会返回完整 Key。
 - `thinkingEffort`：聊天、提示、压缩上下文按它思考（DeepSeek 的 `reasoning_effort`）；提交后的反应不思考，看答案一直思考（选了 `none` 时用 `high`）。
 - `hintMode`：`guided` 按档位 / `direct` 有问必答（不限档位，可以直接改代码）。
 - `submitReaction`：提交后点评，默认 `true`。关了以后判完题不调 `/companion/react`（鸭鸭只按结果做一下本地的表情），对话里也没有点评；用户主动发消息（聊天、提示）时，后端把上次之后判完的提交结果（只有结果）随消息带给模型。
+- `autoCompact`：自动压缩上下文，默认 `true`（到 6.4 万 token 就压）。关了只在快满（窗口的 80%）时压，上下文长了每次回答更贵、更慢；改了以后 `contextUsage` 跟着变（见第七节）。
 
 ## 九、错误码
 
@@ -273,4 +276,5 @@ DELETE /api/ai/setting/key
 | 40022 | DeepSeek 余额不足 | 提示去 DeepSeek 充值 |
 | 42900 | 上一条还在处理 | 稍候再发 |
 | 42901 | DeepSeek 限流 | 稍后再试 |
+| 42902 | 全站同时等模型的太多（提示、手动压缩） | 稍后再试 |
 | 50020 | AI 服务调用失败（含超时） | 稍后再试 |

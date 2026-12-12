@@ -4,6 +4,7 @@ import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.hjl.oj.ai.call.AiCallGuard;
 import com.hjl.oj.ai.call.AiErrorTranslator;
+import com.hjl.oj.ai.call.AiSyncCallLimiter;
 import com.hjl.oj.ai.config.AiMode;
 import com.hjl.oj.ai.config.AiProperties;
 import com.hjl.oj.ai.key.AiCredential;
@@ -26,6 +27,8 @@ import com.hjl.oj.companion.memory.ConversationMemoryId;
 import com.hjl.oj.companion.memory.MemoryCompactor;
 import com.hjl.oj.companion.memory.MemoryTranscript;
 import com.hjl.oj.companion.memory.MysqlChatMemoryStore;
+import com.hjl.oj.companion.memory.TurnMemory;
+import com.hjl.oj.companion.memory.UserQuestions;
 import com.hjl.oj.companion.note.NoteEditSession;
 import com.hjl.oj.companion.note.NoteProposal;
 import com.hjl.oj.companion.prompt.CompanionPrompts;
@@ -104,7 +107,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.regex.Matcher;
@@ -135,8 +143,6 @@ public class CompanionServiceImpl implements CompanionService {
     static final int RECENT_EVENT_LIMIT = 5;
 
     static final int PREVIOUS_SUBMISSION_LIMIT = 20;
-
-    static final int USER_QUESTION_LIMIT = 200;
 
     static final int MAX_QUOTE_CHARS = 4000;
 
@@ -176,11 +182,18 @@ public class CompanionServiceImpl implements CompanionService {
 
     private final AiCallGuard aiCallGuard;
 
+    private final AiSyncCallLimiter syncCallLimiter;
+
     private final AiProperties aiProperties;
 
     private final NoteService noteService;
 
     private final CompanionTraceService companionTraceService;
+
+    /**
+     * 正在生成的提交后反应（按提交 id）：同一次提交同时来了两次（两个标签页）时只调用一次模型，后来的等着用同一个结果
+     */
+    private final Map<Long, CompletableFuture<CompanionReactionVO>> reacting = new ConcurrentHashMap<>();
 
     public CompanionServiceImpl(QuestionService questionService, QuestionSubmitService questionSubmitService,
                                 AiSettingService aiSettingService, CompanionSessionService companionSessionService,
@@ -188,8 +201,8 @@ public class CompanionServiceImpl implements CompanionService {
                                 CompanionMessageService companionMessageService,
                                 CompanionAssistantFactory assistantFactory, CompanionPrompts companionPrompts,
                                 MemoryCompactor memoryCompactor, MysqlChatMemoryStore chatMemoryStore,
-                                AiCallGuard aiCallGuard, AiProperties aiProperties, NoteService noteService,
-                                CompanionTraceService companionTraceService) {
+                                AiCallGuard aiCallGuard, AiSyncCallLimiter syncCallLimiter, AiProperties aiProperties,
+                                NoteService noteService, CompanionTraceService companionTraceService) {
         this.questionService = questionService;
         this.questionSubmitService = questionSubmitService;
         this.aiSettingService = aiSettingService;
@@ -201,6 +214,7 @@ public class CompanionServiceImpl implements CompanionService {
         this.memoryCompactor = memoryCompactor;
         this.chatMemoryStore = chatMemoryStore;
         this.aiCallGuard = aiCallGuard;
+        this.syncCallLimiter = syncCallLimiter;
         this.aiProperties = aiProperties;
         this.noteService = noteService;
         this.companionTraceService = companionTraceService;
@@ -338,11 +352,50 @@ public class CompanionServiceImpl implements CompanionService {
         if (!verdict.terminal()) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "还在判题中，结果出来后再调用");
         }
-        CompanionMessage existing = companionMessageService.findReaction(userId, submission.getId());
-        if (existing != null) {
-            return reactionVO(existing, false);
+        long submissionId = submission.getId();
+        CompletableFuture<CompanionReactionVO> mine = new CompletableFuture<>();
+        CompletableFuture<CompanionReactionVO> running = reacting.putIfAbsent(submissionId, mine);
+        if (running != null) {
+            return awaitReaction(running);
         }
+        try {
+            // 占住以后再查：前一次刚生成完、已经从 reacting 里拿掉的，这里能查到它存下的那条
+            CompanionMessage existing = companionMessageService.findReaction(userId, submissionId);
+            CompanionReactionVO vo = existing != null ? reactionVO(existing, false)
+                    : generateReaction(loginUser, submission, verdict);
+            mine.complete(vo);
+            return vo;
+        } catch (RuntimeException e) {
+            mine.completeExceptionally(e);
+            throw e;
+        } finally {
+            reacting.remove(submissionId, mine);
+        }
+    }
 
+    /**
+     * 等同一次提交正在生成的反应
+     */
+    private CompanionReactionVO awaitReaction(CompletableFuture<CompanionReactionVO> running) {
+        // 一次模型调用加一次护栏重答
+        long timeoutMillis = aiProperties.getDeepseek().getTimeout().toMillis() * 2 + 5000;
+        try {
+            return running.get(timeoutMillis, TimeUnit.MILLISECONDS);
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof RuntimeException cause) {
+                throw cause;
+            }
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR);
+        } catch (TimeoutException e) {
+            return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+    }
+
+    private CompanionReactionVO generateReaction(User loginUser, QuestionSubmit submission, Verdict verdict) {
+        long userId = loginUser.getId();
         long questionId = submission.getQuestionId();
         Question question = requireQuestion(questionId, loginUser);
         CompanionSession session = companionSessionService.getOrCreate(userId, questionId);
@@ -353,10 +406,16 @@ public class CompanionServiceImpl implements CompanionService {
         ReactionAnswer answer = null;
         TraceRecorder trace = null;
         RuntimeException failure = null;
-        if (aiSettingService.canCallModel(userId)) {
-            trace = companionTraceService.startTurn(userId, questionId, conversation.getId(),
-                    CompanionMessageTypeEnum.REACTION.getValue(), "提交了代码，判题结果：" + verdict.getText());
-            try {
+        // 全站同时调用模型的满了就直接用兜底话术，不排队占着请求线程
+        boolean canCallModel = aiSettingService.canCallModel(userId);
+        Optional<AiSyncCallLimiter.Permit> permit = canCallModel ? syncCallLimiter.tryAcquire() : Optional.empty();
+        if (canCallModel && permit.isEmpty()) {
+            log.info("同时进行的 AI 调用已满，陪练反应改用兜底话术 submissionId={}", submission.getId());
+        }
+        if (permit.isPresent()) {
+            try (AiSyncCallLimiter.Permit ignored = permit.get()) {
+                trace = companionTraceService.startTurn(userId, questionId, conversation.getId(),
+                        CompanionMessageTypeEnum.REACTION.getValue(), "提交了代码，判题结果：" + verdict.getText());
                 SubmissionFacts facts = submissionFacts(submission, question);
                 String transcript = MemoryTranscript.render(
                         chatMemoryStore.getMessages(new ConversationMemoryId(conversation.getId())), TRANSCRIPT_CHARS);
@@ -446,11 +505,12 @@ public class CompanionServiceImpl implements CompanionService {
         Target target = target(loginUser, request.getConversationId());
         AiCredential credential = aiSettingService.requireCredential(userId);
         AiCallGuard.Permit permit = aiCallGuard.acquire(userId);
+        TurnMemory memory = assistantFactory.turnMemory(target.memoryId());
         TraceRecorder trace = null;
         try {
             HintState state = hintState(target.session(), aiSettingService.getHintMode(userId));
             String systemPrompt = companionPrompts.systemMessage(target.question());
-            boolean compacted = compactIfNeeded(target, credential, systemPrompt);
+            boolean compacted = compactIfNeeded(target, credential, systemPrompt, memory, false);
 
             LevelSuggestion suggestion = new LevelSuggestion(state.effectiveLevel());
             CodeEditSession editSession = new CodeEditSession(snapshot.getCode(), snapshot.getLanguage(),
@@ -481,12 +541,13 @@ public class CompanionServiceImpl implements CompanionService {
 
             trace = startTrace(target, CompanionMessageTypeEnum.CHAT, userText);
             TokenStream stream = assistantFactory
-                    .chatAssistant(credential, assistantFactory.conversationMemory(target.memoryId()), tools, trace)
+                    .chatAssistant(credential, assistantFactory.conversationMemory(memory), tools, trace)
                     .chat(systemPrompt, userPrompt);
-            return streamAnswer(stream, permit, target, state, editSession, noteSession, suggestion, trace,
+            return streamAnswer(stream, permit, target, memory, state, editSession, noteSession, suggestion, trace,
                     CompanionMessageTypeEnum.CHAT, compacted, Function.identity());
         } catch (RuntimeException e) {
             permit.close();
+            flushQuietly(memory);
             if (trace != null) {
                 trace.fail(e);
             }
@@ -524,15 +585,17 @@ public class CompanionServiceImpl implements CompanionService {
         long userId = loginUser.getId();
         Target target = target(loginUser, request.getConversationId());
         AiCredential credential = aiSettingService.requireCredential(userId);
+        TurnMemory memory = assistantFactory.turnMemory(target.memoryId());
         TraceRecorder trace = null;
-        try (AiCallGuard.Permit ignored = aiCallGuard.acquire(userId)) {
+        try (AiCallGuard.Permit ignored = aiCallGuard.acquire(userId);
+             AiSyncCallLimiter.Permit ignoredSync = syncCallLimiter.acquire()) {
             CompanionSession session = target.session();
             HintState state = hintState(session, aiSettingService.getHintMode(userId));
             String systemPrompt = companionPrompts.systemMessage(target.question());
-            compactIfNeeded(target, credential, systemPrompt);
+            compactIfNeeded(target, credential, systemPrompt, memory, true);
 
             String recentEvents = recentEvents(target);
-            String transcript = MemoryTranscript.render(chatMemoryStore.getMessages(target.memoryId()), TRANSCRIPT_CHARS);
+            String transcript = MemoryTranscript.render(memory.messages(), TRANSCRIPT_CHARS);
             trace = startTrace(target, CompanionMessageTypeEnum.HINT,
                     "要一条提示（" + HintLadder.title(state.effectiveLevel()) + "）");
             // 这段对话里这一档给过几条：第几步由这里定，不让模型自己数
@@ -556,10 +619,11 @@ public class CompanionServiceImpl implements CompanionService {
 
             // 提示不挂记忆，这里把这一轮补进对话记忆，之后聊天时陪练知道自己给过什么提示
             int level = answered.effectiveLevel();
-            ChatMemory memory = assistantFactory.conversationMemory(target.memoryId());
-            memory.add(UserMessage.from(String.format(HINT_MEMORY_NOTE, HintLadder.title(level))
+            ChatMemory chatMemory = assistantFactory.conversationMemory(memory);
+            chatMemory.add(UserMessage.from(String.format(HINT_MEMORY_NOTE, HintLadder.title(level))
                     + (recentEvents.isEmpty() ? "" : "\n\n" + recentEvents)));
-            memory.add(AiMessage.builder().text(answer.getMessage()).thinking(thinking).build());
+            chatMemory.add(AiMessage.builder().text(answer.getMessage()).thinking(thinking).build());
+            memory.flush();
 
             CompanionMessage message = assistantMessage(target, CompanionMessageTypeEnum.HINT, track);
             message.setHintLevel(level);
@@ -584,6 +648,8 @@ public class CompanionServiceImpl implements CompanionService {
             vo.setLevelSuggestion(suggestion.toVO().orElse(null));
             return vo;
         } catch (RuntimeException e) {
+            // 出错之前可能已经压缩过上下文（压缩的那条消息已经存了），记忆跟着写回去
+            flushQuietly(memory);
             if (trace != null) {
                 trace.fail(e);
             }
@@ -624,13 +690,14 @@ public class CompanionServiceImpl implements CompanionService {
         Target target = target(loginUser, request.getConversationId());
         AiCredential credential = aiSettingService.requireCredential(userId);
         AiCallGuard.Permit permit = aiCallGuard.acquire(userId);
+        TurnMemory memory = assistantFactory.turnMemory(target.memoryId());
         TraceRecorder trace = null;
         try {
             CompanionSession session = target.session();
             HintState state = hintState(session, aiSettingService.getHintMode(userId)).withLevel(HintLadder.SOLUTION_LEVEL);
             companionSessionService.updateHintState(session.getId(), HintLadder.SOLUTION_LEVEL, state.track());
             String systemPrompt = companionPrompts.systemMessage(target.question());
-            boolean compacted = compactIfNeeded(target, credential, systemPrompt);
+            boolean compacted = compactIfNeeded(target, credential, systemPrompt, memory, false);
             companionMessageService.saveUserMessage(target.conversation(), CompanionMessageTypeEnum.SOLUTION,
                     SOLUTION_USER_TEXT, null);
 
@@ -638,7 +705,7 @@ public class CompanionServiceImpl implements CompanionService {
                     EditPermission.UNRESTRICTED);
             trace = startTrace(target, CompanionMessageTypeEnum.SOLUTION, SOLUTION_USER_TEXT);
             TokenStream stream = assistantFactory
-                    .solutionAssistant(credential, assistantFactory.conversationMemory(target.memoryId()), trace)
+                    .solutionAssistant(credential, assistantFactory.conversationMemory(memory), trace)
                     .solve(systemPrompt, companionPrompts.solutionMessage(state, snapshot));
             // 参考代码不走工具：从回答里取最后一个代码块，作为整体替换建议
             Function<String, String> extractCode = answer -> {
@@ -652,10 +719,11 @@ public class CompanionServiceImpl implements CompanionService {
                 }
                 return answer;
             };
-            return streamAnswer(stream, permit, target, state, editSession, null, null, trace,
+            return streamAnswer(stream, permit, target, memory, state, editSession, null, null, trace,
                     CompanionMessageTypeEnum.SOLUTION, compacted, extractCode);
         } catch (RuntimeException e) {
             permit.close();
+            flushQuietly(memory);
             if (trace != null) {
                 trace.fail(e);
             }
@@ -695,9 +763,12 @@ public class CompanionServiceImpl implements CompanionService {
         long userId = loginUser.getId();
         Target target = target(loginUser, request.getConversationId());
         AiCredential credential = aiSettingService.requireCredential(userId);
-        try (AiCallGuard.Permit ignored = aiCallGuard.acquire(userId)) {
+        TurnMemory memory = assistantFactory.turnMemory(target.memoryId());
+        try (AiCallGuard.Permit ignored = aiCallGuard.acquire(userId);
+             AiSyncCallLimiter.Permit ignoredSync = syncCallLimiter.acquire()) {
             Optional<CompanionMessage> note = runCompaction(target, credential,
-                    companionPrompts.systemMessage(target.question()), "手动压缩上下文");
+                    companionPrompts.systemMessage(target.question()), "手动压缩上下文", memory, 1);
+            memory.flush();
             CompanionCompactionVO vo = new CompanionCompactionVO();
             vo.setCompacted(note.isPresent());
             note.ifPresent(message -> {
@@ -712,30 +783,52 @@ public class CompanionServiceImpl implements CompanionService {
     }
 
     /**
-     * 上下文占用达到窗口的 compact-ratio 时，在本轮调用前先压缩记忆
+     * 上下文占用到了压缩线（{@link AiProperties.Companion#compactThreshold}，用户关了自动压缩时只有快满那条）时，
+     * 在本轮调用前先压缩记忆。至少攒够 keep-recent-rounds 轮才压：最近几轮本身就很长时，不会每轮都多调用一次模型
+     *
+     * @param holdsSyncPermit 调用方已经占着同步调用的名额（提示）；没有时自己拿，拿不到这一轮先不压
      */
-    private boolean compactIfNeeded(Target target, AiCredential credential, String systemPrompt) {
-        int window = aiSettingService.getContextWindow(target.userId());
+    private boolean compactIfNeeded(Target target, AiCredential credential, String systemPrompt, TurnMemory memory,
+                                    boolean holdsSyncPermit) {
+        AiSettingService.ContextSetting context = aiSettingService.getContextSetting(target.userId());
         Integer tokens = target.conversation().getContextTokens();
         int used = tokens == null ? 0 : tokens;
-        if (used < window * aiProperties.getCompanion().getCompactRatio()) {
+        AiProperties.Companion settings = aiProperties.getCompanion();
+        if (used < settings.compactThreshold(context.contextWindow(), context.autoCompact())) {
             return false;
         }
-        return runCompaction(target, credential, systemPrompt, "上下文快满了，自动压缩").isPresent();
+        int keep = settings.getKeepRecentRounds();
+        if (holdsSyncPermit) {
+            return runCompaction(target, credential, systemPrompt, "上下文快满了，自动压缩", memory, keep).isPresent();
+        }
+        Optional<AiSyncCallLimiter.Permit> permit = syncCallLimiter.tryAcquire();
+        if (permit.isEmpty()) {
+            log.info("同时进行的 AI 调用已满，这一轮先不压缩上下文 conversationId={}", target.conversation().getId());
+            return false;
+        }
+        try (AiSyncCallLimiter.Permit ignored = permit.get()) {
+            return runCompaction(target, credential, systemPrompt, "上下文快满了，自动压缩", memory, keep).isPresent();
+        }
     }
 
     /**
-     * @param reason 写进轨迹：手动还是自动整理
+     * @param reason        写进轨迹：手动还是自动整理
+     * @param memory        这一轮的记忆，压缩结果写进它，由调用方在这一轮结束时写回库里
+     * @param minFoldRounds 至少有这么多轮可以整理才整理（见 MemoryCompactor）
      */
     private Optional<CompanionMessage> runCompaction(Target target, AiCredential credential, String systemPrompt,
-                                                     String reason) {
+                                                     String reason, TurnMemory memory, int minFoldRounds) {
         CompanionConversation conversation = target.conversation();
-        List<String> questions = companionMessageService.userQuestions(conversation.getId(), USER_QUESTION_LIMIT);
+        int keep = aiProperties.getCompanion().getKeepRecentRounds();
+        if (!MemoryCompactor.hasEnoughToFold(memory.messages(), keep, minFoldRounds)) {
+            return Optional.empty();
+        }
+        UserQuestions questions = companionMessageService.userQuestions(conversation.getId());
         TraceRecorder trace = startTrace(target, CompanionMessageTypeEnum.COMPACTION, reason);
         try {
-            Optional<MemoryCompactor.CompactionResult> result = memoryCompactor.compact(target.memoryId(),
-                    assistantFactory.compactionAssistant(credential, trace), systemPrompt,
-                    aiProperties.getCompanion().getKeepRecentRounds(), questions);
+            Optional<MemoryCompactor.CompactionResult> result = memoryCompactor.compact(memory, target.memoryId(),
+                    assistantFactory.compactionAssistant(credential, trace), systemPrompt, keep, minFoldRounds,
+                    questions);
             if (result.isEmpty()) {
                 // 对话太短，没什么可整理的：轨迹里不留这一轮
                 trace.discard();
@@ -766,7 +859,7 @@ public class CompanionServiceImpl implements CompanionService {
      * @param trace        这一轮的轨迹记录器：工具执行完交给它，结束时标记完成或出错
      * @param finishAnswer 结束时对完整回答的处理（参考解法用它提取代码），返回要保存的正文
      */
-    private SseEmitter streamAnswer(TokenStream stream, AiCallGuard.Permit permit, Target target,
+    private SseEmitter streamAnswer(TokenStream stream, AiCallGuard.Permit permit, Target target, TurnMemory memory,
                                     HintState state, CodeEditSession editSession, NoteEditSession noteSession,
                                     LevelSuggestion suggestion, TraceRecorder trace, CompanionMessageTypeEnum type,
                                     boolean compacted,
@@ -795,6 +888,8 @@ public class CompanionServiceImpl implements CompanionService {
                 })
                 .onCompleteResponse(response -> {
                     try {
+                        // 这一轮的记忆（用户消息、工具往返、回答）在这里一次写回库里
+                        memory.flush();
                         String content = finishAnswer.apply(answer.isEmpty() ? textOf(response) : answer.toString());
                         CodeEditProposal proposal = editSession.proposal().orElse(null);
                         List<NoteProposal> notes = noteSession == null ? List.of() : noteSession.proposals();
@@ -833,6 +928,8 @@ public class CompanionServiceImpl implements CompanionService {
                     }
                 })
                 .onError(error -> {
+                    // 出错之前的部分（用户消息、做过的工具调用）照旧留在记忆里
+                    flushQuietly(memory);
                     BusinessException translated = AiErrorTranslator.translate(error);
                     log.warn("陪练流式回答失败 conversationId={}, code={}, error={}", target.conversation().getId(),
                             translated.getCode(), error.toString());
@@ -906,11 +1003,18 @@ public class CompanionServiceImpl implements CompanionService {
         return new HintState(HintTrackEnum.getEnumByValue(session.getHintTrack()), level, mode);
     }
 
+    /**
+     * 关了自动压缩时压缩线只按窗口的比例，不给 compactTokens（换了模型时前端按比例画线）
+     */
     private ContextUsageVO contextUsage(long userId, Integer usedTokens, boolean estimated) {
         int used = usedTokens == null ? 0 : usedTokens;
-        int limit = aiSettingService.getContextWindow(userId);
+        AiSettingService.ContextSetting context = aiSettingService.getContextSetting(userId);
+        int limit = context.contextWindow();
+        AiProperties.Companion settings = aiProperties.getCompanion();
+        int threshold = settings.compactThreshold(limit, context.autoCompact());
         return new ContextUsageVO(used, limit, limit == 0 ? 0 : (double) used / limit,
-                aiProperties.getCompanion().getCompactRatio(), estimated);
+                limit == 0 ? settings.getCompactRatio() : (double) threshold / limit,
+                context.autoCompact() ? threshold : null, estimated);
     }
 
     /**
@@ -1031,6 +1135,17 @@ public class CompanionServiceImpl implements CompanionService {
     /**
      * 只把模型调用的异常翻译成给用户看的 AI 错误，其余异常（如数据库）照常抛出，由全局异常处理记为系统错误
      */
+    /**
+     * 出错收尾时写回这一轮的记忆；写不进去只记日志，不盖掉原来的错误
+     */
+    private static void flushQuietly(TurnMemory memory) {
+        try {
+            memory.flush();
+        } catch (RuntimeException e) {
+            log.error("写回陪练记忆失败 conversationId={}", memory.id().conversationId(), e);
+        }
+    }
+
     private static RuntimeException aiFailure(RuntimeException error) {
         if (error instanceof LangChain4jException) {
             return AiErrorTranslator.translate(error);

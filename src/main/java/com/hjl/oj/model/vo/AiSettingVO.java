@@ -42,6 +42,11 @@ public class AiSettingVO implements Serializable {
      */
     private Boolean submitReaction;
 
+    /**
+     * 自动压缩上下文：开着时上下文到 6.4 万 token 就整理早先的对话；关了只在快满（窗口的 80%）时整理
+     */
+    private Boolean autoCompact;
+
     @Schema(description = "是否为模拟模式（开发环境默认开启，回复是固定话术）")
     private Boolean mockMode;
 }
