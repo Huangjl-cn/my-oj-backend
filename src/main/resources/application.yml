@@ -32,6 +32,10 @@ spring:
     redis:
       # 会话的 key 是 oj:session:sessions:<会话 id>
       namespace: oj:session
+    servlet:
+      # 会话过滤器不经过错误页（默认还有 error）：Redis 挂掉时出错的请求转到错误页，会再连一次 Redis，
+      # 回的还是 Tomcat 的 HTML 错误页。出错时回 JSON 见 RedisDownFilter
+      filter-dispatcher-types: request, async
 server:
   servlet:
     context-path: /api

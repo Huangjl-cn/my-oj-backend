@@ -2,6 +2,7 @@ package com.hjl.oj.account;
 
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.exception.BusinessException;
+import com.hjl.oj.exception.RedisFailures;
 import org.springframework.dao.DataAccessException;
 
 import java.util.function.Supplier;
@@ -18,7 +19,7 @@ final class RedisCalls {
         try {
             return action.get();
         } catch (DataAccessException e) {
-            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "服务暂时不可用，稍后再试");
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, RedisFailures.MESSAGE, e);
         }
     }
 

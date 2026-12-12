@@ -29,4 +29,12 @@ public class BusinessException extends RuntimeException {
         this.code = errorCode.getCode();
     }
 
+    /**
+     * 带上原因：比如 Redis 连不上，{@link GlobalExceptionHandler} 据此只记一行日志
+     */
+    public BusinessException(ErrorCode errorCode, String message, Throwable cause) {
+        super(message, cause);
+        this.code = errorCode.getCode();
+    }
+
 }

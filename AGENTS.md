@@ -221,7 +221,7 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 
 ### 鉴权
 
-- **会话存在哪**：线上在 Redis（Spring Session 的 `RedisSessionRepository`，key 是 `oj:session:sessions:<会话 id>`，Cookie 名 `SESSION`），发版重建后端容器不掉线；过期时间和 Cookie 的设置沿用 `server.servlet.session.*`（见 `RedisSessionStoreTest`）。会话里只放 Java 自带的类型（`LoginSessions`），存进 Redis 时用 JDK 序列化。Redis 连不上时登录的请求失败、健康检查是 DOWN，没登录的浏览不受影响。开发和测试没有 `redis` profile 时，`application-dev.yml` 排除了 `RedisAutoConfiguration`，没有 Redis 连接也就不启用 Spring Session，会话在进程里（见 `SessionStoreTest`）。
+- **会话存在哪**：线上在 Redis（Spring Session 的 `RedisSessionRepository`，key 是 `oj:session:sessions:<会话 id>`，Cookie 名 `SESSION`），发版重建后端容器不掉线；过期时间和 Cookie 的设置沿用 `server.servlet.session.*`（见 `RedisSessionStoreTest`）。会话里只放 Java 自带的类型（`LoginSessions`），存进 Redis 时用 JDK 序列化。Redis 连不上时登录的请求马上回「服务暂时不可用，稍后再试」（`SYSTEM_ERROR`，和别的接口错误一样是 HTTP 200 + JSON；Controller 里抛的由 `GlobalExceptionHandler`、外面抛的由排在会话过滤器外面的 `RedisDownFilter` 接，`RedisFailures` 认异常，只记一行 error），健康检查是 DOWN，没登录的浏览不受影响。连接断开时命令直接失败、不排队等 0.5 秒的超时（`RedisClientConfig`），会话过滤器也不经过错误页（`spring.session.servlet.filter-dispatcher-types`），以前一个请求要等一两秒、回 Tomcat 的 HTML 错误页。开发和测试没有 `redis` profile 时，`application-dev.yml` 排除了 `RedisAutoConfiguration`，没有 Redis 连接也就不启用 Spring Session，会话在进程里（见 `SessionStoreTest`）。
 - 登录态存在 session：`UserService.getLoginUser(request)` 读会话里的用户 id 和密码指纹（`LoginSessions`），只用 `getSession(false)` 读：没登录的请求不新建会话（不带 Cookie 的爬虫每个请求都建一个会话的话，一天几十万个）；登出时整个会话作废（`invalidate`）；密码在别处改过的会话当作没登录（见「账号」）。会话 Cookie 的路径是 `/`（`server.servlet.session.cookie.path`），不是默认的 `/api`：取 `/img/check/` 下的图片时浏览器也要带上它。
 - 接口权限：`@AuthCheck(mustRole = "admin")` 注解 + `AuthInterceptor` 切面校验。
 - 提交代码公开（产品决策"公开代码促进学习"）：`list/page`、`group/page`、`rank`、`get` 登录即可访问，提交的 `code` 对所有登录用户可见；`userAccount` 脱敏不返回（与 UserVO 一致）。

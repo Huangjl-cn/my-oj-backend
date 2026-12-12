@@ -26,8 +26,10 @@ public class GlobalExceptionHandler {
      * 服务端错误（5xxxx）仍记 error 并带堆栈，便于定位抛出位置。
      */
     @ExceptionHandler(BusinessException.class)
-    public BaseResponse<?> businessExceptionHandler(BusinessException e) {
-        if (e.getCode() >= ErrorCode.SYSTEM_ERROR.getCode()) {
+    public BaseResponse<?> businessExceptionHandler(BusinessException e, HttpServletRequest request) {
+        if (RedisFailures.isRedisFailure(e)) {
+            log.error("Redis 连不上 {} {}: {}", request.getMethod(), request.getRequestURI(), RedisFailures.brief(e));
+        } else if (e.getCode() >= ErrorCode.SYSTEM_ERROR.getCode()) {
             log.error("BusinessException", e);
         } else {
             log.warn("BusinessException: code={}, message={}", e.getCode(), e.getMessage());
@@ -65,8 +67,16 @@ public class GlobalExceptionHandler {
         return "请求体读不懂";
     }
 
+    /**
+     * Redis 连不上、超时（取会话时最常见）回「服务暂时不可用，稍后再试」，记一行 error 不打堆栈：
+     * Redis 挂掉的那几秒里每个登录用户的请求都会来一次，堆栈都一样。在 Controller 外面抛的由 {@link RedisDownFilter} 接
+     */
     @ExceptionHandler(RuntimeException.class)
-    public BaseResponse<?> runtimeExceptionHandler(RuntimeException e) {
+    public BaseResponse<?> runtimeExceptionHandler(RuntimeException e, HttpServletRequest request) {
+        if (RedisFailures.isRedisFailure(e)) {
+            log.error("Redis 连不上 {} {}: {}", request.getMethod(), request.getRequestURI(), RedisFailures.brief(e));
+            return ResultUtils.error(ErrorCode.SYSTEM_ERROR, RedisFailures.MESSAGE);
+        }
         log.error("RuntimeException", e);
         return ResultUtils.error(ErrorCode.SYSTEM_ERROR, "系统错误");
     }
