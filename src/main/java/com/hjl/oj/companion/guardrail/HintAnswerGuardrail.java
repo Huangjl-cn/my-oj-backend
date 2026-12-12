@@ -12,7 +12,7 @@ public class HintAnswerGuardrail extends JsonAnswerGuardrail {
 
     static final int MAX_MESSAGE_LENGTH = 400;
 
-    static final int MAX_EDITS = 5;
+    public static final int MAX_EDITS = 5;
 
     @Override
     protected Optional<String> check(JsonNode root) {

@@ -63,13 +63,27 @@ public interface CompanionService {
     SseEmitter chat(User loginUser, CompanionChatRequest request);
 
     /**
-     * 按当前档位给一条提示，不改变档位
+     * 按当前档位给一条提示，不改变档位。一次性返回整条（旧接口，留给还没刷新的旧页面），新页面用 {@link #hintStream}
      */
     CompanionHintVO hint(User loginUser, CompanionHintRequest request);
+
+    /**
+     * 同 {@link #hint}，提示的文字边出边推（SSE：thinking、delta、edits、done，必要时先有 compacting）
+     */
+    SseEmitter hintStream(User loginUser, CompanionHintRequest request);
 
     SseEmitter solution(User loginUser, CompanionSolutionRequest request);
 
     CompanionHintStateVO setLevel(User loginUser, CompanionLevelRequest request);
 
+    /**
+     * 手动压缩上下文，一次性返回（旧接口，留给还没刷新的旧页面），新页面用 {@link #compactStream}
+     */
     CompanionCompactionVO compact(User loginUser, CompanionCompactRequest request);
+
+    /**
+     * 同 {@link #compact}，边做边推进度（SSE：compacting，最后 done 是 CompanionCompactionVO）：长对话要整理好几段，
+     * 一次性返回会被 nginx 的 300 秒超时断开
+     */
+    SseEmitter compactStream(User loginUser, CompanionCompactRequest request);
 }

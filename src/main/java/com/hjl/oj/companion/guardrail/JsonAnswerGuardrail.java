@@ -20,23 +20,38 @@ public abstract class JsonAnswerGuardrail implements OutputGuardrail {
 
     @Override
     public OutputGuardrailResult validate(AiMessage responseFromLLM) {
-        String text = responseFromLLM.text();
+        return findProblem(responseFromLLM.text())
+                .map(problem -> reprompt(problem.reason(), problem.reprompt()))
+                .orElseGet(this::success);
+    }
+
+    /**
+     * 不让模型重答、只要知道哪里不合格时用（流式的提示：文字已经显示出去了，没法重答）
+     *
+     * @return 不合格的原因
+     */
+    public Optional<String> problemOf(String text) {
+        return findProblem(text).map(Problem::reason);
+    }
+
+    private Optional<Problem> findProblem(String text) {
         if (text == null || text.isBlank()) {
-            return reprompt("回答为空", "你的上一次回答是空的，请严格按要求的 JSON 格式回答。");
+            return Optional.of(new Problem("回答为空", "你的上一次回答是空的，请严格按要求的 JSON 格式回答。"));
         }
         JsonNode root;
         try {
             root = OBJECT_MAPPER.readTree(stripCodeFence(text));
         } catch (JsonProcessingException e) {
-            return reprompt("回答不是合法 JSON", "你的上一次回答不是合法的 JSON，请只输出一个符合要求格式的 JSON 对象。");
+            return Optional.of(new Problem("回答不是合法 JSON", "你的上一次回答不是合法的 JSON，请只输出一个符合要求格式的 JSON 对象。"));
         }
         if (root == null || !root.isObject()) {
-            return reprompt("回答不是 JSON 对象", "请只输出一个 JSON 对象，不要输出数组或其他内容。");
+            return Optional.of(new Problem("回答不是 JSON 对象", "请只输出一个 JSON 对象，不要输出数组或其他内容。"));
         }
-        Optional<String> problem = check(root);
-        return problem
-                .map(reason -> reprompt(reason, "你的上一次回答不符合要求：" + reason + "。请修正后按同样的 JSON 格式重新回答。"))
-                .orElseGet(this::success);
+        return check(root).map(reason ->
+                new Problem(reason, "你的上一次回答不符合要求：" + reason + "。请修正后按同样的 JSON 格式重新回答。"));
+    }
+
+    private record Problem(String reason, String reprompt) {
     }
 
     /**

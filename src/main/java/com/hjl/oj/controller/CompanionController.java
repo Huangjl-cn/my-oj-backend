@@ -1,9 +1,12 @@
 package com.hjl.oj.controller;
 
+import com.hjl.oj.ai.call.AiWorkers;
 import com.hjl.oj.common.BaseResponse;
+import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.common.ResultUtils;
 import com.hjl.oj.companion.edit.CodeEditProposal;
 import com.hjl.oj.companion.note.NoteProposal;
+import com.hjl.oj.exception.BusinessException;
 import com.hjl.oj.model.dto.companion.CompanionChatRequest;
 import com.hjl.oj.model.dto.companion.CompanionCodeEditDecideRequest;
 import com.hjl.oj.model.dto.companion.CompanionCompactRequest;
@@ -16,6 +19,7 @@ import com.hjl.oj.model.dto.companion.CompanionNoteRejectRequest;
 import com.hjl.oj.model.dto.companion.CompanionReactRequest;
 import com.hjl.oj.model.dto.companion.CompanionSolutionRequest;
 import com.hjl.oj.model.dto.companion.CompanionSwitchConversationRequest;
+import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.vo.CompanionCompactionVO;
 import com.hjl.oj.model.vo.CompanionConversationVO;
 import com.hjl.oj.model.vo.CompanionHintStateVO;
@@ -41,13 +45,16 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.context.request.async.DeferredResult;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
- * AI 陪练接口。流式接口（chat、solution）返回 SSE，事件说明见 CompanionSse；
+ * AI 陪练接口。流式接口（chat、solution、hint/stream、compact/stream）返回 SSE，事件说明见 CompanionSse；
  * 在开始推流前出错（未登录、没配 Key、请求进行中等）时返回普通的 JSON 错误响应。
+ * 一次性返回 JSON 的（react 和旧的 hint、compact）在虚拟线程里等模型，不占请求线程（见 {@link #async}）。
  */
 @RestController
 @RequestMapping("/companion")
@@ -67,6 +74,14 @@ public class CompanionController {
 
     @Resource
     private UserService userService;
+
+    @Resource
+    private AiWorkers aiWorkers;
+
+    /**
+     * 一次性返回的 AI 接口最多等多久（兜底：模型调用自己有读超时；前面可能还要先压缩上下文）
+     */
+    static final long ASYNC_TIMEOUT_MILLIS = 30 * 60 * 1000L;
 
     @Operation(summary = "进入题目时获取陪练会话：提示档位、各档说明、当前对话的上下文占用和最近消息")
     @GetMapping("/session")
@@ -119,9 +134,10 @@ public class CompanionController {
 
     @Operation(summary = "判题结束后获取陪练的反应（同一次提交重复调用返回同一结果）")
     @PostMapping("/react")
-    public BaseResponse<CompanionReactionVO> react(@RequestBody CompanionReactRequest reactRequest,
-                                                   HttpServletRequest request) {
-        return ResultUtils.success(companionService.react(userService.getLoginUser(request), reactRequest));
+    public DeferredResult<BaseResponse<CompanionReactionVO>> react(@RequestBody CompanionReactRequest reactRequest,
+                                                                   HttpServletRequest request) {
+        User loginUser = userService.getLoginUser(request);
+        return async(() -> companionService.react(loginUser, reactRequest));
     }
 
     @Operation(summary = "和陪练聊天（SSE 流式）")
@@ -130,10 +146,18 @@ public class CompanionController {
         return companionService.chat(userService.getLoginUser(request), chatRequest);
     }
 
-    @Operation(summary = "按当前档位给一条提示")
+    @Operation(summary = "按当前档位给一条提示，一次性返回（旧接口，新页面用 /hint/stream）")
     @PostMapping("/hint")
-    public BaseResponse<CompanionHintVO> hint(@RequestBody CompanionHintRequest hintRequest, HttpServletRequest request) {
-        return ResultUtils.success(companionService.hint(userService.getLoginUser(request), hintRequest));
+    public DeferredResult<BaseResponse<CompanionHintVO>> hint(@RequestBody CompanionHintRequest hintRequest,
+                                                              HttpServletRequest request) {
+        User loginUser = userService.getLoginUser(request);
+        return async(() -> companionService.hint(loginUser, hintRequest));
+    }
+
+    @Operation(summary = "按当前档位给一条提示（SSE 流式，事件同聊天）")
+    @PostMapping("/hint/stream")
+    public SseEmitter hintStream(@RequestBody CompanionHintRequest hintRequest, HttpServletRequest request) {
+        return companionService.hintStream(userService.getLoginUser(request), hintRequest);
     }
 
     @Operation(summary = "看答案：参考代码和讲解（SSE 流式，含思考过程）")
@@ -177,10 +201,33 @@ public class CompanionController {
         return ResultUtils.success(companionCodeEditService.decide(userService.getLoginUser(request), decideRequest));
     }
 
-    @Operation(summary = "手动压缩上下文")
+    @Operation(summary = "手动压缩上下文，一次性返回（旧接口，新页面用 /compact/stream）")
     @PostMapping("/compact")
-    public BaseResponse<CompanionCompactionVO> compact(@RequestBody CompanionCompactRequest compactRequest,
-                                                       HttpServletRequest request) {
-        return ResultUtils.success(companionService.compact(userService.getLoginUser(request), compactRequest));
+    public DeferredResult<BaseResponse<CompanionCompactionVO>> compact(
+            @RequestBody CompanionCompactRequest compactRequest, HttpServletRequest request) {
+        User loginUser = userService.getLoginUser(request);
+        return async(() -> companionService.compact(loginUser, compactRequest));
+    }
+
+    @Operation(summary = "手动压缩上下文（SSE：compacting 进度，最后 done 是压缩结果）")
+    @PostMapping("/compact/stream")
+    public SseEmitter compactStream(@RequestBody CompanionCompactRequest compactRequest, HttpServletRequest request) {
+        return companionService.compactStream(userService.getLoginUser(request), compactRequest);
+    }
+
+    /**
+     * 一次性返回 JSON 的 AI 接口：在虚拟线程里调，请求线程马上还回去。出错交给 GlobalExceptionHandler，和别的接口一样
+     */
+    private <T> DeferredResult<BaseResponse<T>> async(Supplier<T> work) {
+        DeferredResult<BaseResponse<T>> result = new DeferredResult<>(ASYNC_TIMEOUT_MILLIS);
+        result.onTimeout(() -> result.setErrorResult(new BusinessException(ErrorCode.AI_UPSTREAM_ERROR)));
+        aiWorkers.execute(() -> {
+            try {
+                result.setResult(ResultUtils.success(work.get()));
+            } catch (RuntimeException e) {
+                result.setErrorResult(e);
+            }
+        });
+        return result;
     }
 }

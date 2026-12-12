@@ -60,6 +60,17 @@ public class MemoryCompactor {
     public Optional<CompactionResult> compact(ChatMemoryStore memory, ConversationMemoryId memoryId,
                                               CompanionCompactionAssistant assistant, String systemPrompt,
                                               int keepRecentRounds, int minFoldRounds, UserQuestions userQuestions) {
+        return compact(memory, memoryId, assistant, systemPrompt, keepRecentRounds, minFoldRounds, userQuestions,
+                CompactionProgress.NONE);
+    }
+
+    /**
+     * @param progress 开始整理时、每整理完一段时报一次
+     */
+    public Optional<CompactionResult> compact(ChatMemoryStore memory, ConversationMemoryId memoryId,
+                                              CompanionCompactionAssistant assistant, String systemPrompt,
+                                              int keepRecentRounds, int minFoldRounds, UserQuestions userQuestions,
+                                              CompactionProgress progress) {
         Rounds split = split(memory.getMessages(memoryId));
         List<List<ChatMessage>> rounds = split.rounds();
         int keep = keepOf(rounds, keepRecentRounds);
@@ -73,8 +84,11 @@ public class MemoryCompactor {
         }
 
         String note = split.previousNote();
-        for (String chunk : chunks(MemoryTranscript.render(older, Integer.MAX_VALUE))) {
-            note = assistant.compact(systemPrompt, companionPrompts.compactionMessage(note, chunk)).content();
+        List<String> chunks = chunks(MemoryTranscript.render(older, Integer.MAX_VALUE));
+        progress.update(0, chunks.size());
+        for (int i = 0; i < chunks.size(); i++) {
+            note = assistant.compact(systemPrompt, companionPrompts.compactionMessage(note, chunks.get(i))).content();
+            progress.update(i + 1, chunks.size());
         }
         String fullNote = withUserQuestions(withoutQuestions(note == null ? "" : note), userQuestions);
 

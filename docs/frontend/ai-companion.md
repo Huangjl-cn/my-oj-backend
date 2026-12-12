@@ -2,7 +2,7 @@
 
 做题页上的 AI 陪练：提交后会说话，可以聊天、选中代码提问、按档位要提示、看答案，还能提出代码修改（用户预览后再应用）。同一道题可以开多段对话。模型调用的费用走用户自己的 DeepSeek API Key。
 
-所有接口都要求登录，返回格式与其他接口一致（`{code, data, message}`，`code === 0` 为成功），只有 `chat`、`solution` 两个流式接口返回 SSE。
+所有接口都要求登录，返回格式与其他接口一致（`{code, data, message}`，`code === 0` 为成功），只有流式接口（`chat`、`solution`、`hint/stream`、`compact/stream`）返回 SSE。
 
 ## 一、进入题目
 
@@ -78,14 +78,17 @@ GET /api/companion/trace?conversationId=...
 - 调档：`PUT /api/companion/level`，`{questionId, level: 0-2}`，只改档位，不生成内容。
 - 一处修改改的是什么由后端按内容判断（修语法 / 批注 / 框架 / 解题逻辑），不看行数，越档的不采用。
 - 用户要的超出当前档位时（让鸭鸭写实现、改代码被拦下），聊天的 `done` 和提示的返回里带 `levelSuggestion: {level, title, reason}`：在回答下面放「调到 {title}」的按钮，`reason` 是要做的事（如「写解题逻辑」）。按钮调档后重发刚才那句（提示就再要一条）；`level` 为 3 时走「看答案」。只在当次回答里给，不存库。
-- 要一条提示：
+- 要一条提示（流式，事件和聊天一样，见第五节）：
 
 ```http
-POST /api/companion/hint
+POST /api/companion/hint/stream
+Accept: text/event-stream, application/json
 { "conversationId": "...", "snapshot": { ...见下文 } }
 ```
 
-按当前档位给一条提示，不改变档位；返回里带 `thinking`（思考过程）。搭把手、手把手分第一步、第二步，按这段对话里这一档给过几条提示由后端决定；这一档给过一条以后再要、或者附带的修改被档位拦下时，返回 `levelSuggestion`。返回 `{messageId, hintLevel, stepTitle, message, codeEdits, contextUsage, levelSuggestion}`。
+按当前档位给一条提示，不改变档位；提示的字和聊天一样一段段推过来（`thinking`、`delta`），附带的修改在 `edits`，最后 `done` 的 `messageLevel` 是这条提示按哪一档给的（消息的 `hintLevel`）。搭把手、手把手分第一步、第二步，按这段对话里这一档给过几条提示由后端决定；这一档给过一条以后再要、或者附带的修改被档位拦下时，`done` 里带 `levelSuggestion`。
+
+旧的一次性接口 `POST /api/companion/hint` 还在（还没刷新的旧页面用），等模型写完整条再返回 `{messageId, hintLevel, stepTitle, message, codeEdits, contextUsage, levelSuggestion}`。
 
 ## 四、提交后的反应
 
@@ -96,7 +99,7 @@ POST /api/companion/react
 { "submissionId": "..." }
 ```
 
-返回 `{messageId, submissionId, mood, moodIntensity, conversationId, message, fallback}`。用户在 AI 设置里关了「提交后点评」（`submitReaction` 为 `false`）时前端不要调；调了返回 `data: null`（不调用模型、不留记录）。同一次提交重复调用返回同一条结果，可以放心重试（两个标签页同时调，后来的等着用同一个结果，只调用一次模型）；全站同时等模型的太多时直接用兜底话术（`fallback` 为 true）；`conversationId` 不是前端正在展示的对话时（比如另一个标签页切过对话），不要插进当前列表；前端还没有对话（`conversationId` 为空）时，反应建的就是当前对话，用它。
+返回 `{messageId, submissionId, mood, moodIntensity, conversationId, message, fallback}`（后端在后台线程里等模型，不占请求线程，接口照常是一次性返回）。用户在 AI 设置里关了「提交后点评」（`submitReaction` 为 `false`）时前端不要调；调了返回 `data: null`（不调用模型、不留记录）。同一次提交重复调用返回同一条结果，可以放心重试（两个标签页同时调，后来的等着用同一个结果，只调用一次模型）；全站同时等模型的太多时直接用兜底话术（`fallback` 为 true）；`conversationId` 不是前端正在展示的对话时（比如另一个标签页切过对话），不要插进当前列表；前端还没有对话（`conversationId` 为空）时，反应建的就是当前对话，用它。
 
 建议：判题结果一到，先立刻按结果播一个小动作（零延迟），等接口返回后再换成 `mood` 对应的动画并弹出气泡。`mood` 的取值：
 
@@ -110,7 +113,7 @@ POST /api/companion/react
 
 `moodIntensity` 为 1-3，可以用来调动画幅度。
 
-## 五、聊天与看答案（SSE）
+## 五、聊天、看答案、提示（SSE）
 
 ```http
 POST /api/companion/chat
@@ -124,20 +127,21 @@ Accept: text/event-stream, application/json
 
 `quote` 是用户选中代码后提问时引用的那一段（可省略），`code` 最多 4000 个字符。
 
-**用 `fetch` 读取流**（`EventSource` 只能发 GET）。开始推流前就出错（没配 Key、上一条还在处理、参数错误等）时，响应是普通 JSON：先看响应头 `Content-Type`，是 `application/json` 就按普通错误处理。
+**用 `fetch` 读取流**（`EventSource` 只能发 GET）。开始推流前就出错（没配 Key、上一条还在处理、参数错误等）时，响应是普通 JSON：先看响应头 `Content-Type`，是 `application/json` 就按普通错误处理。推流开始以后出的错都是 `error` 事件。
 
 事件（每个事件的 `data` 都是 JSON）：
 
 | event | data | 说明 |
 |---|---|---|
+| `compacting` | `{done, total}` | 回答前要先压缩上下文：一共 `total` 段，整理完了 `done` 段（开始时 `done` 为 0，每整理完一段推一次）。长对话关了自动压缩时要整理十来段，可能要好几分钟，可以显示「先整理之前的对话（2/5）」 |
 | `thinking` | `{text}` | 思考过程片段：开了思考（或看答案）时先于正文推送 |
 | `delta` | `{text}` | 回答正文片段，依次拼接 |
 | `edits` | 代码修改建议，见下文 | 回答里提出了修改时才有，在 `done` 之前 |
 | `notes` | 笔记提议（`NoteProposal` 数组），见「笔记」一节 | 只有聊天时，提议了新建或修改笔记才有，在 `done` 之前 |
-| `done` | `{messageId, hintLevel, contextUsage, compacted, levelSuggestion}` | 结束；`compacted` 为 true 表示这次回答前自动整理过记忆；`levelSuggestion` 见「提示档位」 |
+| `done` | `{messageId, hintLevel, messageLevel, contextUsage, compacted, levelSuggestion}` | 结束；`hintLevel` 是回答后的档位，`messageLevel` 是这条回答按哪一档给的（提示、看答案，聊天为 null）；`compacted` 为 true 表示这次回答前自动整理过记忆；`levelSuggestion` 见「提示档位」 |
 | `error` | `{code, message}` | 出错，之后流结束 |
 
-同一个用户同一时间只能有一个进行中的 AI 请求，返回 `42900` 时提示"上一条还在处理"。
+同一个用户同一时间只能有一个进行中的 AI 请求，返回 `42900` 时提示"上一条还在处理"。页面中途断开（切题、关页面）时，后端照常把这条回答做完、存好，做完之前这个人再发会收到 `42900`。
 
 ## 六、代码快照与修改建议
 
@@ -246,11 +250,11 @@ POST /api/companion/note/reject  { "messageId": "...", "index": 0 }
 
 ## 七、记忆与上下文占用
 
-- 上下文占用到了 `compactTokens`（默认 6.4 万 token；窗口小的模型是窗口的 80%，取先到的）时，后端在下一次回答前自动压缩上下文；至少攒够 4 轮新对话才压，最近几轮本身就很长时不会每轮都压。全站同时等模型的太多时这一轮先不压，下一轮再说。
+- 上下文占用到了 `compactTokens`（默认 6.4 万 token；窗口小的模型是窗口的 80%，取先到的）时，后端在下一次回答（聊天、提示、看答案）前自动压缩上下文，流里先推 `compacting` 进度；至少攒够 4 轮新对话才压，最近几轮本身就很长时不会每轮都压。全站同时等模型的太多时这一轮先不压，下一轮再说。
 - 用户在 AI 设置里关了自动压缩（`autoCompact: false`）时只在快满（窗口的 80%）时压：到了窗口上限模型会直接拒绝请求。
 - 压缩后的笔记（`compaction` 消息的正文）最后一节是「用户问过的问题（原文）」：上一次压缩以来用户问的全部原文附上（不截断、不限条数，保留换行）；更早的在 2 万字以内从最近的往前附，再早的只在笔记里。
 - 记忆和上下文占用按对话算，新对话从零开始。
-- 手动整理：`POST /api/companion/compact`，`{conversationId}`，返回 `{compacted, messageId, note, contextUsage}`；对话太短时 `compacted` 为 false。
+- 手动整理：`POST /api/companion/compact/stream`，`{conversationId}`，SSE：先推 `compacting` 进度，最后 `done` 的 `data` 是 `{compacted, messageId, note, contextUsage}`；对话太短时 `compacted` 为 false。出错是 `error` 事件（全站同时等模型的太多时是 `42902`）。旧的一次性接口 `POST /api/companion/compact` 还在，直接返回同样的结果，但整理很久时会被 nginx 的 300 秒超时断开。
 
 ## 八、AI 设置
 
@@ -276,5 +280,5 @@ DELETE /api/ai/setting/key
 | 40022 | DeepSeek 余额不足 | 提示去 DeepSeek 充值 |
 | 42900 | 上一条还在处理 | 稍候再发 |
 | 42901 | DeepSeek 限流 | 稍后再试 |
-| 42902 | 全站同时等模型的太多（提示、手动压缩） | 稍后再试 |
+| 42902 | 全站同时等模型的太多（手动压缩、旧的一次性提示接口） | 稍后再试 |
 | 50020 | AI 服务调用失败（含超时） | 稍后再试 |

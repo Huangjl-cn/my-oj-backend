@@ -4,6 +4,7 @@ import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.hjl.oj.ai.call.AiCallGuard;
 import com.hjl.oj.ai.call.AiSyncCallLimiter;
+import com.hjl.oj.ai.call.AiWorkers;
 import com.hjl.oj.ai.config.AiMode;
 import com.hjl.oj.ai.config.AiProperties;
 import com.hjl.oj.ai.key.AiCredential;
@@ -12,6 +13,7 @@ import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.companion.assistant.CompanionAssistantFactory;
 import com.hjl.oj.companion.assistant.CompanionChatAssistant;
 import com.hjl.oj.companion.assistant.CompanionHintAssistant;
+import com.hjl.oj.companion.assistant.CompanionHintStreamAssistant;
 import com.hjl.oj.companion.assistant.HintAnswer;
 import com.hjl.oj.companion.assistant.HintEditAnswer;
 import com.hjl.oj.companion.assistant.CompanionReactionAssistant;
@@ -34,6 +36,7 @@ import com.hjl.oj.judge.codesandbox.model.JudgeInfo;
 import com.hjl.oj.model.dto.companion.CodeQuote;
 import com.hjl.oj.model.dto.companion.CodeSnapshot;
 import com.hjl.oj.model.dto.companion.CompanionChatRequest;
+import com.hjl.oj.model.dto.companion.CompanionCompactRequest;
 import com.hjl.oj.model.dto.companion.CompanionDeleteConversationRequest;
 import com.hjl.oj.model.dto.companion.CompanionHintRequest;
 import com.hjl.oj.model.dto.companion.CompanionLevelRequest;
@@ -84,6 +87,7 @@ import java.io.Serializable;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -155,7 +159,8 @@ class CompanionServiceImplTest {
         properties.getCompanion().setPersonaName("鸭鸭");
         service = new CompanionServiceImpl(questionService, questionSubmitService, aiSettingService, sessionService,
                 conversationService, messageService, assistantFactory, prompts, memoryCompactor, memoryStore,
-                aiCallGuard, syncCallLimiter, properties, mock(NoteService.class), traceService);
+                aiCallGuard, syncCallLimiter, new AiWorkers(Runnable::run), properties, mock(NoteService.class),
+                traceService);
         user = new User();
         user.setId(USER_ID);
         Question question = new Question();
@@ -633,7 +638,7 @@ class CompanionServiceImplTest {
 
         // 窗口 100 万的 80% 要 80 万 token，6.4 万就压了；至少攒够 4 轮才压
         verify(memoryCompactor).compact(any(TurnMemory.class), eq(new ConversationMemoryId(CONVERSATION_ID)), any(),
-                eq("system"), eq(4), eq(4), any());
+                eq("system"), eq(4), eq(4), any(), any());
     }
 
     @Test
@@ -646,7 +651,8 @@ class CompanionServiceImplTest {
 
         service.chat(user, chatRequest());
 
-        verify(memoryCompactor).compact(any(TurnMemory.class), any(), any(), any(), anyInt(), anyInt(), eq(questions));
+        verify(memoryCompactor).compact(any(TurnMemory.class), any(), any(), any(), anyInt(), anyInt(), eq(questions),
+                any());
     }
 
     @Test
@@ -657,11 +663,11 @@ class CompanionServiceImplTest {
         streamingChat();
 
         service.chat(user, chatRequest());
-        verify(memoryCompactor, never()).compact(any(), any(), any(), any(), anyInt(), anyInt(), any());
+        verify(memoryCompactor, never()).compact(any(), any(), any(), any(), anyInt(), anyInt(), any(), any());
 
         conversation.setContextTokens(800_000);
         service.chat(user, chatRequest());
-        verify(memoryCompactor).compact(any(TurnMemory.class), any(), any(), any(), eq(4), eq(4), any());
+        verify(memoryCompactor).compact(any(TurnMemory.class), any(), any(), any(), eq(4), eq(4), any(), any());
     }
 
     @Test
@@ -675,7 +681,7 @@ class CompanionServiceImplTest {
         when(memoryStore.getMessages(any())).thenReturn(rounds(20));
         service.chat(user, chatRequest());
 
-        verify(memoryCompactor, never()).compact(any(), any(), any(), any(), anyInt(), anyInt(), any());
+        verify(memoryCompactor, never()).compact(any(), any(), any(), any(), anyInt(), anyInt(), any(), any());
         // 没压也不留一轮空的轨迹
         verify(traceService, never()).startTurn(anyLong(), anyLong(), anyLong(),
                 eq(CompanionMessageTypeEnum.COMPACTION.getValue()), any());
@@ -789,6 +795,86 @@ class CompanionServiceImplTest {
         assertEquals("过了！", second.get().getMessage());
         verify(assistantFactory, times(1)).reactionAssistant(any(), any());
         verify(messageService, times(1)).saveMessage(any(), any());
+    }
+
+    @Test
+    void aStreamedHintIsSavedLikeAOneShotHint() {
+        when(memoryStore.getMessages(any())).thenReturn(rounds(1));
+        CompanionHintStreamAssistant hintAssistant = mock(CompanionHintStreamAssistant.class);
+        when(hintAssistant.hint(anyString(), anyString())).thenAnswer(invocation -> new CompletingTokenStream(
+                "{\"track\":\"BUG\",\"message\":\"看看第 3 行的边界\",\"edits\":[]}"));
+        when(assistantFactory.hintStreamAssistant(any(), any())).thenReturn(hintAssistant);
+        when(prompts.hintMessage(any(), any(), anyString(), anyString(), anyInt())).thenReturn("prompt");
+
+        service.hintStream(user, hintRequest());
+
+        // JSON 格式说明和一次性的提示一样加在用户消息后面
+        verify(hintAssistant).hint("system", "prompt" + CompanionHintStreamAssistant.FORMAT);
+        ArgumentCaptor<CompanionMessage> saved = ArgumentCaptor.forClass(CompanionMessage.class);
+        verify(messageService).saveMessage(saved.capture(), any());
+        assertEquals("看看第 3 行的边界", saved.getValue().getContent());
+        assertEquals(CompanionMessageTypeEnum.HINT.getValue(), saved.getValue().getType());
+        verify(sessionService).updateHintTrack(9L, HintTrackEnum.BUG);
+        // 做完了才还调用许可
+        aiCallGuard.acquire(USER_ID).close();
+    }
+
+    @Test
+    void aStreamedHintUsesWhatItCanFromAnAnswerThatIsNotQuiteRight() {
+        HintAnswer answer = CompanionServiceImpl.parseStreamedHint("{\"track\":\"MAYBE\",\"message\":\"先想想\","
+                + "\"edits\":[{\"oldText\":\"a\"},{\"oldText\":\"b\",\"newText\":\"c\"}]}", "先想想",
+                TraceRecorder.disabled());
+        assertNull(answer.getTrack());
+        assertEquals("先想想", answer.getMessage());
+        assertEquals(1, answer.getEdits().size());
+
+        // JSON 写到一半断了：用已经推给页面的字
+        assertEquals("写到一半", CompanionServiceImpl.parseStreamedHint("{\"track\":\"IDEA\",\"message\":\"写到一半",
+                "写到一半", TraceRecorder.disabled()).getMessage());
+
+        BusinessException error = assertThrows(BusinessException.class, () ->
+                CompanionServiceImpl.parseStreamedHint("{\"track\":\"IDEA\"}", "", TraceRecorder.disabled()));
+        assertEquals(ErrorCode.AI_UPSTREAM_ERROR.getCode(), error.getCode());
+    }
+
+    @Test
+    void aChatThatBreaksBeforeTheModelStartsTellsTheStreamAndFreesTheUser() {
+        when(prompts.chatMessage(any(), any(), anyString(), any(), anyString())).thenThrow(new IllegalStateException("坏了"));
+
+        // 推流已经开始了：错误发进流里，不抛给 Controller
+        service.chat(user, chatRequest());
+
+        aiCallGuard.acquire(USER_ID).close();
+    }
+
+    @Test
+    void aStreamedCompactionFoldsTheConversation() {
+        when(memoryStore.getMessages(any())).thenReturn(rounds(6));
+        when(messageService.userQuestions(anyLong())).thenReturn(UserQuestions.none());
+        when(memoryCompactor.compact(any(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
+                .thenReturn(Optional.of(new MemoryCompactor.CompactionResult("笔记", 5, 1, 500)));
+
+        service.compactStream(user, compactRequest());
+
+        verify(memoryCompactor).compact(any(TurnMemory.class), any(), any(), any(), eq(4), eq(1), any(), any());
+        verify(conversationService).updateContextTokens(CONVERSATION_ID, 500);
+        aiCallGuard.acquire(USER_ID).close();
+        assertEquals(0, syncCallLimiter.inUse());
+    }
+
+    @Test
+    void aStreamedCompactionWhileTheSiteIsBusyDoesNotLockTheUser() {
+        AiSyncCallLimiter.Permit first = syncCallLimiter.acquire();
+        AiSyncCallLimiter.Permit second = syncCallLimiter.acquire();
+        when(memoryStore.getMessages(any())).thenReturn(rounds(6));
+
+        service.compactStream(user, compactRequest());
+
+        verify(memoryCompactor, never()).compact(any(), any(), any(), any(), anyInt(), anyInt(), any(), any());
+        aiCallGuard.acquire(USER_ID).close();
+        first.close();
+        second.close();
+        assertEquals(0, syncCallLimiter.inUse());
     }
 
     /**
@@ -908,6 +994,8 @@ class CompanionServiceImplTest {
 
     private static final class CompletingTokenStream implements TokenStream {
 
+        private final String text;
+
         private Consumer<String> partialHandler = text -> {
         };
 
@@ -956,11 +1044,24 @@ class CompanionServiceImplTest {
             return this;
         }
 
+        CompletingTokenStream() {
+            this("看第 1 行");
+        }
+
+        /**
+         * 回答按 5 个字符一段吐出来
+         */
+        CompletingTokenStream(String text) {
+            this.text = text;
+        }
+
         @Override
         public void start() {
-            partialHandler.accept("看第 1 行");
+            for (int start = 0; start < text.length(); start += 5) {
+                partialHandler.accept(text.substring(start, Math.min(text.length(), start + 5)));
+            }
             completeHandler.accept(ChatResponse.builder()
-                    .aiMessage(AiMessage.from("看第 1 行"))
+                    .aiMessage(AiMessage.from(text))
                     .tokenUsage(new TokenUsage(1200, 300))
                     .build());
         }
@@ -974,6 +1075,18 @@ class CompanionServiceImplTest {
         request.setConversationId(CONVERSATION_ID);
         request.setMessage("帮我看看");
         request.setSnapshot(snapshot);
+        return request;
+    }
+
+    private static CompanionHintRequest hintRequest() {
+        CompanionHintRequest request = new CompanionHintRequest();
+        request.setConversationId(CONVERSATION_ID);
+        return request;
+    }
+
+    private static CompanionCompactRequest compactRequest() {
+        CompanionCompactRequest request = new CompanionCompactRequest();
+        request.setConversationId(CONVERSATION_ID);
         return request;
     }
 

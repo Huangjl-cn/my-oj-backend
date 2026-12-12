@@ -2,6 +2,7 @@ package com.hjl.oj.ai.config;
 
 import com.hjl.oj.ai.call.AiCallGuard;
 import com.hjl.oj.ai.call.AiSyncCallLimiter;
+import com.hjl.oj.ai.call.AiWorkers;
 import com.hjl.oj.ai.key.ApiKeyCipher;
 import com.hjl.oj.ai.key.ApiKeyVerifier;
 import com.hjl.oj.ai.key.DeepSeekApiKeyVerifier;
@@ -64,6 +65,11 @@ public class AiConfig {
     @Bean
     public AiSyncCallLimiter aiSyncCallLimiter() {
         return new AiSyncCallLimiter(properties.getSyncCallLimit());
+    }
+
+    @Bean
+    public AiWorkers aiWorkers() {
+        return new AiWorkers();
     }
 
     static void validate(AiProperties properties) {
