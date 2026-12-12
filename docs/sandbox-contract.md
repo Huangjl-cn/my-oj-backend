@@ -62,7 +62,7 @@
 - 只带 `inputHash`：沙箱缓存里有就用（复制成用例的输入文件，不读进内存），没有就**整个请求不执行**，回 HTTP 409 和缺的指纹：`{"missing": ["…", "…"]}`。后端带上这些的原文（和指纹）再发一次；补发时又碰上缺的（刚被挤出缓存）就全部带上原文再发。
 - 带 `input` 和 `inputHash`：沙箱核对指纹，对不上回 HTTP 400；对上了存进缓存，照常执行。
 - 只带 `input`：和 v1 一样，不缓存。
-- 缓存在沙箱的磁盘上（`codesandbox.case-cache.dir`，默认系统临时目录下的 `oj-sandbox-case-cache`），总量超过 `codesandbox.case-cache.max-bytes`（默认 256MB）时按最后用到的时间删最旧的；删了只是下次要补发。
+- 缓存在沙箱的磁盘上（`codesandbox.case-cache.dir`，默认沙箱工作目录下的 `case-cache`，服务器上是 `/var/lib/oj-code-sandbox/case-cache`），总量超过 `codesandbox.case-cache.max-bytes`（默认 256MB）时按最后用到的时间删最旧的；删了只是下次要补发。
 - 后端（`RemoteCodeSandbox`）：有只带指纹的用例才走 v2；沙箱回 404（还不认 v2 的旧版本）就带上全部原文走 v1，之后 10 分钟内都直接走 v1。所以先上后端、先上沙箱都行，旧沙箱不会拿空输入跑。v2 的其余规则（签名、限流、响应、错误）和 v1 一样。
 - 标程运行仍然带原文走 v1（用例可能还没保存）。
 
