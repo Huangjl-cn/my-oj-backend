@@ -3,8 +3,10 @@ package com.hjl.oj.exception;
 import com.hjl.oj.common.BaseResponse;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.common.ResultUtils;
+import io.lettuce.core.RedisCommandTimeoutException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -53,6 +55,13 @@ class GlobalExceptionHandlerTest {
                 .andExpect(jsonPath("$.code").value(ErrorCode.SYSTEM_ERROR.getCode()));
     }
 
+    @Test
+    void redisBeingDownSaysTryAgainLater() throws Exception {
+        mvc.perform(get("/probe/redis"))
+                .andExpect(jsonPath("$.code").value(ErrorCode.SYSTEM_ERROR.getCode()))
+                .andExpect(jsonPath("$.message").value(RedisFailures.MESSAGE));
+    }
+
     @RestController
     static class Probe {
 
@@ -69,6 +78,12 @@ class GlobalExceptionHandlerTest {
         @GetMapping("/probe/boom")
         BaseResponse<Void> boom() {
             throw new IllegalStateException("坏了");
+        }
+
+        @GetMapping("/probe/redis")
+        BaseResponse<Void> redis() {
+            throw new QueryTimeoutException("Redis command timed out",
+                    new RedisCommandTimeoutException("Command timed out after 500 millisecond(s)"));
         }
     }
 }
