@@ -21,6 +21,7 @@ import com.hjl.oj.companion.hint.HintLadder;
 import com.hjl.oj.companion.memory.MemoryCompactor;
 import com.hjl.oj.companion.memory.MysqlChatMemoryStore;
 import com.hjl.oj.companion.memory.TurnMemory;
+import com.hjl.oj.companion.memory.UserQuestions;
 import com.hjl.oj.companion.prompt.CompanionPrompts;
 import com.hjl.oj.companion.tool.CodeEditTools;
 import com.hjl.oj.companion.tool.CodeRewriteTools;
@@ -186,7 +187,7 @@ class CompanionServiceImplTest {
         when(aiSettingService.getHintMode(USER_ID)).thenReturn(HintModeEnum.GUIDED);
         when(aiSettingService.isSubmitReactionEnabled(USER_ID)).thenReturn(true);
         when(aiSettingService.getThinkingEffort(USER_ID)).thenReturn(ThinkingEffort.LOW);
-        when(aiSettingService.getContextWindow(USER_ID)).thenReturn(1_000_000);
+        when(aiSettingService.getContextSetting(USER_ID)).thenReturn(new AiSettingService.ContextSetting(1_000_000, true));
         when(aiSettingService.requireCredential(USER_ID)).thenReturn(new AiCredential(null, "deepseek-flash"));
         when(prompts.systemMessage(any())).thenReturn("system");
         when(memoryStore.getMessages(any())).thenReturn(List.of());
@@ -636,6 +637,34 @@ class CompanionServiceImplTest {
     }
 
     @Test
+    void compactionGetsEveryQuestionOfTheConversation() {
+        when(memoryStore.getMessages(any())).thenReturn(rounds(9));
+        conversation.setContextTokens(70_000);
+        streamingChat();
+        UserQuestions questions = new UserQuestions(List.of("上次压缩前的问题"), List.of("问题 1", "问题 2"));
+        when(messageService.userQuestions(CONVERSATION_ID)).thenReturn(questions);
+
+        service.chat(user, chatRequest());
+
+        verify(memoryCompactor).compact(any(TurnMemory.class), any(), any(), any(), anyInt(), anyInt(), eq(questions));
+    }
+
+    @Test
+    void withAutoCompactionOffItWaitsUntilTheWindowIsNearlyFull() {
+        when(aiSettingService.getContextSetting(USER_ID)).thenReturn(new AiSettingService.ContextSetting(1_000_000, false));
+        when(memoryStore.getMessages(any())).thenReturn(rounds(9));
+        conversation.setContextTokens(700_000);
+        streamingChat();
+
+        service.chat(user, chatRequest());
+        verify(memoryCompactor, never()).compact(any(), any(), any(), any(), anyInt(), anyInt(), any());
+
+        conversation.setContextTokens(800_000);
+        service.chat(user, chatRequest());
+        verify(memoryCompactor).compact(any(TurnMemory.class), any(), any(), any(), eq(4), eq(4), any());
+    }
+
+    @Test
     void autoCompactionWaitsForEnoughRoundsAndBelowTheLine() {
         when(memoryStore.getMessages(any())).thenReturn(rounds(6));
         conversation.setContextTokens(70_000);
@@ -664,6 +693,20 @@ class CompanionServiceImplTest {
         assertEquals(64_000, vo.getContextUsage().getCompactTokens());
         assertEquals(0.064, vo.getContextUsage().getCompactRatio(), 1e-9);
         assertEquals(1_000_000, vo.getContextUsage().getLimitTokens());
+    }
+
+    @Test
+    void contextUsageWithAutoCompactionOffHasOnlyTheRatio() {
+        when(aiSettingService.getContextSetting(USER_ID)).thenReturn(new AiSettingService.ContextSetting(1_000_000, false));
+        when(memoryStore.getMessages(any())).thenReturn(rounds(1));
+        CompanionHintRequest request = new CompanionHintRequest();
+        request.setConversationId(CONVERSATION_ID);
+        stubHint("先想想");
+
+        CompanionHintVO vo = service.hint(user, request);
+
+        assertNull(vo.getContextUsage().getCompactTokens());
+        assertEquals(0.8, vo.getContextUsage().getCompactRatio(), 1e-9);
     }
 
     @Test
@@ -778,7 +821,7 @@ class CompanionServiceImplTest {
         when(chatAssistant.chat(anyString(), anyString())).thenAnswer(invocation -> new CompletingTokenStream());
         when(assistantFactory.chatAssistant(any(), any(), any(), any())).thenReturn(chatAssistant);
         when(prompts.chatMessage(any(), any(), anyString(), any(), anyString())).thenReturn("prompt");
-        when(messageService.userQuestions(anyLong(), anyInt())).thenReturn(List.of());
+        when(messageService.userQuestions(anyLong())).thenReturn(UserQuestions.none());
     }
 
     @SuppressWarnings("unchecked")

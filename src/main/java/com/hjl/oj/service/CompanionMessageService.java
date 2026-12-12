@@ -2,6 +2,7 @@ package com.hjl.oj.service;
 
 import com.baomidou.mybatisplus.spring.service.IService;
 import com.hjl.oj.companion.edit.CodeEditProposal;
+import com.hjl.oj.companion.memory.UserQuestions;
 import com.hjl.oj.companion.note.NoteProposal;
 import com.hjl.oj.model.dto.companion.CodeQuote;
 import com.hjl.oj.model.entity.CompanionConversation;
@@ -81,9 +82,9 @@ public interface CompanionMessageService extends IService<CompanionMessage> {
     List<CompanionMessage> reactionsSince(long conversationId, Date since, int limit);
 
     /**
-     * 用户在这段对话里说过的话，按时间正序
+     * 用户在这段对话里问过的问题（原文，按时间正序），按上一次压缩分成之前的和之后的
      */
-    List<String> userQuestions(long conversationId, int limit);
+    UserQuestions userQuestions(long conversationId);
 
     CompanionMessageVO toVO(CompanionMessage message);
 }

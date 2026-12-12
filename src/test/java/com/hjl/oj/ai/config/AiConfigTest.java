@@ -55,9 +55,17 @@ class AiConfigTest {
         AiProperties.Companion companion = new AiProperties.Companion();
 
         // 100 万窗口的 80% 是 80 万，6.4 万先到
-        assertEquals(64_000, companion.compactThreshold(1_000_000));
+        assertEquals(64_000, companion.compactThreshold(1_000_000, true));
         // 小窗口的模型按比例
-        assertEquals(51_200, companion.compactThreshold(64_000));
+        assertEquals(51_200, companion.compactThreshold(64_000, true));
+    }
+
+    @Test
+    void withAutoCompactionOffOnlyTheNearlyFullLineIsLeft() {
+        AiProperties.Companion companion = new AiProperties.Companion();
+
+        assertEquals(800_000, companion.compactThreshold(1_000_000, false));
+        assertEquals(51_200, companion.compactThreshold(64_000, false));
     }
 
     static AiProperties validProperties() {

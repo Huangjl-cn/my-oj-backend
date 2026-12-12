@@ -63,6 +63,11 @@ public class UserAiSetting implements Serializable {
      */
     private Integer submitReaction;
 
+    /**
+     * 自动压缩上下文：1 到 compact-tokens 就压（默认）/ 0 只在快满（窗口的 compact-ratio）时压
+     */
+    private Integer autoCompact;
+
     private Date createTime;
 
     private Date updateTime;

@@ -28,6 +28,7 @@ import com.hjl.oj.companion.memory.MemoryCompactor;
 import com.hjl.oj.companion.memory.MemoryTranscript;
 import com.hjl.oj.companion.memory.MysqlChatMemoryStore;
 import com.hjl.oj.companion.memory.TurnMemory;
+import com.hjl.oj.companion.memory.UserQuestions;
 import com.hjl.oj.companion.note.NoteEditSession;
 import com.hjl.oj.companion.note.NoteProposal;
 import com.hjl.oj.companion.prompt.CompanionPrompts;
@@ -142,8 +143,6 @@ public class CompanionServiceImpl implements CompanionService {
     static final int RECENT_EVENT_LIMIT = 5;
 
     static final int PREVIOUS_SUBMISSION_LIMIT = 20;
-
-    static final int USER_QUESTION_LIMIT = 200;
 
     static final int MAX_QUOTE_CHARS = 4000;
 
@@ -784,18 +783,18 @@ public class CompanionServiceImpl implements CompanionService {
     }
 
     /**
-     * 上下文占用到了压缩线（{@link AiProperties.Companion#compactThreshold}）时，在本轮调用前先压缩记忆。
-     * 至少攒够 keep-recent-rounds 轮才压：最近几轮本身就很长时，不会每轮都多调用一次模型
+     * 上下文占用到了压缩线（{@link AiProperties.Companion#compactThreshold}，用户关了自动压缩时只有快满那条）时，
+     * 在本轮调用前先压缩记忆。至少攒够 keep-recent-rounds 轮才压：最近几轮本身就很长时，不会每轮都多调用一次模型
      *
      * @param holdsSyncPermit 调用方已经占着同步调用的名额（提示）；没有时自己拿，拿不到这一轮先不压
      */
     private boolean compactIfNeeded(Target target, AiCredential credential, String systemPrompt, TurnMemory memory,
                                     boolean holdsSyncPermit) {
-        int window = aiSettingService.getContextWindow(target.userId());
+        AiSettingService.ContextSetting context = aiSettingService.getContextSetting(target.userId());
         Integer tokens = target.conversation().getContextTokens();
         int used = tokens == null ? 0 : tokens;
         AiProperties.Companion settings = aiProperties.getCompanion();
-        if (used < settings.compactThreshold(window)) {
+        if (used < settings.compactThreshold(context.contextWindow(), context.autoCompact())) {
             return false;
         }
         int keep = settings.getKeepRecentRounds();
@@ -824,7 +823,7 @@ public class CompanionServiceImpl implements CompanionService {
         if (!MemoryCompactor.hasEnoughToFold(memory.messages(), keep, minFoldRounds)) {
             return Optional.empty();
         }
-        List<String> questions = companionMessageService.userQuestions(conversation.getId(), USER_QUESTION_LIMIT);
+        UserQuestions questions = companionMessageService.userQuestions(conversation.getId());
         TraceRecorder trace = startTrace(target, CompanionMessageTypeEnum.COMPACTION, reason);
         try {
             Optional<MemoryCompactor.CompactionResult> result = memoryCompactor.compact(memory, target.memoryId(),
@@ -1004,13 +1003,18 @@ public class CompanionServiceImpl implements CompanionService {
         return new HintState(HintTrackEnum.getEnumByValue(session.getHintTrack()), level, mode);
     }
 
+    /**
+     * 关了自动压缩时压缩线只按窗口的比例，不给 compactTokens（换了模型时前端按比例画线）
+     */
     private ContextUsageVO contextUsage(long userId, Integer usedTokens, boolean estimated) {
         int used = usedTokens == null ? 0 : usedTokens;
-        int limit = aiSettingService.getContextWindow(userId);
+        AiSettingService.ContextSetting context = aiSettingService.getContextSetting(userId);
+        int limit = context.contextWindow();
         AiProperties.Companion settings = aiProperties.getCompanion();
-        int threshold = settings.compactThreshold(limit);
+        int threshold = settings.compactThreshold(limit, context.autoCompact());
         return new ContextUsageVO(used, limit, limit == 0 ? 0 : (double) used / limit,
-                limit == 0 ? settings.getCompactRatio() : (double) threshold / limit, threshold, estimated);
+                limit == 0 ? settings.getCompactRatio() : (double) threshold / limit,
+                context.autoCompact() ? threshold : null, estimated);
     }
 
     /**

@@ -77,13 +77,13 @@ public class AiProperties {
         private String personaName;
 
         /**
-         * 上下文占用达到窗口的该比例时，发送前自动压缩记忆
+         * 上下文占用达到窗口的该比例时，发送前自动压缩记忆。用户关了自动压缩也按这条压：到了窗口上限模型会直接拒绝请求
          */
         private double compactRatio = 0.8;
 
         /**
-         * 上下文占用达到这么多 token 时也压缩（取和 compact-ratio 两者中先到的）：窗口有 100 万 token，
-         * 只按比例的话几乎不会压缩，记忆越积越大，每次调用都要整份读写、整份发给模型
+         * 开着自动压缩（用户设置，默认开）时，上下文占用达到这么多 token 也压缩（取和 compact-ratio 两者中先到的）：
+         * 窗口有 100 万 token，只按比例的话几乎不会压缩，记忆越积越大，每次调用都要整份读写、整份发给模型
          */
         private int compactTokens = 64000;
 
@@ -104,9 +104,11 @@ public class AiProperties {
          * 上下文占用到多少 token 时自动压缩
          *
          * @param contextWindow 模型的上下文窗口
+         * @param autoCompact   用户开着自动压缩没有：关了只按 compact-ratio
          */
-        public int compactThreshold(int contextWindow) {
-            return (int) Math.min((long) (contextWindow * compactRatio), compactTokens);
+        public int compactThreshold(int contextWindow, boolean autoCompact) {
+            int byRatio = (int) (contextWindow * compactRatio);
+            return autoCompact ? Math.min(byRatio, compactTokens) : byRatio;
         }
     }
 }

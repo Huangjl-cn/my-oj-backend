@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -66,7 +67,7 @@ class MemoryCompactorTest {
         when(store.getMessages(MEMORY_ID)).thenReturn(messages);
 
         Optional<MemoryCompactor.CompactionResult> result =
-                compactor.compact(store, MEMORY_ID, assistant, "系统", 2, 1, List.of("第一轮问题", "第二轮问题"));
+                compactor.compact(store, MEMORY_ID, assistant, "系统", 2, 1, since("第一轮问题", "第二轮问题"));
 
         assertTrue(result.isPresent());
         assertEquals(1, result.get().compactedRounds());
@@ -87,11 +88,80 @@ class MemoryCompactorTest {
         when(store.getMessages(MEMORY_ID)).thenReturn(List.of(user("问题一"), AiMessage.from("答一"),
                 user("问题二"), AiMessage.from("答二")));
 
-        String note = compactor.compact(store, MEMORY_ID, assistant, "系统", 1, 1, List.of("问题一", "问题二"))
+        String note = compactor.compact(store, MEMORY_ID, assistant, "系统", 1, 1, since("问题一", "问题二"))
                 .orElseThrow().note();
 
         assertTrue(note.contains("## 解题进展"));
-        assertTrue(note.contains("## 用户问过的问题（原文）\n- 问题一\n- 问题二"));
+        assertTrue(note.endsWith("## 用户问过的问题（原文）\n1. 问题一\n2. 问题二"));
+    }
+
+    @Test
+    void keepsEveryQuestionSinceLastCompactionInFull() {
+        when(store.getMessages(MEMORY_ID)).thenReturn(List.of(user("问题一"), AiMessage.from("答一"),
+                user("问题二"), AiMessage.from("答二")));
+        List<String> asked = new ArrayList<>();
+        for (int i = 0; i < 80; i++) {
+            asked.add("第 " + i + " 个问题" + "很长".repeat(400) + "\n第二行 " + i);
+        }
+
+        String note = compactor.compact(store, MEMORY_ID, assistant, "系统", 1, 1,
+                new UserQuestions(List.of(), asked)).orElseThrow().note();
+
+        // 不截断、不限条数，换行保留（后面的行缩进到编号后面）
+        for (int i = 0; i < 80; i++) {
+            String number = (i + 1) + ". ";
+            assertTrue(note.contains(number + asked.get(i).replace("\n", "\n" + " ".repeat(number.length()))));
+        }
+        assertFalse(note.contains("更早的"));
+    }
+
+    @Test
+    void earlierQuestionsFillUpToLimitFromTheLatest() {
+        when(store.getMessages(MEMORY_ID)).thenReturn(List.of(user("问题一"), AiMessage.from("答一"),
+                user("问题二"), AiMessage.from("答二")));
+        // 每个正好 1000 字：上限 2 万字放得下最近的 20 个
+        List<String> earlier = new ArrayList<>();
+        for (int i = 0; i < 30; i++) {
+            earlier.add(String.format("早先%02d", i) + "x".repeat(996));
+        }
+
+        String note = compactor.compact(store, MEMORY_ID, assistant, "系统", 1, 1,
+                new UserQuestions(earlier, List.of("这次的问题"))).orElseThrow().note();
+
+        assertEquals(20_000, MemoryCompactor.EARLIER_QUESTIONS_CHARS);
+        assertTrue(note.contains("（更早的 10 个问题见上面的笔记）"));
+        assertFalse(note.contains("早先09x"));
+        assertTrue(note.contains("\n1. 早先10x"));
+        assertTrue(note.endsWith("21. 这次的问题"));
+    }
+
+    @Test
+    void questionsListedInOldNoteAreNotSentToModel() {
+        when(store.getMessages(MEMORY_ID)).thenReturn(List.of(
+                UserMessage.from(MemoryCompactor.NOTE_PREFIX + "旧笔记内容\n\n## 用户问过的问题（原文）\n- 旧问题"),
+                AiMessage.from(MemoryCompactor.NOTE_ACK),
+                user("新问题"), AiMessage.from("新回答"),
+                user("最新问题"), AiMessage.from("最新回答")));
+
+        String note = compactor.compact(store, MEMORY_ID, assistant, "系统", 1, 1,
+                new UserQuestions(List.of("旧问题"), List.of("新问题", "最新问题"))).orElseThrow().note();
+
+        assertTrue(compactionInputs.get(0).contains("PREVIOUS=旧笔记内容\nTRANSCRIPT="));
+        assertFalse(compactionInputs.get(0).contains("旧问题"));
+        assertTrue(note.endsWith("## 用户问过的问题（原文）\n1. 旧问题\n2. 新问题\n3. 最新问题"));
+    }
+
+    @Test
+    void dropsQuestionSectionTheModelWroteItself() {
+        CompanionCompactionAssistant copying = (systemPrompt, message) -> Result.<String>builder()
+                .content("## 解题进展\n哈希表\n\n## 用户问过的问题（原文）\n- 模型抄的").build();
+        when(store.getMessages(MEMORY_ID)).thenReturn(List.of(user("问题一"), AiMessage.from("答一"),
+                user("问题二"), AiMessage.from("答二")));
+
+        String note = compactor.compact(store, MEMORY_ID, copying, "系统", 1, 1, since("问题一"))
+                .orElseThrow().note();
+
+        assertEquals("## 解题进展\n哈希表\n\n## 用户问过的问题（原文）\n1. 问题一", note);
     }
 
     @Test
@@ -101,7 +171,7 @@ class MemoryCompactorTest {
                 user("新问题"), AiMessage.from("新回答"),
                 user("最新问题"), AiMessage.from("最新回答")));
 
-        compactor.compact(store, MEMORY_ID, assistant, "系统", 1, 1, List.of());
+        compactor.compact(store, MEMORY_ID, assistant, "系统", 1, 1, UserQuestions.none());
 
         assertTrue(compactionInputs.get(0).contains("PREVIOUS=旧笔记内容"));
         assertTrue(compactionInputs.get(0).contains("新问题"));
@@ -111,7 +181,7 @@ class MemoryCompactorTest {
     void doesNothingWithoutHistory() {
         when(store.getMessages(MEMORY_ID)).thenReturn(List.of(SystemMessage.from("系统")));
 
-        assertTrue(compactor.compact(store, MEMORY_ID, assistant, "系统", 4, 1, List.of()).isEmpty());
+        assertTrue(compactor.compact(store, MEMORY_ID, assistant, "系统", 4, 1, UserQuestions.none()).isEmpty());
         verify(store, never()).updateMessages(eq(MEMORY_ID), any());
     }
 
@@ -125,6 +195,10 @@ class MemoryCompactorTest {
         ArgumentCaptor<List<ChatMessage>> captor = ArgumentCaptor.forClass(List.class);
         verify(store).updateMessages(eq(MEMORY_ID), captor.capture());
         return captor;
+    }
+
+    private static UserQuestions since(String... questions) {
+        return new UserQuestions(List.of(), List.of(questions));
     }
 
     private static UserMessage user(String said) {

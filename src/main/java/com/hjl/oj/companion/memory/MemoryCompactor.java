@@ -19,6 +19,10 @@ import java.util.Optional;
  *
  * <p>压缩后的记忆 = [笔记（用户消息）, 确认（陪练消息）] + 最近几轮。再次压缩时用"旧笔记 + 新一段对话"合并出新笔记；
  * 待整理的内容超过单次处理上限时分段滚动压缩，因此不管历史多长都能跑完。系统消息不保存，下一次调用时由 AI Service 重新加上。
+ *
+ * <p>用户的提问不交给模型整理，由这里附在笔记最后（{@link #withUserQuestions}）：上一次压缩以来问的全部原文附上，
+ * 不截断、不限条数；更早的在 {@link #EARLIER_QUESTIONS_CHARS} 字以内从最近的往前附，再早的只在笔记里。
+ * 旧笔记交给模型之前先去掉这一节，免得模型照抄一遍。
  */
 @Component
 public class MemoryCompactor {
@@ -32,9 +36,12 @@ public class MemoryCompactor {
      */
     static final int CHUNK_CHARS = 200_000;
 
-    static final int MAX_QUESTION_CHARS = 300;
+    static final String QUESTIONS_HEADING = "## 用户问过的问题（原文）";
 
-    static final int MAX_QUESTIONS = 50;
+    /**
+     * 上一次压缩之前问的问题最多附这么多字（上一次压缩以来问的不受限制）：关了自动压缩的长对话也不会让这一节越攒越长
+     */
+    static final int EARLIER_QUESTIONS_CHARS = 20_000;
 
     private final CompanionPrompts companionPrompts;
 
@@ -47,12 +54,12 @@ public class MemoryCompactor {
      * @param keepRecentRounds 原样保留的最近轮数；历史不足时至少留下最后一轮
      * @param minFoldRounds    至少有这么多轮可以整理才整理：自动压缩时等于 keepRecentRounds，最近几轮本身就很长时
      *                         不会每轮都压缩一次（每次压缩都要多调用一次模型）；手动压缩时为 1
-     * @param userQuestions    用户在本题问过的问题（原文，按时间正序），写进笔记
+     * @param userQuestions    用户在这段对话里问过的问题（原文），附在笔记后面
      * @return 没有可整理的内容（或不到 minFoldRounds 轮）时返回空
      */
     public Optional<CompactionResult> compact(ChatMemoryStore memory, ConversationMemoryId memoryId,
                                               CompanionCompactionAssistant assistant, String systemPrompt,
-                                              int keepRecentRounds, int minFoldRounds, List<String> userQuestions) {
+                                              int keepRecentRounds, int minFoldRounds, UserQuestions userQuestions) {
         Rounds split = split(memory.getMessages(memoryId));
         List<List<ChatMessage>> rounds = split.rounds();
         int keep = keepOf(rounds, keepRecentRounds);
@@ -69,7 +76,7 @@ public class MemoryCompactor {
         for (String chunk : chunks(MemoryTranscript.render(older, Integer.MAX_VALUE))) {
             note = assistant.compact(systemPrompt, companionPrompts.compactionMessage(note, chunk)).content();
         }
-        String fullNote = withUserQuestions(note == null ? "" : note.strip(), userQuestions);
+        String fullNote = withUserQuestions(withoutQuestions(note == null ? "" : note), userQuestions);
 
         List<ChatMessage> compacted = new ArrayList<>();
         compacted.add(UserMessage.from(NOTE_PREFIX + fullNote));
@@ -108,7 +115,7 @@ public class MemoryCompactor {
                 continue;
             }
             if (i <= 1 && isNote(message)) {
-                previousNote = ((UserMessage) message).singleText().substring(NOTE_PREFIX.length());
+                previousNote = withoutQuestions(((UserMessage) message).singleText().substring(NOTE_PREFIX.length()));
                 if (i + 1 < messages.size() && messages.get(i + 1) instanceof AiMessage) {
                     i++;
                 }
@@ -138,20 +145,51 @@ public class MemoryCompactor {
         return chunks;
     }
 
-    static String withUserQuestions(String note, List<String> userQuestions) {
-        StringBuilder text = new StringBuilder(note);
-        if (!userQuestions.isEmpty()) {
-            text.append("\n\n## 用户问过的问题（原文）\n");
-            List<String> latest = userQuestions.subList(Math.max(0, userQuestions.size() - MAX_QUESTIONS), userQuestions.size());
-            for (String question : latest) {
-                String trimmed = question.strip();
-                if (trimmed.length() > MAX_QUESTION_CHARS) {
-                    trimmed = trimmed.substring(0, MAX_QUESTION_CHARS) + "……";
-                }
-                text.append("- ").append(trimmed.replace("\n", " ")).append("\n");
-            }
+    /**
+     * 笔记后面附上用户问过的问题：上一次压缩以来的全部原文（保留换行），更早的在字数上限内从最近的往前取
+     */
+    static String withUserQuestions(String note, UserQuestions questions) {
+        List<String> earlier = questions.earlier();
+        int from = earlier.size();
+        int chars = 0;
+        while (from > 0 && chars + earlier.get(from - 1).length() <= EARLIER_QUESTIONS_CHARS) {
+            chars += earlier.get(--from).length();
+        }
+        List<String> listed = new ArrayList<>(earlier.subList(from, earlier.size()));
+        listed.addAll(questions.sinceLastCompaction());
+        listed.removeIf(String::isBlank);
+        if (listed.isEmpty()) {
+            return note;
+        }
+        StringBuilder text = new StringBuilder(note).append("\n\n").append(QUESTIONS_HEADING).append('\n');
+        if (from > 0) {
+            text.append("（更早的 ").append(from).append(" 个问题见上面的笔记）\n");
+        }
+        for (int i = 0; i < listed.size(); i++) {
+            appendQuestion(text, i + 1, listed.get(i));
         }
         return text.toString().strip();
+    }
+
+    /**
+     * 编号列表的一项，多行的问题后面几行缩进到编号后面
+     */
+    private static void appendQuestion(StringBuilder text, int number, String question) {
+        String prefix = number + ". ";
+        String indent = " ".repeat(prefix.length());
+        String[] lines = question.strip().replace("\r\n", "\n").split("\n", -1);
+        text.append(prefix).append(lines[0]).append('\n');
+        for (int i = 1; i < lines.length; i++) {
+            text.append(lines[i].isBlank() ? "" : indent + lines[i]).append('\n');
+        }
+    }
+
+    /**
+     * 去掉笔记最后附的提问（旧笔记、以及模型自己写了这一节的），只留模型整理的部分
+     */
+    static String withoutQuestions(String note) {
+        int at = note.startsWith(QUESTIONS_HEADING) ? 0 : note.indexOf("\n" + QUESTIONS_HEADING);
+        return (at < 0 ? note : note.substring(0, at)).strip();
     }
 
     /**

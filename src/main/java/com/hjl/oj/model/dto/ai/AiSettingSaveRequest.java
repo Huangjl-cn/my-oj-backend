@@ -40,4 +40,9 @@ public class AiSettingSaveRequest implements Serializable {
      * 提交后点评：开或关
      */
     private Boolean submitReaction;
+
+    /**
+     * 自动压缩上下文：开或关
+     */
+    private Boolean autoCompact;
 }

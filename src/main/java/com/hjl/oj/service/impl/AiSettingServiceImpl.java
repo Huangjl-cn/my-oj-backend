@@ -92,6 +92,9 @@ public class AiSettingServiceImpl extends ServiceImpl<UserAiSettingMapper, UserA
         if (request.getSubmitReaction() != null) {
             update.setSubmitReaction(request.getSubmitReaction() ? 1 : 0);
         }
+        if (request.getAutoCompact() != null) {
+            update.setAutoCompact(request.getAutoCompact() ? 1 : 0);
+        }
         upsert(userId, update);
         return toVO(findByUserId(userId));
     }
@@ -154,17 +157,22 @@ public class AiSettingServiceImpl extends ServiceImpl<UserAiSettingMapper, UserA
         return setting == null || setting.getSubmitReaction() == null || setting.getSubmitReaction() != 0;
     }
 
+    private static boolean autoCompact(UserAiSetting setting) {
+        return setting == null || setting.getAutoCompact() == null || setting.getAutoCompact() != 0;
+    }
+
     private static ThinkingEffort thinkingEffort(UserAiSetting setting) {
         return setting == null ? ThinkingEffort.DEFAULT
                 : ThinkingEffort.fromValue(setting.getThinkingEffort()).orElse(ThinkingEffort.DEFAULT);
     }
 
     @Override
-    public int getContextWindow(long userId) {
-        String modelName = resolveModel(findByUserId(userId));
-        return aiProperties.getDeepseek().findModel(modelName)
+    public ContextSetting getContextSetting(long userId) {
+        UserAiSetting setting = findByUserId(userId);
+        int window = aiProperties.getDeepseek().findModel(resolveModel(setting))
                 .map(AiProperties.ModelOption::getContextWindow)
                 .orElseThrow();
+        return new ContextSetting(window, autoCompact(setting));
     }
 
     private UserAiSetting findByUserId(long userId) {
@@ -214,6 +222,7 @@ public class AiSettingServiceImpl extends ServiceImpl<UserAiSettingMapper, UserA
         vo.setHintMode((hintMode == null ? HintModeEnum.GUIDED : hintMode).getValue());
         vo.setThinkingEffort(thinkingEffort(setting).getValue());
         vo.setSubmitReaction(submitReaction(setting));
+        vo.setAutoCompact(autoCompact(setting));
         List<AiModelOptionVO> models = aiProperties.getDeepseek().getModels().stream()
                 .map(model -> new AiModelOptionVO(model.getId(), model.getDisplayName(), model.getContextWindow()))
                 .toList();

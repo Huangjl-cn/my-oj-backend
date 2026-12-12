@@ -13,6 +13,7 @@ import com.hjl.oj.model.dto.ai.AiSettingSaveRequest;
 import com.hjl.oj.model.entity.User;
 import com.hjl.oj.model.entity.UserAiSetting;
 import com.hjl.oj.model.vo.AiSettingVO;
+import com.hjl.oj.service.AiSettingService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -38,6 +39,8 @@ class AiSettingServiceImplTest {
 
     private static final long USER_ID = 7L;
 
+    private static final int PRO_WINDOW = 128_000;
+
     private final ApiKeyCipher cipher = new ApiKeyCipher(Base64.getEncoder().encodeToString(new byte[32]));
 
     private final ApiKeyVerifier verifier = mock(ApiKeyVerifier.class);
@@ -58,7 +61,7 @@ class AiSettingServiceImplTest {
         flash.setContextWindow(1_000_000);
         AiProperties.ModelOption pro = new AiProperties.ModelOption();
         pro.setId("deepseek-v4-pro");
-        pro.setContextWindow(1_000_000);
+        pro.setContextWindow(PRO_WINDOW);
         properties.getDeepseek().setModels(List.of(flash, pro));
         service = spy(new AiSettingServiceImpl(properties, cipher, verifier));
         user = new User();
@@ -147,6 +150,32 @@ class AiSettingServiceImplTest {
         existing.setSubmitReaction(0);
         assertFalse(service.getSettingVO(user).getSubmitReaction());
         assertFalse(service.isSubmitReactionEnabled(USER_ID));
+    }
+
+    @Test
+    void autoCompactIsOnUntilTurnedOff() {
+        doReturn(null).when(service).getOne(any(Wrapper.class));
+        assertTrue(service.getSettingVO(user).getAutoCompact());
+        assertEquals(new AiSettingService.ContextSetting(1_000_000, true), service.getContextSetting(USER_ID));
+
+        UserAiSetting existing = new UserAiSetting();
+        existing.setId(3L);
+        existing.setAutoCompact(1);
+        doReturn(existing).when(service).getOne(any(Wrapper.class));
+        doReturn(true).when(service).updateById(any(UserAiSetting.class));
+        AiSettingSaveRequest request = new AiSettingSaveRequest();
+        request.setAutoCompact(false);
+
+        service.saveSetting(user, request);
+
+        ArgumentCaptor<UserAiSetting> saved = ArgumentCaptor.forClass(UserAiSetting.class);
+        verify(service).updateById(saved.capture());
+        assertEquals(0, saved.getValue().getAutoCompact());
+        assertNull(saved.getValue().getSubmitReaction(), "别的设置不动");
+        existing.setAutoCompact(0);
+        existing.setModel("deepseek-v4-pro");
+        assertFalse(service.getSettingVO(user).getAutoCompact());
+        assertEquals(new AiSettingService.ContextSetting(PRO_WINDOW, false), service.getContextSetting(USER_ID));
     }
 
     @Test

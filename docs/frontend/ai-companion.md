@@ -22,7 +22,7 @@ GET /api/companion/session?questionId=题目ID
 | `canCallModel` | 为 `false` 时没配 Key，引导用户去设置（提交后的反应仍可用，会返回兜底话术） |
 | `mockMode` | 开发环境的模拟模式，回复是固定话术 |
 | `personaName` | 陪练的名字 |
-| `contextUsage` | 当前对话的 `{usedTokens, limitTokens, ratio, compactRatio, compactTokens, estimated}`：`compactTokens` 是到多少 token 自动压缩，`compactRatio` = `compactTokens / limitTokens` |
+| `contextUsage` | 当前对话的 `{usedTokens, limitTokens, ratio, compactRatio, compactTokens, estimated}`：`compactTokens` 是到多少 token 自动压缩，`compactRatio` = `compactTokens / limitTokens`；用户关了自动压缩时 `compactTokens` 为空，只在 `compactRatio`（窗口的 80%）时压 |
 | `messages` / `hasMoreMessages` | 当前对话最近的消息（按时间正序）；往前翻用 `GET /api/companion/messages?conversationId=&beforeId=最早一条的id` |
 
 消息 `type`：`chat` 聊天、`hint` 提示、`reaction` 提交后反应、`solution` 参考解法、`compaction` 压缩上下文（`content` 是压缩出的摘要，可以折叠展示）。用户选中代码提问时，消息带 `quote: {startLine, endLine, code}`。鸭鸭的回答带 `thinking`（思考过程，没开思考时为 null），聊天面板里直接展示。
@@ -247,6 +247,8 @@ POST /api/companion/note/reject  { "messageId": "...", "index": 0 }
 ## 七、记忆与上下文占用
 
 - 上下文占用到了 `compactTokens`（默认 6.4 万 token；窗口小的模型是窗口的 80%，取先到的）时，后端在下一次回答前自动压缩上下文；至少攒够 4 轮新对话才压，最近几轮本身就很长时不会每轮都压。全站同时等模型的太多时这一轮先不压，下一轮再说。
+- 用户在 AI 设置里关了自动压缩（`autoCompact: false`）时只在快满（窗口的 80%）时压：到了窗口上限模型会直接拒绝请求。
+- 压缩后的笔记（`compaction` 消息的正文）最后一节是「用户问过的问题（原文）」：上一次压缩以来用户问的全部原文附上（不截断、不限条数，保留换行）；更早的在 2 万字以内从最近的往前附，再早的只在笔记里。
 - 记忆和上下文占用按对话算，新对话从零开始。
 - 手动整理：`POST /api/companion/compact`，`{conversationId}`，返回 `{compacted, messageId, note, contextUsage}`；对话太短时 `compacted` 为 false。
 
@@ -254,15 +256,16 @@ POST /api/companion/note/reject  { "messageId": "...", "index": 0 }
 
 ```http
 GET    /api/ai/setting
-PUT    /api/ai/setting      { "apiKey": "sk-...", "model": "deepseek-flash", "hintMode": "guided", "thinkingEffort": "low", "submitReaction": true }
+PUT    /api/ai/setting      { "apiKey": "sk-...", "model": "deepseek-flash", "hintMode": "guided", "thinkingEffort": "low", "submitReaction": true, "autoCompact": true }
 DELETE /api/ai/setting/key
 ```
 
 - 字段都可以只传一部分；带 `apiKey` 时后端先校验再保存，失败返回具体原因。
-- 返回 `{provider, keyConfigured, keyHint, model, models, hintMode, thinkingEffort, submitReaction, mockMode}`，`keyHint` 形如 `****a1b2`，任何接口都不会返回完整 Key。
+- 返回 `{provider, keyConfigured, keyHint, model, models, hintMode, thinkingEffort, submitReaction, autoCompact, mockMode}`，`keyHint` 形如 `****a1b2`，任何接口都不会返回完整 Key。
 - `thinkingEffort`：聊天、提示、压缩上下文按它思考（DeepSeek 的 `reasoning_effort`）；提交后的反应不思考，看答案一直思考（选了 `none` 时用 `high`）。
 - `hintMode`：`guided` 按档位 / `direct` 有问必答（不限档位，可以直接改代码）。
 - `submitReaction`：提交后点评，默认 `true`。关了以后判完题不调 `/companion/react`（鸭鸭只按结果做一下本地的表情），对话里也没有点评；用户主动发消息（聊天、提示）时，后端把上次之后判完的提交结果（只有结果）随消息带给模型。
+- `autoCompact`：自动压缩上下文，默认 `true`（到 6.4 万 token 就压）。关了只在快满（窗口的 80%）时压，上下文长了每次回答更贵、更慢；改了以后 `contextUsage` 跟着变（见第七节）。
 
 ## 九、错误码
 

@@ -31,7 +31,7 @@ public class ContextUsageVO implements Serializable {
     @Schema(description = "达到这个比例时自动压缩上下文（= compactTokens / limitTokens）")
     private Double compactRatio;
 
-    @Schema(description = "达到这么多 token 时自动压缩上下文")
+    @Schema(description = "达到这么多 token 时自动压缩上下文；用户关了自动压缩时为空（只在 compactRatio 快满时压）")
     private Integer compactTokens;
 
     @Schema(description = "是否为估算值（刚压缩完、还没有调用过模型时）")
