@@ -52,6 +52,24 @@ public class QuestionJudgeCaseServiceImpl extends ServiceImpl<QuestionJudgeCaseM
     }
 
     @Override
+    public List<QuestionJudgeCase> listForJudge(long questionId) {
+        return this.list(new LambdaQueryWrapper<QuestionJudgeCase>()
+                .select(QuestionJudgeCase::getId, QuestionJudgeCase::getSortOrder, QuestionJudgeCase::getStdinHash,
+                        QuestionJudgeCase::getExpectedOutput)
+                .eq(QuestionJudgeCase::getQuestionId, questionId)
+                .orderByAsc(QuestionJudgeCase::getSortOrder));
+    }
+
+    @Override
+    public String inputOf(long caseId) {
+        QuestionJudgeCase row = this.getOne(new LambdaQueryWrapper<QuestionJudgeCase>()
+                .select(QuestionJudgeCase::getId, QuestionJudgeCase::getInput)
+                .eq(QuestionJudgeCase::getId, caseId));
+        ThrowUtils.throwIf(row == null, ErrorCode.NOT_FOUND_ERROR, "用例不存在了，可能刚改过题");
+        return row.getInput();
+    }
+
+    @Override
     public List<QuestionJudgeCaseVO> listSummaries(long questionId) {
         return baseMapper.listSummaries(questionId, INLINE_CHARS, PREVIEW_CHARS);
     }

@@ -19,7 +19,7 @@ public class ExampleCodeSandbox implements CodeSandbox {
     @Override
     public ExecuteCodeResponse executeCode(ExecuteCodeRequest executeCodeRequest) {
         List<String> outputList = executeCodeRequest.getCases().stream()
-                .map(ExecuteCaseRequest::getInput)
+                .map(ExecuteCaseRequest::inputText)
                 .map(input -> input == null ? "" : input.lines().findFirst().orElse(""))
                 .toList();
         // 只是把每个用例输入的第一行当输出，为了跑通流程

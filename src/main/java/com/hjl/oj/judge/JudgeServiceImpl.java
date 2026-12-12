@@ -144,22 +144,22 @@ public class JudgeServiceImpl implements JudgeService {
         String judgeCaseStr = question.getJudgeCase();
         JudgeCaseConfig judgeCaseConfig = judgeCaseDataService.deserialize(judgeCaseStr);
         judgeCaseDataService.validate(judgeCaseConfig);
-        List<QuestionJudgeCase> storedCases = questionJudgeCaseService.listByQuestionId(question.getId());
+        // 不读输入：判题请求只带输入的指纹，沙箱缓存着输入；要用时再取，见 JudgeTestCase
+        List<QuestionJudgeCase> storedCases = questionJudgeCaseService.listForJudge(question.getId());
         ThrowUtils.throwIf(storedCases.isEmpty(), ErrorCode.SYSTEM_ERROR, "题目没有判题用例");
         List<JudgeTestCase> judgeCases = storedCases.stream()
                 .map(stored -> {
+                    long caseId = stored.getId();
                     String expectedText = stored.getExpectedOutput();
                     // 比较到这个用例时才解析，见 JudgeTestCase
-                    return new JudgeTestCase(stored.getId(), stored.getInput(), expectedText,
-                            () -> judgeCaseDataService.readValue(expectedText));
+                    return new JudgeTestCase(caseId, () -> questionJudgeCaseService.inputOf(caseId),
+                            stored.getStdinHash(), expectedText, () -> judgeCaseDataService.readValue(expectedText));
                 })
                 .toList();
         ExecuteCodeRequest executeCodeRequest = ExecuteCodeRequest.builder()
                 .code(code)
                 .language(language)
-                .cases(judgeCases.stream()
-                        .map(judgeCase -> ExecuteCaseRequest.builder().input(judgeCase.input() + "\n").build())
-                        .toList())
+                .cases(judgeCases.stream().map(JudgeServiceImpl::sandboxCase).toList())
                 .timeLimit(sandboxTimeLimit(question, language))
                 .memoryLimit(sandboxMemoryLimit(question, language))
                 .build();
@@ -182,6 +182,20 @@ public class JudgeServiceImpl implements JudgeService {
         JudgeInfo judgeInfo = judgeManager.applyStrategy(judgeContext);
         // 结果列（是否通过、用时、内存、结果分类）和每人每题的状态由 finishSubmission 按判题信息算好一起写
         questionSubmitService.completeSubmissionAndUpdateStats(questionSubmit, JSONUtil.toJsonStr(judgeInfo));
+    }
+
+    /**
+     * 交给沙箱的一个用例：有指纹的只带指纹（沙箱缓存着输入，没缓存时 RemoteCodeSandbox 取原文补发），没有的带原文。
+     * 标准输入是用例的 input 加末尾换行，指纹也是按它算的（用例表的生成列 stdinHash）
+     */
+    static ExecuteCaseRequest sandboxCase(JudgeTestCase judgeCase) {
+        if (judgeCase.stdinHash() == null) {
+            return ExecuteCaseRequest.builder().input(judgeCase.input() + "\n").build();
+        }
+        return ExecuteCaseRequest.builder()
+                .inputHash(judgeCase.stdinHash())
+                .inputSource(() -> judgeCase.input() + "\n")
+                .build();
     }
 
     /**

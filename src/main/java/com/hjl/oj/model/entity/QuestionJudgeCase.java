@@ -1,6 +1,8 @@
 package com.hjl.oj.model.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
@@ -33,6 +35,12 @@ public class QuestionJudgeCase implements Serializable {
      * 程序从标准输入读到的内容：一行一个参数，每个值是 JSON，不含最后的换行
      */
     private String input;
+
+    /**
+     * 判题时的标准输入（input 加末尾换行）的 SHA-256：MySQL 的生成列，代码只读不写（V25）
+     */
+    @TableField(insertStrategy = FieldStrategy.NEVER, updateStrategy = FieldStrategy.NEVER)
+    private String stdinHash;
 
     /**
      * 预期输出（一个 JSON 值）

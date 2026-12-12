@@ -162,7 +162,7 @@ class JudgeServiceImplTest {
     void judgeClaimedFailsWhenTheQuestionHasNoCases() {
         Question question = question();
         when(judgeCaseDataService.deserialize(MOCKED_JUDGE_CASE_JSON)).thenReturn(new JudgeCaseConfig());
-        when(questionJudgeCaseService.listByQuestionId(2L)).thenReturn(List.of());
+        when(questionJudgeCaseService.listForJudge(2L)).thenReturn(List.of());
 
         assertEquals(JudgeOutcome.FAILED, judgeService.judgeClaimed(SUBMIT_ID));
 
@@ -270,9 +270,11 @@ class JudgeServiceImplTest {
     private void prepareJudgeCasesWithoutAnswer(Question question) {
         when(judgeCaseDataService.deserialize(question.getJudgeCase())).thenReturn(new JudgeCaseConfig());
         QuestionJudgeCase stored = new QuestionJudgeCase();
-        stored.setInput("1");
+        stored.setId(5L);
         stored.setExpectedOutput("1");
-        when(questionJudgeCaseService.listByQuestionId(question.getId())).thenReturn(List.of(stored));
+        when(questionJudgeCaseService.listForJudge(question.getId())).thenReturn(List.of(stored));
+        // 判题时不读输入，用到时再取
+        lenient().when(questionJudgeCaseService.inputOf(5L)).thenReturn("1");
         lenient().when(judgeCaseDataService.readValue("1")).thenReturn(IntNode.valueOf(1));
     }
 }

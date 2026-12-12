@@ -8,7 +8,7 @@
 
 | 项 | 值 |
 |---|---|
-| 地址 | `POST {codesandbox.url}/executeCode`，`codesandbox.url` 不带 `/executeCode` 后缀 |
+| 地址 | `POST {codesandbox.url}/executeCode`（判题用 v2：`POST {codesandbox.url}/v2/executeCode`，见下面「v2：只带输入的指纹」），`codesandbox.url` 不带 `/executeCode` 后缀 |
 | 请求体 | JSON，UTF-8 |
 | 鉴权 | 四个签名请求头，见 [沙箱调用鉴权](./sandbox-auth/README.md) |
 | 超时 | 连接超时是 `codesandbox.timeout`（毫秒）；读取超时是它再加上用例数 ×（单用例墙钟上限 + 1 秒），见下面的「资源限制」 |
@@ -42,6 +42,29 @@
 1. 一次请求只编译一次，按 `cases` 顺序逐条运行，一个用例没通过就停下。
 2. 标准输入原样交给程序：空格、换行、引号、`$(command)` 这类文本和中文都不变；空输入就是直接读到 EOF。
 3. CPU 时间超过 `timeLimit` 就结束程序；墙钟时间（`timeLimit × 2 + 1` 秒）兜住只睡眠、不占 CPU 的程序。
+
+## v2：只带输入的指纹
+
+一道题的用例输入最多 16MB，每次判题都整份发过去，后端读库、写 JSON，沙箱读请求体验签、解析成字符串，再写成文件，内存一下子涨几十 MB。v2 接口让用例只带标准输入的指纹，沙箱按指纹在磁盘上缓存输入：
+
+```json
+{
+  "code": "…", "language": "java", "timeLimit": 3000, "memoryLimit": 262144,
+  "cases": [
+    { "inputHash": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" },
+    { "input": "[3,2,4]\n6\n", "inputHash": "…" },
+    { "input": "1\n" }
+  ]
+}
+```
+
+- `inputHash`：标准输入（UTF-8 字节）的 SHA-256，小写十六进制。后端用的是用例表的生成列 `stdinHash`（`input` 加末尾换行，MySQL 自动算，见 `V25__judge_case_stdin_hash.sql`），补发原文时按原文重算。
+- 只带 `inputHash`：沙箱缓存里有就用（复制成用例的输入文件，不读进内存），没有就**整个请求不执行**，回 HTTP 409 和缺的指纹：`{"missing": ["…", "…"]}`。后端带上这些的原文（和指纹）再发一次；补发时又碰上缺的（刚被挤出缓存）就全部带上原文再发。
+- 带 `input` 和 `inputHash`：沙箱核对指纹，对不上回 HTTP 400；对上了存进缓存，照常执行。
+- 只带 `input`：和 v1 一样，不缓存。
+- 缓存在沙箱的磁盘上（`codesandbox.case-cache.dir`，默认沙箱工作目录下的 `case-cache`，服务器上是 `/var/lib/oj-code-sandbox/case-cache`），总量超过 `codesandbox.case-cache.max-bytes`（默认 256MB）时按最后用到的时间删最旧的；删了只是下次要补发。
+- 后端（`RemoteCodeSandbox`）：有只带指纹的用例才走 v2；沙箱回 404（还不认 v2 的旧版本）就带上全部原文走 v1，之后 10 分钟内都直接走 v1。所以先上后端、先上沙箱都行，旧沙箱不会拿空输入跑。v2 的其余规则（签名、限流、响应、错误）和 v1 一样。
+- 标程运行仍然带原文走 v1（用例可能还没保存）。
 
 ## 响应
 

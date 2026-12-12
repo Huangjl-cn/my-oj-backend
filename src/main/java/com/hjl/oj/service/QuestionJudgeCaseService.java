@@ -41,6 +41,19 @@ public interface QuestionJudgeCaseService extends IService<QuestionJudgeCase> {
     List<QuestionJudgeCase> listByQuestionId(long questionId);
 
     /**
+     * 判题用：一道题的全部用例，按顺序，只取 id、输入的指纹（stdinHash）和预期输出，不读输入（一个最多 8MB）；
+     * 输入要用时再单独取（{@link #inputOf}）
+     */
+    List<QuestionJudgeCase> listForJudge(long questionId);
+
+    /**
+     * 一个用例的输入（判题时沙箱没缓存，或者要在结果里给出错用例的输入时才取）
+     *
+     * @throws com.hjl.oj.exception.BusinessException 用例不在了（判题中途题目改过）
+     */
+    String inputOf(long caseId);
+
+    /**
      * 编辑页用的列表：小用例带全文，大用例只带开头一段和大小
      */
     List<QuestionJudgeCaseVO> listSummaries(long questionId);
