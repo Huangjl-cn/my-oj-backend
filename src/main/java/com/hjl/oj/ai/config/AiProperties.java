@@ -32,10 +32,11 @@ public class AiProperties {
     private Companion companion = new Companion();
 
     /**
-     * 全站同时进行的同步 AI 调用（提示、提交后反应、压缩上下文）最多几个：每个都占着一个 Tomcat 线程等模型回复。
-     * 流式的聊天、看答案不占 Tomcat 线程，不算在内
+     * 全站同时进行的非流式 AI 调用（提交后反应、压缩上下文、旧的一次性提示接口）最多几个。它们在虚拟线程里等模型
+     * （{@code AiWorkers}），不占 Tomcat 线程；这个数只防止同一时刻几百个调用把堆和连接占满（一个调用连提示词带回复
+     * 最多约 0.5MB）。流式的聊天、看答案、提示不算在内
      */
-    private int syncCallLimit = 20;
+    private int syncCallLimit = 60;
 
     @Data
     public static class DeepSeek {

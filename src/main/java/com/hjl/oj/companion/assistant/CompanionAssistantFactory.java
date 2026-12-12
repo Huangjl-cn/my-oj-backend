@@ -118,6 +118,16 @@ public class CompanionAssistantFactory {
                 .build();
     }
 
+    /**
+     * 流式的提示：JSON 模式、按用户的思考强度，和一次性的提示一样；没有输出护栏
+     */
+    public CompanionHintStreamAssistant hintStreamAssistant(AiCredential credential, ChatModelListener trace) {
+        return AiServices.builder(CompanionHintStreamAssistant.class)
+                .streamingChatModel(chatModelProvider.streamingChatModel(
+                        options(credential, CompanionPurpose.HINT, true, trace)))
+                .build();
+    }
+
     public CompanionReactionAssistant reactionAssistant(AiCredential credential) {
         return reactionAssistant(credential, null);
     }

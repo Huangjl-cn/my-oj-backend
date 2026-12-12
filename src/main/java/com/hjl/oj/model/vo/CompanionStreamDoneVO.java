@@ -21,6 +21,9 @@ public class CompanionStreamDoneVO implements Serializable {
     @Schema(description = "回答后的提示档位（看答案后为 3）")
     private Integer hintLevel;
 
+    @Schema(description = "这条回答按哪一档给的：提示是给提示时的档位，看答案是 3，聊天为 null")
+    private Integer messageLevel;
+
     private ContextUsageVO contextUsage;
 
     @Schema(description = "本轮回答前是否自动整理过记忆")

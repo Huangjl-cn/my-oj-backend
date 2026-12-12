@@ -186,6 +186,21 @@ class MemoryCompactorTest {
     }
 
     @Test
+    void reportsProgressOncePerChunk() {
+        String longAnswer = "很长的回答".repeat(MemoryCompactor.CHUNK_CHARS / 5 + 10);
+        when(store.getMessages(MEMORY_ID)).thenReturn(List.of(user("问题一"), AiMessage.from(longAnswer),
+                user("问题二"), AiMessage.from("答二")));
+        List<String> progress = new ArrayList<>();
+
+        compactor.compact(store, MEMORY_ID, assistant, "系统", 1, 1, since("问题一"),
+                (done, total) -> progress.add(done + "/" + total));
+
+        // 第一轮超过一段的长度，分两段整理：开始时报一次，每段整理完报一次
+        assertEquals(List.of("0/2", "1/2", "2/2"), progress);
+        assertEquals(2, compactionInputs.size());
+    }
+
+    @Test
     void splitsVeryLongTranscriptIntoChunks() {
         assertEquals(3, MemoryCompactor.chunks("x".repeat(MemoryCompactor.CHUNK_CHARS * 2 + 1)).size());
     }

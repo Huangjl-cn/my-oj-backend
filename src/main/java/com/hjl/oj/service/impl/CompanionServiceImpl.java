@@ -1,15 +1,20 @@
 package com.hjl.oj.service.impl;
 
 import cn.hutool.json.JSONUtil;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.hjl.oj.ai.call.AiCallGuard;
 import com.hjl.oj.ai.call.AiErrorTranslator;
 import com.hjl.oj.ai.call.AiSyncCallLimiter;
+import com.hjl.oj.ai.call.AiWorkers;
 import com.hjl.oj.ai.config.AiMode;
 import com.hjl.oj.ai.config.AiProperties;
 import com.hjl.oj.ai.key.AiCredential;
 import com.hjl.oj.common.ErrorCode;
 import com.hjl.oj.companion.assistant.CompanionAssistantFactory;
+import com.hjl.oj.companion.assistant.CompanionHintStreamAssistant;
 import com.hjl.oj.companion.assistant.HintAnswer;
 import com.hjl.oj.companion.assistant.HintEditAnswer;
 import com.hjl.oj.companion.assistant.ReactionAnswer;
@@ -23,6 +28,8 @@ import com.hjl.oj.companion.hint.EditPermission;
 import com.hjl.oj.companion.hint.HintLadder;
 import com.hjl.oj.companion.hint.HintState;
 import com.hjl.oj.companion.hint.LevelSuggestion;
+import com.hjl.oj.companion.guardrail.HintAnswerGuardrail;
+import com.hjl.oj.companion.memory.CompactionProgress;
 import com.hjl.oj.companion.memory.ConversationMemoryId;
 import com.hjl.oj.companion.memory.MemoryCompactor;
 import com.hjl.oj.companion.memory.MemoryTranscript;
@@ -34,6 +41,7 @@ import com.hjl.oj.companion.note.NoteProposal;
 import com.hjl.oj.companion.prompt.CompanionPrompts;
 import com.hjl.oj.companion.reaction.FallbackReactions;
 import com.hjl.oj.companion.stream.CompanionSse;
+import com.hjl.oj.companion.stream.JsonFieldStreamer;
 import com.hjl.oj.companion.tool.CodeEditTools;
 import com.hjl.oj.companion.tool.CodeRewriteTools;
 import com.hjl.oj.companion.tool.LevelTools;
@@ -114,6 +122,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -122,12 +131,20 @@ import java.util.stream.Collectors;
 /**
  * AI 陪练编排。每个调用模型的流程都是：校验 → 取凭证 → 占用调用许可 → 必要时自动压缩记忆 → 调用模型 → 落库，
  * 任何一步失败都释放许可。
+ *
+ * <p>等模型的活都不在请求线程里做（{@link AiWorkers}）：流式的（聊天、看答案、提示、手动压缩）先把 SSE 交给页面，
+ * 压缩记忆、组提示词、开始回答放到虚拟线程里，压缩时推进度；一次性返回的（提交后反应和旧的提示、压缩接口）
+ * 由 Controller 放到虚拟线程里调。开始推流之前就能发现的错误（参数、没配 Key、上一条还在处理）照旧直接抛出，页面收到 JSON。
  */
 @Slf4j
 @Service
 public class CompanionServiceImpl implements CompanionService {
 
-    static final long STREAM_TIMEOUT_MILLIS = 5 * 60 * 1000L;
+    /**
+     * 一次流式回答的总时长上限（兜底）：关了自动压缩的长对话快满时先要整理十来段，可能要好几分钟。
+     * 每次模型调用自己有读超时（ai.deepseek.timeout）；nginx 只在 300 秒没有数据时断开，压缩时有进度推过去
+     */
+    static final long STREAM_TIMEOUT_MILLIS = 30 * 60 * 1000L;
 
     static final int MAX_MESSAGE_CHARS = 2000;
 
@@ -160,6 +177,17 @@ public class CompanionServiceImpl implements CompanionService {
      */
     private static final String HINT_EDIT_STEP = "提示附带的修改";
 
+    /**
+     * 轨迹里记流式提示的 JSON 哪里不合格（没法让模型重答，能用的部分照用）
+     */
+    private static final String HINT_FORMAT_STEP = "提示的格式";
+
+    private static final HintAnswerGuardrail HINT_GUARDRAIL = new HintAnswerGuardrail();
+
+    private static final ObjectMapper LENIENT_JSON = new ObjectMapper()
+            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+            .configure(DeserializationFeature.READ_UNKNOWN_ENUM_VALUES_AS_NULL, true);
+
     private final QuestionService questionService;
 
     private final QuestionSubmitService questionSubmitService;
@@ -184,6 +212,8 @@ public class CompanionServiceImpl implements CompanionService {
 
     private final AiSyncCallLimiter syncCallLimiter;
 
+    private final AiWorkers aiWorkers;
+
     private final AiProperties aiProperties;
 
     private final NoteService noteService;
@@ -201,8 +231,9 @@ public class CompanionServiceImpl implements CompanionService {
                                 CompanionMessageService companionMessageService,
                                 CompanionAssistantFactory assistantFactory, CompanionPrompts companionPrompts,
                                 MemoryCompactor memoryCompactor, MysqlChatMemoryStore chatMemoryStore,
-                                AiCallGuard aiCallGuard, AiSyncCallLimiter syncCallLimiter, AiProperties aiProperties,
-                                NoteService noteService, CompanionTraceService companionTraceService) {
+                                AiCallGuard aiCallGuard, AiSyncCallLimiter syncCallLimiter, AiWorkers aiWorkers,
+                                AiProperties aiProperties, NoteService noteService,
+                                CompanionTraceService companionTraceService) {
         this.questionService = questionService;
         this.questionSubmitService = questionSubmitService;
         this.aiSettingService = aiSettingService;
@@ -215,6 +246,7 @@ public class CompanionServiceImpl implements CompanionService {
         this.chatMemoryStore = chatMemoryStore;
         this.aiCallGuard = aiCallGuard;
         this.syncCallLimiter = syncCallLimiter;
+        this.aiWorkers = aiWorkers;
         this.aiProperties = aiProperties;
         this.noteService = noteService;
         this.companionTraceService = companionTraceService;
@@ -505,12 +537,18 @@ public class CompanionServiceImpl implements CompanionService {
         Target target = target(loginUser, request.getConversationId());
         AiCredential credential = aiSettingService.requireCredential(userId);
         AiCallGuard.Permit permit = aiCallGuard.acquire(userId);
+        return startStream(permit, sse -> streamChat(loginUser, request, snapshot, quote, target, credential, permit, sse));
+    }
+
+    private void streamChat(User loginUser, CompanionChatRequest request, CodeSnapshot snapshot, CodeQuote quote,
+                            Target target, AiCredential credential, AiCallGuard.Permit permit, CompanionSse sse) {
+        long userId = loginUser.getId();
         TurnMemory memory = assistantFactory.turnMemory(target.memoryId());
         TraceRecorder trace = null;
         try {
             HintState state = hintState(target.session(), aiSettingService.getHintMode(userId));
             String systemPrompt = companionPrompts.systemMessage(target.question());
-            boolean compacted = compactIfNeeded(target, credential, systemPrompt, memory, false);
+            boolean compacted = compactIfNeeded(target, credential, systemPrompt, memory, false, sse::compacting);
 
             LevelSuggestion suggestion = new LevelSuggestion(state.effectiveLevel());
             CodeEditSession editSession = new CodeEditSession(snapshot.getCode(), snapshot.getLanguage(),
@@ -543,15 +581,14 @@ public class CompanionServiceImpl implements CompanionService {
             TokenStream stream = assistantFactory
                     .chatAssistant(credential, assistantFactory.conversationMemory(memory), tools, trace)
                     .chat(systemPrompt, userPrompt);
-            return streamAnswer(stream, permit, target, memory, state, editSession, noteSession, suggestion, trace,
+            streamAnswer(stream, sse, permit, target, memory, state, editSession, noteSession, suggestion, trace,
                     CompanionMessageTypeEnum.CHAT, compacted, Function.identity());
         } catch (RuntimeException e) {
-            permit.close();
             flushQuietly(memory);
             if (trace != null) {
                 trace.fail(e);
             }
-            throw aiFailure(e);
+            failStream(sse, permit, e);
         }
     }
 
@@ -586,75 +623,227 @@ public class CompanionServiceImpl implements CompanionService {
         Target target = target(loginUser, request.getConversationId());
         AiCredential credential = aiSettingService.requireCredential(userId);
         TurnMemory memory = assistantFactory.turnMemory(target.memoryId());
-        TraceRecorder trace = null;
+        HintTurn turn = null;
         try (AiCallGuard.Permit ignored = aiCallGuard.acquire(userId);
              AiSyncCallLimiter.Permit ignoredSync = syncCallLimiter.acquire()) {
-            CompanionSession session = target.session();
-            HintState state = hintState(session, aiSettingService.getHintMode(userId));
-            String systemPrompt = companionPrompts.systemMessage(target.question());
-            compactIfNeeded(target, credential, systemPrompt, memory, true);
-
-            String recentEvents = recentEvents(target);
-            String transcript = MemoryTranscript.render(memory.messages(), TRANSCRIPT_CHARS);
-            trace = startTrace(target, CompanionMessageTypeEnum.HINT,
-                    "要一条提示（" + HintLadder.title(state.effectiveLevel()) + "）");
-            // 这段对话里这一档给过几条：第几步由这里定，不让模型自己数
-            int given = Math.toIntExact(companionMessageService.count(new QueryWrapper<CompanionMessage>()
-                    .eq("conversationId", target.conversation().getId())
-                    .eq("type", CompanionMessageTypeEnum.HINT.getValue())
-                    .eq("hintLevel", state.effectiveLevel())));
-            Result<HintAnswer> result = assistantFactory.hintAssistant(credential, trace)
-                    .hint(systemPrompt, companionPrompts.hintMessage(state, snapshot, recentEvents, transcript, given));
-            HintAnswer answer = result.content();
-            String thinking = thinkingOf(result);
-
-            HintTrackEnum track = answer.getTrack() == null ? state.track() : answer.getTrack();
-            HintState answered = new HintState(track, state.unlockedLevel(), state.mode());
-            LevelSuggestion suggestion = new LevelSuggestion(answered.effectiveLevel());
-            CodeEditProposal proposal = applyHintEdits(answer.getEdits(), snapshot, answered.editPermission(),
-                    suggestion, trace);
-            if (track != state.track()) {
-                companionSessionService.updateHintTrack(session.getId(), track);
-            }
-
-            // 提示不挂记忆，这里把这一轮补进对话记忆，之后聊天时陪练知道自己给过什么提示
-            int level = answered.effectiveLevel();
-            ChatMemory chatMemory = assistantFactory.conversationMemory(memory);
-            chatMemory.add(UserMessage.from(String.format(HINT_MEMORY_NOTE, HintLadder.title(level))
-                    + (recentEvents.isEmpty() ? "" : "\n\n" + recentEvents)));
-            chatMemory.add(AiMessage.builder().text(answer.getMessage()).thinking(thinking).build());
-            memory.flush();
-
-            CompanionMessage message = assistantMessage(target, CompanionMessageTypeEnum.HINT, track);
-            message.setHintLevel(level);
-            message.setContent(answer.getMessage());
-            message.setThinking(thinking);
-            companionMessageService.saveMessage(message, proposal);
-            trace.finish(message.getId());
-
-            CompanionHintVO vo = new CompanionHintVO();
-            vo.setMessageId(message.getId());
-            vo.setHintLevel(level);
-            vo.setStepTitle(HintLadder.title(level));
-            vo.setMessage(answer.getMessage());
-            vo.setThinking(thinking);
-            vo.setCodeEdits(proposal);
-            vo.setContextUsage(contextUsage(userId, target.conversation().getContextTokens(), false));
-            // 这一档给过一条以后再要：说到头了，建议调到下一档
-            if (given >= 1) {
-                suggestion.offer(level + 1, "多说一点");
-            }
-            suggestion.offerFromText(answer.getMessage());
-            vo.setLevelSuggestion(suggestion.toVO().orElse(null));
-            return vo;
+            turn = prepareHint(target, credential, snapshot, memory, true, CompactionProgress.NONE);
+            Result<HintAnswer> result = assistantFactory.hintAssistant(credential, turn.trace())
+                    .hint(turn.systemPrompt(), turn.userPrompt());
+            return finishHint(target, turn, snapshot, memory, result.content(), thinkingOf(result));
         } catch (RuntimeException e) {
             // 出错之前可能已经压缩过上下文（压缩的那条消息已经存了），记忆跟着写回去
             flushQuietly(memory);
-            if (trace != null) {
-                trace.fail(e);
+            if (turn != null) {
+                turn.trace().fail(e);
             }
             throw aiFailure(e);
         }
+    }
+
+    @Override
+    public SseEmitter hintStream(User loginUser, CompanionHintRequest request) {
+        if (request == null || request.getConversationId() == null) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR);
+        }
+        CodeSnapshot snapshot = requireSnapshot(request.getSnapshot());
+        long userId = loginUser.getId();
+        Target target = target(loginUser, request.getConversationId());
+        AiCredential credential = aiSettingService.requireCredential(userId);
+        AiCallGuard.Permit permit = aiCallGuard.acquire(userId);
+        return startStream(permit, sse -> streamHint(target, credential, snapshot, permit, sse));
+    }
+
+    private void streamHint(Target target, AiCredential credential, CodeSnapshot snapshot, AiCallGuard.Permit permit,
+                            CompanionSse sse) {
+        TurnMemory memory = assistantFactory.turnMemory(target.memoryId());
+        HintTurn turn = null;
+        try {
+            turn = prepareHint(target, credential, snapshot, memory, false, sse::compacting);
+            HintTurn prepared = turn;
+            // 模型吐的是 JSON：边收边把 message 的内容解出来推给页面
+            JsonFieldStreamer message = new JsonFieldStreamer("message");
+            StringBuilder shown = new StringBuilder();
+            StringBuilder thinking = new StringBuilder();
+            assistantFactory.hintStreamAssistant(credential, turn.trace())
+                    .hint(turn.systemPrompt(), turn.userPrompt() + CompanionHintStreamAssistant.FORMAT)
+                    .onPartialThinking(part -> {
+                        thinking.append(part.text());
+                        sse.send(CompanionSse.EVENT_THINKING, Map.of("text", part.text()));
+                    })
+                    .onPartialResponse(text -> {
+                        String piece = message.accept(text);
+                        if (!piece.isEmpty()) {
+                            shown.append(piece);
+                            sse.send(CompanionSse.EVENT_DELTA, Map.of("text", piece));
+                        }
+                    })
+                    .onCompleteResponse(response -> finishHintStream(sse, permit, target, prepared, snapshot, memory,
+                            response, shown.toString(), thinking.toString()))
+                    .onError(error -> {
+                        flushQuietly(memory);
+                        log.warn("陪练流式提示失败 conversationId={}, error={}", target.conversation().getId(),
+                                error.toString());
+                        prepared.trace().fail(error);
+                        failStream(sse, permit, AiErrorTranslator.translate(error));
+                    })
+                    .start();
+        } catch (RuntimeException e) {
+            flushQuietly(memory);
+            if (turn != null) {
+                turn.trace().fail(e);
+            }
+            failStream(sse, permit, e);
+        }
+    }
+
+    private void finishHintStream(CompanionSse sse, AiCallGuard.Permit permit, Target target, HintTurn turn,
+                                  CodeSnapshot snapshot, TurnMemory memory, ChatResponse response, String shown,
+                                  String streamedThinking) {
+        try {
+            HintAnswer answer = parseStreamedHint(textOf(response), shown, turn.trace());
+            String thinking = StringUtils.trimToNull(response.aiMessage() == null
+                    ? streamedThinking : StringUtils.defaultIfBlank(response.aiMessage().thinking(), streamedThinking));
+            CompanionHintVO vo = finishHint(target, turn, snapshot, memory, answer, thinking);
+            if (vo.getCodeEdits() != null) {
+                sse.send(CompanionSse.EVENT_EDITS, vo.getCodeEdits());
+            }
+            CompanionStreamDoneVO done = new CompanionStreamDoneVO();
+            done.setMessageId(vo.getMessageId());
+            done.setHintLevel(turn.state().unlockedLevel());
+            done.setMessageLevel(vo.getHintLevel());
+            done.setContextUsage(vo.getContextUsage());
+            done.setCompacted(turn.compacted());
+            done.setLevelSuggestion(vo.getLevelSuggestion());
+            sse.send(CompanionSse.EVENT_DONE, done);
+            sse.complete();
+            permit.close();
+        } catch (RuntimeException e) {
+            flushQuietly(memory);
+            turn.trace().fail(e);
+            failStream(sse, permit, e);
+        }
+    }
+
+    /**
+     * 流式提示的整段 JSON。不合格的地方没法让模型重答（字已经显示出去了），能用的照用：方向不对沿用原来的，
+     * 修改建议缺字段的不要、最多取前几处；message 解不出来就用已经推给页面的那些字，一个字都没有才算失败
+     */
+    static HintAnswer parseStreamedHint(String raw, String shown, TraceRecorder trace) {
+        HINT_GUARDRAIL.problemOf(raw).ifPresent(reason ->
+                trace.recordCheck(HINT_FORMAT_STEP, StringUtils.abbreviate(StringUtils.defaultString(raw), 4000), reason));
+        HintAnswer answer = readHintAnswer(raw);
+        if (answer.getEdits() != null) {
+            answer.setEdits(answer.getEdits().stream()
+                    .filter(edit -> edit != null && edit.getOldText() != null && edit.getNewText() != null)
+                    .limit(HintAnswerGuardrail.MAX_EDITS)
+                    .toList());
+        }
+        if (StringUtils.isBlank(answer.getMessage())) {
+            answer.setMessage(StringUtils.trimToNull(shown));
+        }
+        if (answer.getMessage() == null) {
+            throw new BusinessException(ErrorCode.AI_UPSTREAM_ERROR, "鸭鸭这次没说出提示，再点一次「提示」试试");
+        }
+        return answer;
+    }
+
+    /**
+     * 宽松地读：认不出的方向当作没给，多的字段不管；整段不是 JSON 时什么都不给
+     */
+    private static HintAnswer readHintAnswer(String raw) {
+        if (raw != null) {
+            int start = raw.indexOf('{');
+            int end = raw.lastIndexOf('}');
+            if (start >= 0 && end > start) {
+                try {
+                    return LENIENT_JSON.readValue(raw.substring(start, end + 1), HintAnswer.class);
+                } catch (JsonProcessingException e) {
+                    // 整段读不懂：下面用已经推给页面的字
+                }
+            }
+        }
+        return new HintAnswer();
+    }
+
+    /**
+     * 一次提示要用的东西：档位、系统提示词、给模型的用户消息、这一档给过几条、轨迹
+     *
+     * @param recentEvents 最近的提交和反应，提示结束后跟着写进记忆
+     * @param compacted    开始前自动压缩过上下文
+     */
+    private record HintTurn(HintState state, String systemPrompt, String recentEvents, String userPrompt, int given,
+                            boolean compacted, TraceRecorder trace) {
+    }
+
+    /**
+     * 必要时先压缩上下文，再组提示的用户消息、开始记轨迹
+     *
+     * @param holdsSyncPermit 调用方已经占着非流式调用的名额（一次性的提示）
+     */
+    private HintTurn prepareHint(Target target, AiCredential credential, CodeSnapshot snapshot, TurnMemory memory,
+                                 boolean holdsSyncPermit, CompactionProgress progress) {
+        HintState state = hintState(target.session(), aiSettingService.getHintMode(target.userId()));
+        String systemPrompt = companionPrompts.systemMessage(target.question());
+        boolean compacted = compactIfNeeded(target, credential, systemPrompt, memory, holdsSyncPermit, progress);
+        String recentEvents = recentEvents(target);
+        String transcript = MemoryTranscript.render(memory.messages(), TRANSCRIPT_CHARS);
+        // 这段对话里这一档给过几条：第几步由这里定，不让模型自己数
+        int given = Math.toIntExact(companionMessageService.count(new QueryWrapper<CompanionMessage>()
+                .eq("conversationId", target.conversation().getId())
+                .eq("type", CompanionMessageTypeEnum.HINT.getValue())
+                .eq("hintLevel", state.effectiveLevel())));
+        String userPrompt = companionPrompts.hintMessage(state, snapshot, recentEvents, transcript, given);
+        TraceRecorder trace = startTrace(target, CompanionMessageTypeEnum.HINT,
+                "要一条提示（" + HintLadder.title(state.effectiveLevel()) + "）");
+        return new HintTurn(state, systemPrompt, recentEvents, userPrompt, given, compacted, trace);
+    }
+
+    /**
+     * 模型给出提示以后：采用修改建议、更新方向、补写进记忆、存消息
+     */
+    private CompanionHintVO finishHint(Target target, HintTurn turn, CodeSnapshot snapshot, TurnMemory memory,
+                                       HintAnswer answer, String thinking) {
+        HintState state = turn.state();
+        TraceRecorder trace = turn.trace();
+        HintTrackEnum track = answer.getTrack() == null ? state.track() : answer.getTrack();
+        HintState answered = new HintState(track, state.unlockedLevel(), state.mode());
+        LevelSuggestion suggestion = new LevelSuggestion(answered.effectiveLevel());
+        CodeEditProposal proposal = applyHintEdits(answer.getEdits(), snapshot, answered.editPermission(),
+                suggestion, trace);
+        if (track != state.track()) {
+            companionSessionService.updateHintTrack(target.session().getId(), track);
+        }
+
+        // 提示不挂记忆，这里把这一轮补进对话记忆，之后聊天时陪练知道自己给过什么提示
+        int level = answered.effectiveLevel();
+        ChatMemory chatMemory = assistantFactory.conversationMemory(memory);
+        chatMemory.add(UserMessage.from(String.format(HINT_MEMORY_NOTE, HintLadder.title(level))
+                + (turn.recentEvents().isEmpty() ? "" : "\n\n" + turn.recentEvents())));
+        chatMemory.add(AiMessage.builder().text(answer.getMessage()).thinking(thinking).build());
+        memory.flush();
+
+        CompanionMessage message = assistantMessage(target, CompanionMessageTypeEnum.HINT, track);
+        message.setHintLevel(level);
+        message.setContent(answer.getMessage());
+        message.setThinking(thinking);
+        companionMessageService.saveMessage(message, proposal);
+        trace.finish(message.getId());
+
+        CompanionHintVO vo = new CompanionHintVO();
+        vo.setMessageId(message.getId());
+        vo.setHintLevel(level);
+        vo.setStepTitle(HintLadder.title(level));
+        vo.setMessage(answer.getMessage());
+        vo.setThinking(thinking);
+        vo.setCodeEdits(proposal);
+        vo.setContextUsage(contextUsage(target.userId(), target.conversation().getContextTokens(), false));
+        // 这一档给过一条以后再要：说到头了，建议调到下一档
+        if (turn.given() >= 1) {
+            suggestion.offer(level + 1, "多说一点");
+        }
+        suggestion.offerFromText(answer.getMessage());
+        vo.setLevelSuggestion(suggestion.toVO().orElse(null));
+        return vo;
     }
 
     /**
@@ -690,14 +879,20 @@ public class CompanionServiceImpl implements CompanionService {
         Target target = target(loginUser, request.getConversationId());
         AiCredential credential = aiSettingService.requireCredential(userId);
         AiCallGuard.Permit permit = aiCallGuard.acquire(userId);
+        return startStream(permit, sse -> streamSolution(target, credential, snapshot, permit, sse));
+    }
+
+    private void streamSolution(Target target, AiCredential credential, CodeSnapshot snapshot,
+                                AiCallGuard.Permit permit, CompanionSse sse) {
         TurnMemory memory = assistantFactory.turnMemory(target.memoryId());
         TraceRecorder trace = null;
         try {
             CompanionSession session = target.session();
-            HintState state = hintState(session, aiSettingService.getHintMode(userId)).withLevel(HintLadder.SOLUTION_LEVEL);
+            HintState state = hintState(session, aiSettingService.getHintMode(target.userId()))
+                    .withLevel(HintLadder.SOLUTION_LEVEL);
             companionSessionService.updateHintState(session.getId(), HintLadder.SOLUTION_LEVEL, state.track());
             String systemPrompt = companionPrompts.systemMessage(target.question());
-            boolean compacted = compactIfNeeded(target, credential, systemPrompt, memory, false);
+            boolean compacted = compactIfNeeded(target, credential, systemPrompt, memory, false, sse::compacting);
             companionMessageService.saveUserMessage(target.conversation(), CompanionMessageTypeEnum.SOLUTION,
                     SOLUTION_USER_TEXT, null);
 
@@ -719,15 +914,14 @@ public class CompanionServiceImpl implements CompanionService {
                 }
                 return answer;
             };
-            return streamAnswer(stream, permit, target, memory, state, editSession, null, null, trace,
+            streamAnswer(stream, sse, permit, target, memory, state, editSession, null, null, trace,
                     CompanionMessageTypeEnum.SOLUTION, compacted, extractCode);
         } catch (RuntimeException e) {
-            permit.close();
             flushQuietly(memory);
             if (trace != null) {
                 trace.fail(e);
             }
-            throw aiFailure(e);
+            failStream(sse, permit, e);
         }
     }
 
@@ -766,30 +960,62 @@ public class CompanionServiceImpl implements CompanionService {
         TurnMemory memory = assistantFactory.turnMemory(target.memoryId());
         try (AiCallGuard.Permit ignored = aiCallGuard.acquire(userId);
              AiSyncCallLimiter.Permit ignoredSync = syncCallLimiter.acquire()) {
-            Optional<CompanionMessage> note = runCompaction(target, credential,
-                    companionPrompts.systemMessage(target.question()), "手动压缩上下文", memory, 1);
-            memory.flush();
-            CompanionCompactionVO vo = new CompanionCompactionVO();
-            vo.setCompacted(note.isPresent());
-            note.ifPresent(message -> {
-                vo.setMessageId(message.getId());
-                vo.setNote(message.getContent());
-            });
-            vo.setContextUsage(contextUsage(userId, target.conversation().getContextTokens(), note.isPresent()));
-            return vo;
+            return compactNow(target, credential, memory, CompactionProgress.NONE);
         } catch (RuntimeException e) {
             throw aiFailure(e);
         }
+    }
+
+    @Override
+    public SseEmitter compactStream(User loginUser, CompanionCompactRequest request) {
+        if (request == null || request.getConversationId() == null) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR);
+        }
+        long userId = loginUser.getId();
+        Target target = target(loginUser, request.getConversationId());
+        AiCredential credential = aiSettingService.requireCredential(userId);
+        AiCallGuard.Permit permit = aiCallGuard.acquire(userId);
+        return startStream(permit, sse -> {
+            TurnMemory memory = assistantFactory.turnMemory(target.memoryId());
+            try (AiSyncCallLimiter.Permit ignored = syncCallLimiter.acquire()) {
+                CompanionCompactionVO vo = compactNow(target, credential, memory, sse::compacting);
+                sse.send(CompanionSse.EVENT_DONE, vo);
+                sse.complete();
+                permit.close();
+            } catch (RuntimeException e) {
+                flushQuietly(memory);
+                failStream(sse, permit, e);
+            }
+        });
+    }
+
+    /**
+     * 手动压缩：只要有一轮可以整理就整理
+     */
+    private CompanionCompactionVO compactNow(Target target, AiCredential credential, TurnMemory memory,
+                                             CompactionProgress progress) {
+        Optional<CompanionMessage> note = runCompaction(target, credential,
+                companionPrompts.systemMessage(target.question()), "手动压缩上下文", memory, 1, progress);
+        memory.flush();
+        CompanionCompactionVO vo = new CompanionCompactionVO();
+        vo.setCompacted(note.isPresent());
+        note.ifPresent(message -> {
+            vo.setMessageId(message.getId());
+            vo.setNote(message.getContent());
+        });
+        vo.setContextUsage(contextUsage(target.userId(), target.conversation().getContextTokens(), note.isPresent()));
+        return vo;
     }
 
     /**
      * 上下文占用到了压缩线（{@link AiProperties.Companion#compactThreshold}，用户关了自动压缩时只有快满那条）时，
      * 在本轮调用前先压缩记忆。至少攒够 keep-recent-rounds 轮才压：最近几轮本身就很长时，不会每轮都多调用一次模型
      *
-     * @param holdsSyncPermit 调用方已经占着同步调用的名额（提示）；没有时自己拿，拿不到这一轮先不压
+     * @param holdsSyncPermit 调用方已经占着非流式调用的名额（一次性的提示）；没有时自己拿，拿不到这一轮先不压
+     * @param progress        压缩的进度（流式的推给页面）
      */
     private boolean compactIfNeeded(Target target, AiCredential credential, String systemPrompt, TurnMemory memory,
-                                    boolean holdsSyncPermit) {
+                                    boolean holdsSyncPermit, CompactionProgress progress) {
         AiSettingService.ContextSetting context = aiSettingService.getContextSetting(target.userId());
         Integer tokens = target.conversation().getContextTokens();
         int used = tokens == null ? 0 : tokens;
@@ -799,7 +1025,8 @@ public class CompanionServiceImpl implements CompanionService {
         }
         int keep = settings.getKeepRecentRounds();
         if (holdsSyncPermit) {
-            return runCompaction(target, credential, systemPrompt, "上下文快满了，自动压缩", memory, keep).isPresent();
+            return runCompaction(target, credential, systemPrompt, "上下文快满了，自动压缩", memory, keep, progress)
+                    .isPresent();
         }
         Optional<AiSyncCallLimiter.Permit> permit = syncCallLimiter.tryAcquire();
         if (permit.isEmpty()) {
@@ -807,7 +1034,8 @@ public class CompanionServiceImpl implements CompanionService {
             return false;
         }
         try (AiSyncCallLimiter.Permit ignored = permit.get()) {
-            return runCompaction(target, credential, systemPrompt, "上下文快满了，自动压缩", memory, keep).isPresent();
+            return runCompaction(target, credential, systemPrompt, "上下文快满了，自动压缩", memory, keep, progress)
+                    .isPresent();
         }
     }
 
@@ -815,9 +1043,11 @@ public class CompanionServiceImpl implements CompanionService {
      * @param reason        写进轨迹：手动还是自动整理
      * @param memory        这一轮的记忆，压缩结果写进它，由调用方在这一轮结束时写回库里
      * @param minFoldRounds 至少有这么多轮可以整理才整理（见 MemoryCompactor）
+     * @param progress      开始整理时、每整理完一段时报一次
      */
     private Optional<CompanionMessage> runCompaction(Target target, AiCredential credential, String systemPrompt,
-                                                     String reason, TurnMemory memory, int minFoldRounds) {
+                                                     String reason, TurnMemory memory, int minFoldRounds,
+                                                     CompactionProgress progress) {
         CompanionConversation conversation = target.conversation();
         int keep = aiProperties.getCompanion().getKeepRecentRounds();
         if (!MemoryCompactor.hasEnoughToFold(memory.messages(), keep, minFoldRounds)) {
@@ -828,7 +1058,7 @@ public class CompanionServiceImpl implements CompanionService {
         try {
             Optional<MemoryCompactor.CompactionResult> result = memoryCompactor.compact(memory, target.memoryId(),
                     assistantFactory.compactionAssistant(credential, trace), systemPrompt, keep, minFoldRounds,
-                    questions);
+                    questions, progress);
             if (result.isEmpty()) {
                 // 对话太短，没什么可整理的：轨迹里不留这一轮
                 trace.discard();
@@ -859,13 +1089,11 @@ public class CompanionServiceImpl implements CompanionService {
      * @param trace        这一轮的轨迹记录器：工具执行完交给它，结束时标记完成或出错
      * @param finishAnswer 结束时对完整回答的处理（参考解法用它提取代码），返回要保存的正文
      */
-    private SseEmitter streamAnswer(TokenStream stream, AiCallGuard.Permit permit, Target target, TurnMemory memory,
-                                    HintState state, CodeEditSession editSession, NoteEditSession noteSession,
-                                    LevelSuggestion suggestion, TraceRecorder trace, CompanionMessageTypeEnum type,
-                                    boolean compacted,
-                                    Function<String, String> finishAnswer) {
-        CompanionSse sse = new CompanionSse(STREAM_TIMEOUT_MILLIS);
-        sse.onFinish(permit::close);
+    private void streamAnswer(TokenStream stream, CompanionSse sse, AiCallGuard.Permit permit, Target target,
+                              TurnMemory memory, HintState state, CodeEditSession editSession,
+                              NoteEditSession noteSession, LevelSuggestion suggestion, TraceRecorder trace,
+                              CompanionMessageTypeEnum type, boolean compacted,
+                              Function<String, String> finishAnswer) {
         StringBuilder answer = new StringBuilder();
         StringBuilder thinking = new StringBuilder();
         AtomicInteger intermediateInput = new AtomicInteger();
@@ -911,6 +1139,7 @@ public class CompanionServiceImpl implements CompanionService {
                         CompanionStreamDoneVO done = new CompanionStreamDoneVO();
                         done.setMessageId(message.getId());
                         done.setHintLevel(state.unlockedLevel());
+                        done.setMessageLevel(message.getHintLevel());
                         done.setContextUsage(contextUsage(target.userId(), contextTokens, false));
                         done.setCompacted(compacted);
                         if (suggestion != null) {
@@ -939,7 +1168,57 @@ public class CompanionServiceImpl implements CompanionService {
                     permit.close();
                 })
                 .start();
+    }
+
+    /**
+     * 先把 SSE 交给页面，模型那边的活（必要时先压缩上下文、组提示词、开始流式回答）放到虚拟线程里做：请求线程马上还回去，
+     * 压缩时推进度，连接上一直有数据。开始推流之前就能发现的错误（参数、没配 Key、上一条还在处理）在调这里之前抛出，
+     * 页面照旧收到 JSON。
+     *
+     * @param permit 这一轮的调用许可：由 work 在做完（存好、出错）时还；连接到了总时长还没结束时这里兜底还掉
+     */
+    private SseEmitter startStream(AiCallGuard.Permit permit, Consumer<CompanionSse> work) {
+        CompanionSse sse = new CompanionSse(STREAM_TIMEOUT_MILLIS);
+        sse.onTimeout(permit::close);
+        try {
+            aiWorkers.execute(() -> {
+                try {
+                    work.accept(sse);
+                } catch (RuntimeException e) {
+                    failStream(sse, permit, e);
+                }
+            });
+        } catch (RuntimeException e) {
+            permit.close();
+            throw e;
+        }
         return sse.emitter();
+    }
+
+    /**
+     * 推流开始以后出错：告诉页面、结束连接、还调用许可
+     */
+    private static void failStream(CompanionSse sse, AiCallGuard.Permit permit, RuntimeException error) {
+        try {
+            sendError(sse, streamError(error));
+            sse.complete();
+        } finally {
+            permit.close();
+        }
+    }
+
+    /**
+     * 流里报给页面的错：业务错误原样，模型调用的错误翻译成 AI 错误，其余（数据库等）记 error、报系统错误
+     */
+    private static BusinessException streamError(RuntimeException error) {
+        if (error instanceof BusinessException business) {
+            return business;
+        }
+        if (error instanceof LangChain4jException) {
+            return AiErrorTranslator.translate(error);
+        }
+        log.error("陪练回答出错", error);
+        return new BusinessException(ErrorCode.SYSTEM_ERROR, "系统错误");
     }
 
     /**
