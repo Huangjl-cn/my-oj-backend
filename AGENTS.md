@@ -176,7 +176,7 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 - 只增不删的表每天删一次旧的（`DataCleanupJob` 4:45，`data-cleanup.cron`；在虚拟线程里跑，同一时间只跑一个）：鸭鸭的轨迹（`companion_trace_turn` 和它的 `companion_trace_step`）留 `trace-days`（90）天，通知留 `notification-days`（180）天，处理过的好友申请（通过、忽略、过期，按处理时间；一直没人处理的按申请时间）留 `friend-request-days`（90）天。提交、聊天消息、和鸭鸭的对话是业务数据，不删。
 - `DataCleaner` 按 id 从小往大一批批删（`batch-size` 500，批间停 `pause-millis`）：轨迹和通知的 id 是雪花 id，和时间同序，从最老的读起，读到没过期的就停，不用给时间建索引；好友申请的处理时间和 id 不同序、表也小，按条件查。每张表一次最多 `max-rows-per-run`（2 万）条，剩下的第二天接着删。一张表出错不影响别的表，每次结果记一行日志。
 - 轨迹的系统提示词和工具清单和上一轮相同时存空、读时沿用更早的一轮，所以删一段对话里较早的轮之前，先把它们最后存下的值补到留下的第一轮上。
-- **`data-cleanup.dry-run` 默认 true**：只数会删多少条、记日志，不真删。上线后看过日志里的数字再改成 false。
+- **`data-cleanup.dry-run`**：true 时只数会删多少条、记日志，不真删。`application.yml` 里是 false（真删）；不配时默认 true，新加一类要清理的数据时可以先开着它看一次日志里的数字。
 
 ### AI 陪练（`ai/` + `companion/`）
 
