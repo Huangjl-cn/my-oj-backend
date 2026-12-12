@@ -17,7 +17,7 @@
 
    ```bash
    MYSQL_URL=jdbc:mysql://localhost:3306/oj_lt CODESANDBOX_TYPE=remote CODESANDBOX_URL=http://127.0.0.1:8100 AI_MODE=mock \
-   java -Xms128m -Xmx288m -XX:MaxMetaspaceSize=128m -XX:ReservedCodeCacheSize=48m -XX:MaxDirectMemorySize=32m \
+   java -Xms128m -Xmx288m -XX:MaxMetaspaceSize=256m -XX:ReservedCodeCacheSize=48m -XX:MaxDirectMemorySize=32m \
         -XX:+UseSerialGC -XX:ActiveProcessorCount=2 -jar target/my-oj.jar --spring.profiles.active=dev \
         --logging.level.com.hjl.oj=INFO \
         --mybatis-plus.configuration.log-impl=org.apache.ibatis.logging.nologging.NoLoggingImpl
