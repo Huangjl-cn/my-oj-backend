@@ -176,7 +176,7 @@ mvn clean package            # 构建，产物 target/my-oj.jar
 - 只增不删的表每天删一次旧的（`DataCleanupJob` 4:45，`data-cleanup.cron`；在虚拟线程里跑，同一时间只跑一个）：鸭鸭的轨迹（`companion_trace_turn` 和它的 `companion_trace_step`）留 `trace-days`（90）天，通知留 `notification-days`（180）天，处理过的好友申请（通过、忽略、过期，按处理时间；一直没人处理的按申请时间）留 `friend-request-days`（90）天。提交、聊天消息、和鸭鸭的对话是业务数据，不删。
 - `DataCleaner` 按 id 从小往大一批批删（`batch-size` 500，批间停 `pause-millis`）：轨迹和通知的 id 是雪花 id，和时间同序，从最老的读起，读到没过期的就停，不用给时间建索引；好友申请的处理时间和 id 不同序、表也小，按条件查。每张表一次最多 `max-rows-per-run`（2 万）条，剩下的第二天接着删。一张表出错不影响别的表，每次结果记一行日志。
 - 轨迹的系统提示词和工具清单和上一轮相同时存空、读时沿用更早的一轮，所以删一段对话里较早的轮之前，先把它们最后存下的值补到留下的第一轮上。
-- **`data-cleanup.dry-run` 默认 true**：只数会删多少条、记日志，不真删。上线后看过日志里的数字再改成 false。
+- **`data-cleanup.dry-run`**：true 时只数会删多少条、记日志，不真删。`application.yml` 里是 false（真删）；不配时默认 true，新加一类要清理的数据时可以先开着它看一次日志里的数字。
 
 ### AI 陪练（`ai/` + `companion/`）
 
@@ -221,7 +221,7 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 
 ### 鉴权
 
-- **会话存在哪**：线上在 Redis（Spring Session 的 `RedisSessionRepository`，key 是 `oj:session:sessions:<会话 id>`，Cookie 名 `SESSION`），发版重建后端容器不掉线；过期时间和 Cookie 的设置沿用 `server.servlet.session.*`（见 `RedisSessionStoreTest`）。会话里只放 Java 自带的类型（`LoginSessions`），存进 Redis 时用 JDK 序列化。Redis 连不上时登录的请求马上回「服务暂时不可用，稍后再试」（`SYSTEM_ERROR`，和别的接口错误一样是 HTTP 200 + JSON；Controller 里抛的由 `GlobalExceptionHandler`、外面抛的由排在会话过滤器外面的 `RedisDownFilter` 接，`RedisFailures` 认异常，只记一行 error），健康检查是 DOWN，没登录的浏览不受影响。连接断开时命令直接失败、不排队等 0.5 秒的超时（`RedisClientConfig`），会话过滤器也不经过错误页（`spring.session.servlet.filter-dispatcher-types`），以前一个请求要等一两秒、回 Tomcat 的 HTML 错误页。开发和测试没有 `redis` profile 时，`application-dev.yml` 排除了 `RedisAutoConfiguration`，没有 Redis 连接也就不启用 Spring Session，会话在进程里（见 `SessionStoreTest`）。
+- **会话存在哪**：线上在 Redis（Spring Session 的 `RedisSessionRepository`，key 是 `oj:session:sessions:<会话 id>`，Cookie 名 `SESSION`），发版重建后端容器不掉线；过期时间和 Cookie 的设置沿用 `server.servlet.session.*`（见 `RedisSessionStoreTest`）。会话里只放 Java 自带的类型（`LoginSessions`），存进 Redis 时用 JDK 序列化。Redis 连不上时登录的请求马上回「服务暂时不可用，稍后再试」（`SYSTEM_ERROR`，和别的接口错误一样是 HTTP 200 + JSON；Controller 里抛的由 `GlobalExceptionHandler`、外面抛的由排在会话过滤器外面的 `RedisDownFilter` 接，`RedisFailures` 认异常，只记一行 error），健康检查是 DOWN，没登录的浏览不受影响。连接断开时命令直接失败、不排队等 0.5 秒的超时，后台重连的间隔最长 2 秒（Lettuce 默认最长 30 秒，Redis 停得久了，回来后还要再等最多 30 秒才能登录）（都在 `RedisClientConfig`），会话过滤器也不经过错误页（`spring.session.servlet.filter-dispatcher-types`），以前一个请求要等一两秒、回 Tomcat 的 HTML 错误页。开发和测试没有 `redis` profile 时，`application-dev.yml` 排除了 `RedisAutoConfiguration`，没有 Redis 连接也就不启用 Spring Session，会话在进程里（见 `SessionStoreTest`）。
 - 登录态存在 session：`UserService.getLoginUser(request)` 读会话里的用户 id 和密码指纹（`LoginSessions`），只用 `getSession(false)` 读：没登录的请求不新建会话（不带 Cookie 的爬虫每个请求都建一个会话的话，一天几十万个）；登出时整个会话作废（`invalidate`）；密码在别处改过的会话当作没登录（见「账号」）。会话 Cookie 的路径是 `/`（`server.servlet.session.cookie.path`），不是默认的 `/api`：取 `/img/check/` 下的图片时浏览器也要带上它。
 - 接口权限：`@AuthCheck(mustRole = "admin")` 注解 + `AuthInterceptor` 切面校验。
 - 提交代码公开（产品决策"公开代码促进学习"）：`list/page`、`group/page`、`rank`、`get` 登录即可访问，提交的 `code` 对所有登录用户可见；`userAccount` 脱敏不返回（与 UserVO 一致）。
@@ -285,7 +285,7 @@ LangChain4j 调用 DeepSeek（OpenAI 兼容接口），费用走用户自己的 
 - **数据库备份**（`server/backup.sh` + `server/oss_put.py`，说明和阿里云配置步骤见 `docs/backup.md`）：systemd `my-oj-backup.timer` 每天 3:30 前后以部署账号执行 `backup.sh run`：在数据库容器里 `mysqldump --single-transaction`（root 密码用容器自己的环境变量）→ gzip → 检查完整和结束标记 → `$MY_OJ_DIR/backups` 留 3 份 → 用只能写的 RAM 子账号传 OSS 备份桶的 `mysql/`（`oss_put.py` 只用 Python 标准库，V1 签名，不覆盖同名文件，核对 ETag），桶的生命周期 30 天删除。`.env` 的 `OSS_BACKUP_*` 只给备份用、不是部署必需。`verify` 恢复进临时库逐表核对，`restore <文件> --yes` 先另存现在的库再覆盖。测试钩子 `MY_OJ_DEPLOY_CONF`、`BACKUP_DB_EXEC` 只在不是 SSH 调用时生效；`.env` 里的 `OSS_BACKUP_SCHEME=http` / `OSS_BACKUP_CONNECT` 只给测试连假 OSS，线上不写。改了脚本跑 `bash deploy/server/tests/backup-test.sh`（假 mysqldump / mysql、假 OSS，不连任何真东西）。
 - `oj-backend/Dockerfile`：amazoncorretto:21-alpine，固定 `SPRING_PROFILES_ACTIVE=prod`，以非 root 用户运行。
 - `docker-compose.yml`：MySQL 8.4（宿主机 127.0.0.1:3307）+ Redis 7.4（会话；不映射端口，密码 `REDIS_PASSWORD`，`maxmemory 64mb` + `allkeys-lru`，AOF 每秒落盘、不做快照，数据卷 `my-oj-redis-data`，不进每天的备份）+ 后端（127.0.0.1:8101，镜像固定 `my-oj-backend:current`，不写 build，healthcheck 打 `/api/actuator/health`）+ 前端 nginx（挂载 `oj-frontend/www`，nginx.conf 来自前端仓库）。
-  - **内存预算**（整台机器 1.6G 内存、2G 交换，和沙箱、用户代码容器共用）：后端堆 288M、元空间 128M 等都有上限，容器 600M（100 人同时交时实测堆最多 124M、元空间 87M）；MySQL 缓冲池 128M、最多 30 个连接，容器 512M；Redis 最多存 64M，容器 128M（AOF 重写要 fork）；这三个都是 `oom_score_adj: -500`，内存不够时内核先杀用户代码容器（沙箱把它们设成最先被杀）。后端堆用光直接退出（`ExitOnOutOfMemoryError`），容器自动重启。
+  - **内存预算**（整台机器 4G 内存、2G 交换，和沙箱、用户代码容器共用）：后端堆 288M、元空间 256M 等都有上限，进程最多约 700M，容器 1G，剩下的留给后端自己的文件缓存（100 人同时交时实测堆最多 124M；元空间加了 AI 陪练以后约 100M）；MySQL 缓冲池 128M、最多 30 个连接，容器 512M；Redis 最多存 64M，容器 128M（AOF 重写要 fork）；这三个都是 `oom_score_adj: -500`，内存不够时内核先杀用户代码容器（沙箱把它们设成最先被杀）。后端堆用光直接退出（`ExitOnOutOfMemoryError`），容器自动重启。
   - **MySQL 不写二进制日志**（`--skip-log-bin`）：没有从库，恢复靠每天的备份（见 `docs/backup.md`）。应用的连接里 SELECT 最多跑 10 秒（JDBC 的 `sessionVariables=max_execution_time`），连接池满时最多等 5 秒（`hikari.connection-timeout`）。
   - 部署脚本只重建后端（外加起新加的服务）；已有的数据库、Redis、nginx 的配置变化要在服务器上重建对应容器才生效（`docker compose up -d --no-deps my-oj-db`，数据库约 10～30 秒不可用）。只通过环境变量传值，变量模板见 `deploy/.env.example`。应用使用 `oj_app` 账号，root 只允许容器内登录；这两项只在首次初始化数据卷时生效。
 - **限频和压缩在 nginx**（前端仓库 `nginx.conf`）：提交、排队状态、上传、AI、推送连接数按登录会话（Cookie `SESSION`，没登录按 IP）限，登录注册验证码按 IP 限，超了 HTTP 429、`code` 42950（`ErrorCode.TOO_MANY_REQUESTS`，后端自己不抛）；请求体默认 1MB，只有保存题目、标程运行 20MB，上传图片 11MB。后端 prod 关了响应压缩，由 nginx gzip。

@@ -26,7 +26,7 @@ import java.util.Map;
 public class JudgeManager {
 
     /**
-     * 交给沙箱的用户代码容器内存上限（KB）的范围：沙箱和后端在同一台 1.6G 内存的机器上，
+     * 交给沙箱的用户代码容器内存上限（KB）的范围：沙箱和后端、MySQL 在同一台机器上（4G 内存），
      * 两个判题容器都吃满也不能把 MySQL、后端挤掉；太小了语言运行时自己都起不来
      */
     static final long SANDBOX_MIN_MEMORY_KB = 64L * 1024;

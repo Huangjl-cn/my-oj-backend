@@ -157,8 +157,8 @@ image:
     cron: "0 30 4 * * *"
 # 定期删掉只增不删的表里的旧数据（cleanup/ 包）：鸭鸭的轨迹、通知、处理过的好友申请。提交、聊天消息、和鸭鸭的对话不删
 data-cleanup:
-  # 只数会删多少条、记日志，不真删：第一次上线先看一眼数字，再改成 false
-  dry-run: true
+  # true 时只数会删多少条、记日志，不真删（不配时默认 true）
+  dry-run: false
   trace-days: 90
   notification-days: 180
   friend-request-days: 90
