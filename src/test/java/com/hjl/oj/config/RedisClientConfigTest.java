@@ -5,6 +5,10 @@ import io.lettuce.core.resource.ClientResources;
 import io.lettuce.core.resource.Delay;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 
 import java.time.Duration;
 
@@ -42,5 +46,23 @@ class RedisClientConfigTest {
         }
         assertThat(delay.getValue().createDelay(20)).isEqualTo(Duration.ofSeconds(2));
         assertThat(Delay.exponential().createDelay(20)).isEqualTo(Duration.ofSeconds(30));
+    }
+
+    /**
+     * 按线上的方式装配（Spring Boot 的 Redis 自动配置，不连 Redis）：Lettuce 真用上了这两项设置。
+     * 重连间隔由 ConnectionBuilder 从 ClientResources.reconnectDelay() 取给 ConnectionWatchdog
+     */
+    @Test
+    void springBootAppliesBothSettingsToTheLettuceClient() {
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(RedisAutoConfiguration.class))
+                .withUserConfiguration(RedisClientConfig.class)
+                .run(context -> {
+                    ClientResources resources = context.getBean(ClientResources.class);
+                    assertThat(resources.reconnectDelay().createDelay(20)).isEqualTo(Duration.ofSeconds(2));
+                    assertThat(context.getBean(LettuceConnectionFactory.class).getClientConfiguration().getClientOptions())
+                            .hasValueSatisfying(options -> assertThat(options.getDisconnectedBehavior())
+                                    .isEqualTo(ClientOptions.DisconnectedBehavior.REJECT_COMMANDS));
+                });
     }
 }
